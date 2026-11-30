@@ -31,9 +31,13 @@ session ID, then verifies that the selected references and character counts
 persist while every host-confirmation value remains false. The test does not
 claim actual Claude Code host delivery.
 
-OpenSpec task 4.1's event schema is unchanged. Actual Claude Code host
-acceptance for tasks 2.4, 3.4, and 7.2 remains outstanding; local hook output
-and Pi execution are not substitutes for a trusted host receipt.
+OpenSpec task 4.1's event schema is unchanged. Item 77 accepts that cue context
+from Claude `PreToolUse` is available with the tool result to the next model
+request; tasks 2.4, 3.4, and 7.2 still need real Claude Code host validation.
+Local hook output or Pi execution cannot prove that Claude exposed the text to
+the model. Separately, the current Claude command-hook contract has no trusted
+receipt callback, so even host-visible cue text does not set
+`host_confirmed = true`.
 
 ## Reproducible verification
 

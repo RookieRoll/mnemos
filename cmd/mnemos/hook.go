@@ -581,6 +581,16 @@ func isFileEditToolFor(name string, foldCase bool) bool {
 	return false
 }
 
+// isShellCommandToolFor reports whether a tool payload carries a command
+// that can match command cues. Claude Code's strict hook path uses the
+// exact Bash tool name; neutral callers may use lowercase `bash`.
+func isShellCommandToolFor(name string, foldCase bool) bool {
+	if foldCase {
+		return strings.EqualFold(name, "bash")
+	}
+	return name == "Bash"
+}
+
 // filePathFromToolInput extracts the file path from a tool_input map.
 // Returns "" if absent or not a string.
 //
@@ -745,10 +755,10 @@ func sanitizeReason(r string) string {
 //  1. Guardrail on mnemos write tools: runs the safety scanner over the
 //     tool_input payload; an elevated-risk prompt-injection pattern exits
 //     2 with stderr fed back to the model, and the save never lands.
-//  2. Just-in-time memory on file-edit tools: searches corrections and
-//     conventions relevant to the file about to be written and returns
-//     them as PreToolUse additionalContext — the memory arrives at the
-//     decision point, not 40 turns earlier in the session-start block.
+//  2. Just-in-time memory on Bash and file-edit tools: matches command and
+//     path cues, then combines them with relevant corrections and conventions
+//     in PreToolUse additionalContext attached to the tool result for the next
+//     model request. It does not change the submitted action or permission.
 func runHookPreTool(ctx context.Context, args []string) error {
 	fs, flags := hookFlagSet("pre-tool")
 	guardrailOnly := fs.Bool("guardrail-only", false, "scan writes without resolving a session or retrieving memory")
@@ -772,7 +782,7 @@ func runHookPreTool(ctx context.Context, args []string) error {
 	// The guardrail ran first and let the call through, so a refused edit
 	// never reaches the memory push and a blocked invocation carries no
 	// context.
-	if !isFileEditToolFor(in.ToolName, flags.neutral()) {
+	if !isFileEditToolFor(in.ToolName, flags.neutral()) && !isShellCommandToolFor(in.ToolName, flags.neutral()) {
 		flags.write(hookResult{}, func() {})
 		return nil
 	}
@@ -786,13 +796,20 @@ func runHookPreTool(ctx context.Context, args []string) error {
 	return nil
 }
 
-// preToolMemoryMaxHits caps how many memories ride along on one edit.
+// preToolMemoryMaxHits caps how many memories ride along on one action.
 // Same rationale as the prompt hook's cap: invisible on routine edits,
 // enough to carry the correction + convention cluster around a file.
 const preToolMemoryMaxHits = 3
 
-// collectPreToolMemory searches the store for corrections and conventions
-// relevant to the file a PreToolUse(Edit|Write) event is about to touch.
+// preToolMemoryBudgetRunes is the combined character budget for a complete
+// pre-tool block, including its header and titles. It bounds cues and ordinary
+// recall together so a second channel cannot exceed the tool-result context budget.
+const preToolMemoryBudgetRunes = 1000
+
+// collectPreToolMemory matches cues against the command or file path in the
+// current PreToolUse payload and searches for relevant corrections and
+// conventions. Claude Code makes this advisory context available with the
+// tool result to the next model request; it does not affect the current action.
 // Memories already surfaced in the current session (any channel, read
 // from the injection log) are skipped, so repeated edits to the same file
 // don't spam the context with the same warning. Best-effort: every
@@ -804,7 +821,8 @@ const preToolMemoryMaxHits = 3
 // carries no memory: the call was refused, so there is nothing to inform.
 func collectPreToolMemory(ctx context.Context, in hookInput, neutral ...bool) preToolMemory {
 	path := filePathFromToolInput(in.ToolInput)
-	if path == "" {
+	command, _ := in.ToolInput["command"].(string)
+	if path == "" && command == "" {
 		return preToolMemory{}
 	}
 	root := in.CWD
@@ -813,7 +831,7 @@ func collectPreToolMemory(ctx context.Context, in hookInput, neutral ...bool) pr
 	}
 	query := pathQueryTokens(path, root)
 	if query == "" {
-		return preToolMemory{}
+		query = strings.TrimSpace(command)
 	}
 
 	d, err := loadDeps(ctx)
@@ -824,58 +842,131 @@ func collectPreToolMemory(ctx context.Context, in hookInput, neutral ...bool) pr
 	defer d.close()
 
 	proj := projectFromHook(in)
-	hits, err := d.mem.Search(ctx, memory.SearchInput{
-		Query:   query,
-		Project: proj,
-		Limit:   preToolMemoryMaxHits * 2,
-	})
-	if err != nil || len(hits) == 0 {
-		return preToolMemory{}
-	}
-	candidates := make([]string, 0, len(hits))
-	for _, h := range hits {
-		candidates = append(candidates, h.Observation.ID)
-	}
-
 	var sessID, agentID string
 	if sess, err := resolveHookSession(ctx, d, in, len(neutral) > 0 && neutral[0]); err == nil && sess != nil {
 		sessID, agentID = sess.ID, sess.AgentID
 	}
+	if agentID == "" {
+		agentID = "default"
+	}
+
+	// Cue matches lead because they describe the exact pending action. The
+	// ordinary path/command search remains a fallback and shares the same
+	// deduplication, safety scan, suppression window and output budget.
+	var candidates []string
+	seenCandidates := make(map[string]struct{})
+	addCandidate := func(id string) {
+		if id == "" {
+			return
+		}
+		if _, exists := seenCandidates[id]; exists {
+			return
+		}
+		seenCandidates[id] = struct{}{}
+		candidates = append(candidates, id)
+	}
+	var hits []memory.SearchResult
+	cueIDs := make(map[string]struct{})
+	cuePath := relativeCuePath(path, root)
+	matched, cueErr := memory.NewCueService(memory.CueConfig{Store: d.db.Cues()}).Match(ctx, memory.CueMatchInput{
+		AgentID: agentID,
+		Project: proj,
+		Command: command,
+		Path:    cuePath,
+	})
+	if cueErr != nil {
+		fmt.Fprintln(os.Stderr, "mnemos hook pre-tool cue:", cueErr)
+	} else {
+		for _, match := range matched {
+			o := match.Observation
+			addCandidate(o.ID)
+			cueIDs[o.ID] = struct{}{}
+			hits = append(hits, memory.SearchResult{Observation: o, Score: 1, Relevance: 1, Snippet: o.Content})
+		}
+	}
+	if query != "" {
+		searched, err := d.mem.Search(ctx, memory.SearchInput{
+			Query:   query,
+			Project: proj,
+			Limit:   preToolMemoryMaxHits * 2,
+		})
+		if err == nil {
+			for _, hit := range searched {
+				addCandidate(hit.Observation.ID)
+				hits = append(hits, hit)
+			}
+		}
+	}
 
 	injStore := d.db.Injections()
 	suppressed := injection.Suppressed(ctx, injStore, injection.KindObservation, proj, time.Now())
+	seenHits := make(map[string]struct{})
+	result := preToolMemory{Path: path, CandidateIDs: candidates}
+	for _, hit := range hits {
+		o := hit.Observation
+		if _, duplicate := seenHits[o.ID]; duplicate {
+			continue
+		}
+		seenHits[o.ID] = struct{}{}
+		_, cueMatch := cueIDs[o.ID]
+		if o.TrustTier == memory.TrustRaw {
+			continue
+		}
+		if !cueMatch && (o.Type != memory.TypeCorrection && o.Type != memory.TypeConvention || hit.Score < promptMemoryMinScore) {
+			continue
+		}
+		if _, duplicate := suppressed[o.ID]; duplicate {
+			continue
+		}
+		if len(result.Hits) >= preToolMemoryMaxHits {
+			continue
+		}
+		trial := result
+		trial.Hits = append(append([]memory.SearchResult(nil), result.Hits...), hit)
+		if utf8.RuneCountInString(formatPreToolMemory(trial)) > preToolMemoryBudgetRunes {
+			continue
+		}
+		result.Hits = append(result.Hits, hit)
+	}
 
-	var kept []memory.SearchResult
-	for _, h := range hits {
-		if h.Observation.Type != memory.TypeCorrection && h.Observation.Type != memory.TypeConvention {
-			continue
-		}
-		if h.Score < promptMemoryMinScore {
-			continue
-		}
-		if _, dup := suppressed[h.Observation.ID]; dup {
-			continue
-		}
-		kept = append(kept, h)
-		if len(kept) >= preToolMemoryMaxHits {
-			break
-		}
+	contextText := formatPreToolMemory(result)
+	refs := make([]injection.Ref, 0, len(result.Hits))
+	for _, hit := range result.Hits {
+		refs = append(refs, injection.Ref{Kind: injection.KindObservation, ID: hit.Observation.ID})
 	}
-	if len(kept) == 0 {
-		_ = delivery.NewRecorder(d.db.Deliveries(), nil).Record(ctx, delivery.Decision{Channel: string(injection.ChannelPreTool), SessionID: sessID, AgentID: agentID, Project: proj, CandidateIDs: candidates, Input: optedInput(d.cfg.Experiment, "path", path)}, "")
-		return preToolMemory{CandidateIDs: candidates}
+	displayedIDs := refIDs(refs)
+	if contextText != "" {
+		_ = injection.NewLogger(injStore, nil).Log(ctx, injection.ChannelPreTool, agentID, proj, sessID, refs)
+		_ = d.mem.RecordSurfaced(ctx, displayedIDs)
 	}
-
-	refs := make([]injection.Ref, 0, len(kept))
-	for _, h := range kept {
-		refs = append(refs, injection.Ref{Kind: injection.KindObservation, ID: h.Observation.ID})
+	inputKind, inputText := "path", path
+	if command != "" {
+		inputKind, inputText = "command", command
 	}
-	_ = injection.NewLogger(injStore, nil).
-		Log(ctx, injection.ChannelPreTool, agentID, proj, sessID, refs)
-	_ = d.mem.RecordSurfaced(ctx, refIDs(refs))
-	result := preToolMemory{Path: path, Hits: kept, CandidateIDs: candidates}
-	_ = delivery.NewRecorder(d.db.Deliveries(), nil).Record(ctx, delivery.Decision{Channel: string(injection.ChannelPreTool), SessionID: sessID, AgentID: agentID, Project: proj, CandidateIDs: candidates, DisplayedIDs: refIDs(refs), Input: optedInput(d.cfg.Experiment, "path", path)}, formatPreToolMemory(result))
+	_ = delivery.NewRecorder(d.db.Deliveries(), nil).Record(ctx, delivery.Decision{
+		Channel:      string(injection.ChannelPreTool),
+		SessionID:    sessID,
+		AgentID:      agentID,
+		Project:      proj,
+		CandidateIDs: candidates,
+		DisplayedIDs: displayedIDs,
+		Input:        optedInput(d.cfg.Experiment, inputKind, inputText),
+	}, contextText)
 	return result
+}
+
+// relativeCuePath supplies the project-relative path expected by path cues,
+// while preserving absolute paths that point outside the current workspace.
+func relativeCuePath(path, root string) string {
+	if path == "" {
+		return ""
+	}
+	if root != "" && filepath.IsAbs(path) {
+		if rel, err := filepath.Rel(root, path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			path = rel
+		}
+	}
+	return filepath.ToSlash(path)
 }
 
 // pathQueryTokens turns the file an edit is about to write into a search

@@ -501,7 +501,7 @@ func claudeHooks(selfPath string) []labeledHook {
 			label: "Claude Code PreToolUse just-in-time memory",
 			entry: installer.HookEntry{
 				Event:   "PreToolUse",
-				Matcher: "Edit|Write|MultiEdit|NotebookEdit",
+				Matcher: "Bash|Edit|Write|MultiEdit|NotebookEdit",
 				Command: fmt.Sprintf("%s hook pre-tool", selfPath),
 				Timeout: 5,
 			},
@@ -540,6 +540,14 @@ func obsoleteClaudeHooks(selfPath string) []labeledHook {
 			label: "three-tool PreToolUse guardrail",
 			entry: installer.HookEntry{
 				Event: "PreToolUse", Matcher: "mcp__mnemos__mnemos_save|mcp__mnemos__mnemos_correct|mcp__mnemos__mnemos_convention",
+				Command: fmt.Sprintf("%s hook pre-tool", selfPath),
+			},
+		},
+		{
+			label: "previous PreToolUse just-in-time memory matcher",
+			entry: installer.HookEntry{
+				Event:   "PreToolUse",
+				Matcher: "Edit|Write|MultiEdit|NotebookEdit",
 				Command: fmt.Sprintf("%s hook pre-tool", selfPath),
 			},
 		},

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/polyxmedia/mnemos/internal/memory"
+	"github.com/polyxmedia/mnemos/internal/safety"
 )
 
 // This file separates the *decision* half of a hook from its *rendering*
@@ -44,9 +45,9 @@ type promptMemory struct {
 }
 
 // preToolMemory is the set of memories the pre-tool hook decided to
-// surface for the file about to be edited. Path is kept alongside the
-// hits because the header names the file, and a formatter must not need
-// the original payload to produce that.
+// surface for the action about to run. Path is kept alongside the hits
+// because the header names the file for edit actions; an empty path names
+// a command action instead.
 type preToolMemory struct {
 	Path         string
 	Hits         []memory.SearchResult
@@ -62,6 +63,10 @@ const promptMemoryHeader = "[mnemos: possibly relevant memory from earlier sessi
 // cap keeps the push invisible on routine prompts: a three-hit block is
 // meant to be read, not skimmed past.
 const snippetCap = 240
+
+// preToolTitleCap keeps one title from consuming the complete tool-result
+// context budget before the body excerpt is considered.
+const preToolTitleCap = 120
 
 // snippetOf returns the text a block shows for one hit, preferring the
 // search snippet and falling back to the observation content. Truncation
@@ -104,20 +109,34 @@ func formatPromptMemory(m promptMemory) string {
 	return b.String()
 }
 
-// formatPreToolMemory renders the pre-tool memory block, or "" when
-// there is nothing to surface. The header names the file because the
-// memory arrives at the decision point rather than at session start, so
-// the model needs to know what it is about to touch.
+// formatPreToolMemory renders the PreToolUse memory block, or "" when there
+// is nothing to surface. Claude Code attaches this context to the tool result
+// for the next model request, so the header describes it as guidance for the
+// next step rather than claiming it can change the action already submitted.
 func formatPreToolMemory(m preToolMemory) string {
 	if len(m.Hits) == 0 {
 		return ""
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "[mnemos: memory relevant to %s — apply before editing]\n", filepath.Base(m.Path))
-	for _, h := range m.Hits {
-		fmt.Fprintf(&b, "- [%s] %s — %s\n", h.Observation.Type, h.Observation.Title, snippetOf(h))
+	target := filepath.Base(m.Path)
+	if target == "." || target == "" {
+		target = "command"
 	}
-	return strings.TrimRight(b.String(), "\n")
+	fmt.Fprintf(&b, "[mnemos: memory relevant to %s — for your next step]\n", capRunes(target, preToolTitleCap))
+	for _, h := range m.Hits {
+		title := h.Observation.Title
+		if title == "" {
+			title = h.Observation.ID
+		}
+		fmt.Fprintf(&b, "- [%s] %s — %s\n", h.Observation.Type, capRunes(title, preToolTitleCap), snippetOf(h))
+	}
+	raw := strings.TrimRight(b.String(), "\n")
+	report := safety.NewScanner().Scan(raw)
+	raw = report.Sanitised
+	if report.MaxRisk >= safety.RiskHigh {
+		raw = safety.WrapFlagged(raw, report)
+	}
+	return raw
 }
 
 // captureDirectiveText returns the directive for a detected capture

@@ -27,3 +27,14 @@ transaction.
 Run `mnemos cue import cues.txt --project my-app` to attach that file's cues.
 `cue test` only previews matches. It does not deliver context, update cooldowns,
 or create injection or delivery records.
+
+## PreToolUse timing
+
+Claude Code documents `hookSpecificOutput.additionalContext` as context read
+on the next model request. For `PreToolUse`, Mnemos matches the command or path
+from the submitted tool call and returns advisory context alongside its tool
+result. The model can use it on the next request; it does not change the action
+already submitted or its permissions. Local hook payload tests verify matching
+and output shape, but do not prove real model-visible delivery or complete the
+host acceptance task. See the [Claude Code hooks reference](https://code.claude.com/docs/en/hooks#add-context-for-claude)
+and the implementation evidence report.

@@ -1,0 +1,34 @@
+ok  	github.com/polyxmedia/mnemos/cmd/mnemos	141.889s
+ok  	github.com/polyxmedia/mnemos/internal/api	22.033s
+ok  	github.com/polyxmedia/mnemos/internal/config	2.856s
+?   	github.com/polyxmedia/mnemos/internal/contextfmt	[no test files]
+ok  	github.com/polyxmedia/mnemos/internal/continuity	29.404s
+ok  	github.com/polyxmedia/mnemos/internal/continuityflow	11.615s
+ok  	github.com/polyxmedia/mnemos/internal/cue	0.843s
+?   	github.com/polyxmedia/mnemos/internal/delivery	[no test files]
+ok  	github.com/polyxmedia/mnemos/internal/dream	26.874s
+ok  	github.com/polyxmedia/mnemos/internal/embedding	1.211s
+ok  	github.com/polyxmedia/mnemos/internal/experiment	2.043s
+?   	github.com/polyxmedia/mnemos/internal/injection	[no test files]
+ok  	github.com/polyxmedia/mnemos/internal/installer	10.913s
+?   	github.com/polyxmedia/mnemos/internal/maintenance	[no test files]
+ok  	github.com/polyxmedia/mnemos/internal/mcp	53.742s
+ok  	github.com/polyxmedia/mnemos/internal/memory	95.606s
+ok  	github.com/polyxmedia/mnemos/internal/native	1.772s
+--- FAIL: TestBuildSurfacesSkillRefs (1.56s)
+    injection_test.go:103: storage: ping maintenance connection: context deadline exceeded
+FAIL
+FAIL	github.com/polyxmedia/mnemos/internal/prewarm	28.485s
+ok  	github.com/polyxmedia/mnemos/internal/project	1.385s
+ok  	github.com/polyxmedia/mnemos/internal/replay	6.774s
+ok  	github.com/polyxmedia/mnemos/internal/rumination	5.514s
+ok  	github.com/polyxmedia/mnemos/internal/safety	0.613s
+ok  	github.com/polyxmedia/mnemos/internal/session	25.814s
+ok  	github.com/polyxmedia/mnemos/internal/skills	15.201s
+ok  	github.com/polyxmedia/mnemos/internal/storage	62.550s
+ok  	github.com/polyxmedia/mnemos/internal/vault	7.344s
+ok  	github.com/polyxmedia/mnemos/internal/verify	2.397s
+?   	github.com/polyxmedia/mnemos/internal/version	[no test files]
+ok  	github.com/polyxmedia/mnemos/internal/workspacediagnostics	0.469s
+ok  	github.com/polyxmedia/mnemos/pkg/client	1.292s
+FAIL

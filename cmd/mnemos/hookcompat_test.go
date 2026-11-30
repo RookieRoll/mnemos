@@ -24,11 +24,11 @@ func TestMain(m *testing.M) {
 // commit before the hook decision/rendering split, or "" when there is
 // nothing to compare against.
 //
-// The byte-identity guarantee is the load-bearing part of this change:
-// existing Claude Code users must see no difference. Asserting it against
-// transcribed format literals is necessary but not sufficient — a
-// transcription mistake would make a passing test agree with a wrong
-// expectation. Comparing real output from both revisions closes that gap.
+// Prompt rendering and guardrail behavior stay byte/behavior compatible.
+// PreToolUse intentionally changed its response envelope and timing: the
+// focused compatibility check below compares the recalled memory items,
+// while hookresult_test.go pins the new next-step header and cue tests pin
+// the additionalContext shape and unchanged tool permissions.
 //
 // Looked up in order: an explicit override, then the repo-root `mnemos`
 // that .gitignore excludes (so a developer who built before switching
@@ -117,17 +117,18 @@ func TestPreToolRenderingMatchesPreChangeBinary(t *testing.T) {
 // seededProject is the project name the seeded comparison uses.
 const seededProject = "mnemos"
 
-// TestPreChangeBinaryMatchesSeededPreToolRendering is the version of the
-// byte-identity check that can actually fail: it seeds an identical store
-// for each revision, so both must surface the same memory and the two
-// rendered blocks must be byte-identical.
+// TestPreChangeBinaryMatchesSeededPreToolBody is the version of the
+// compatibility check that can actually fail: it seeds an identical store
+// for each revision and ensures the same memory item text is selected. The
+// PreToolUse envelope and header intentionally changed to match Claude's
+// tool-result/next-request contract.
 //
 // Each revision gets its own temp HOME and its own seeded store on
 // purpose. The hook's suppression window is keyed on the project, so a
 // shared store would make the second run legitimately see "already
 // surfaced" and print nothing — a true behaviour that would masquerade as
 // a rendering drift.
-func TestPreChangeBinaryMatchesSeededPreToolRendering(t *testing.T) {
+func TestPreChangeBinaryMatchesSeededPreToolBody(t *testing.T) {
 	bin := preChangeBinary(t)
 	if bin == "" {
 		t.Skip("no pre-change mnemos binary available (build one before the split, or set MNEMOS_PRE_CHANGE_BIN)")
@@ -154,9 +155,25 @@ func TestPreChangeBinaryMatchesSeededPreToolRendering(t *testing.T) {
 		t.Fatal("seed produced no renderable memory for the current revision; the comparison would be vacuous")
 	}
 
-	if newOut != oldOut {
-		t.Errorf("seeded rendering drifted:\n old %q\n new %q", oldOut, newOut)
+	if oldBody, newBody := preToolMemoryBody(oldOut), preToolMemoryBody(newOut); newBody != oldBody {
+		t.Errorf("seeded memory items drifted:\n old %q\n new %q", oldBody, newBody)
 	}
+}
+
+func preToolMemoryBody(output string) string {
+	var decoded struct {
+		HookSpecificOutput struct {
+			AdditionalContext string `json:"additionalContext"`
+		} `json:"hookSpecificOutput"`
+	}
+	if err := json.Unmarshal([]byte(output), &decoded); err == nil && decoded.HookSpecificOutput.AdditionalContext != "" {
+		output = decoded.HookSpecificOutput.AdditionalContext
+	}
+	_, body, ok := strings.Cut(output, "\n")
+	if !ok {
+		return ""
+	}
+	return body
 }
 
 // mustGetwd is a tiny helper so the seeded fixture can name its project

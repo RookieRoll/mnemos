@@ -51,7 +51,16 @@ events/fires, cue/pretool fires and injected characters). Count only user
 prompts and do not count synthetic harness prompts. Record missing transcripts
 as `Found: false`, rather than silently dropping assigned sessions. The
 delivery counts must be reconciled against the same database's event log;
-`host_confirmed = false` is not proof that the host displayed the text.
+the event's displayed IDs and character count describe the final hook payload,
+not an acknowledgment from the host. The command-hook protocol returns JSON to
+the host but provides no trusted receipt callback to Mnemos, so production
+delivery writes keep `host_confirmed = false`. Use the real Claude Code debug
+log and a model-visible context check for host acceptance; a local hook run or
+its database event is not that evidence. For action cues, Mnemos matches the
+submitted PreToolUse command or path and returns `additionalContext` alongside
+the tool result for the next model request. This is advisory context for the
+next step; it does not modify the already-submitted action or its permissions.
+The real-host task remains open until the context is verified in Claude Code.
 
 Run `mnemos --config lab.toml experiment report --labels labelled.json
 --conversations conversations.json`. The report excludes records outside the

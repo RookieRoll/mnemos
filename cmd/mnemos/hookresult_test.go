@@ -10,12 +10,9 @@ import (
 	"github.com/polyxmedia/mnemos/internal/memory"
 )
 
-// The tests here pin the compatibility guarantee: separating a hook's
-// decision from its rendering must not move a single byte of what Claude
-// Code consumes. The expected strings below are copied from the exact
-// format literals that produced them before the split, so a drift in the
-// header text, the bullet shape, or the trailing newline fails here
-// rather than in someone's session.
+// The tests here pin hook rendering. Prompt output remains byte-compatible;
+// PreToolUse intentionally names the next-step timing approved for its
+// tool-result context, while its memory item shape remains stable.
 
 func sampleHit(typ memory.ObsType, title, snippet string) memory.SearchResult {
 	return memory.SearchResult{
@@ -43,12 +40,12 @@ func TestFormatPromptMemoryEmptyIsSilent(t *testing.T) {
 	}
 }
 
-func TestFormatPreToolMemoryMatchesOriginalBytes(t *testing.T) {
+func TestFormatPreToolMemoryNamesNextStepTiming(t *testing.T) {
 	got := formatPreToolMemory(preToolMemory{
 		Path: "internal/storage/sessions.go",
 		Hits: []memory.SearchResult{sampleHit(memory.TypeCorrection, "explicit timestamps", "pass UTC from Go")},
 	})
-	want := "[mnemos: memory relevant to sessions.go — apply before editing]\n" +
+	want := "[mnemos: memory relevant to sessions.go — for your next step]\n" +
 		"- [correction] explicit timestamps — pass UTC from Go"
 	if got != want {
 		t.Errorf("pre-tool memory block drifted:\n got %q\nwant %q", got, want)

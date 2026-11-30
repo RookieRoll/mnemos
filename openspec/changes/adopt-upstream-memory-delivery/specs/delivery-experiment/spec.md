@@ -7,7 +7,7 @@
 ## ADDED Requirements
 
 ### Requirement: Delivery decisions are observable
-系统 SHALL 区分候选、最终展示和宿主确认收到的内容，记录渠道、计数与字符成本。观测失败 SHALL 不妨碍投递。
+系统 SHALL 区分候选、最终展示和有可信宿主回执确认收到的内容，记录渠道、计数与字符成本。`host_confirmed` 只有在宿主接口提供明确且可绑定到该投递的确认信号时才可为 true；本地 hook 输出、写入成功、会话标识或其他本地准备结果均不构成确认，无回执时 SHALL 保持 false/未验证。观测失败 SHALL 不妨碍投递。
 
 #### Scenario: Candidate is dropped by budget
 - **WHEN** 候选记忆因预算未进入最终输出
@@ -16,6 +16,14 @@
 #### Scenario: Event writer fails
 - **WHEN** 观测存储写入失败
 - **THEN** 已选择的上下文仍可返回宿主
+
+#### Scenario: Hook output has no host receipt
+- **WHEN** Mnemos 生成或写出 hook 上下文，但宿主没有返回可信回执
+- **THEN** 事件可以记录候选和最终展示引用，但 `host_confirmed` 保持 false
+
+#### Scenario: Trusted host receipt confirms delivery
+- **WHEN** 支持确认的宿主接口为某条投递返回明确且可关联到该投递的可信回执
+- **THEN** 只将该回执覆盖的最终展示内容记录为 `host_confirmed = true`
 
 ### Requirement: Experiment assignment is stable and scoped
 实验模式 SHALL 按同一宿主会话身份稳定分配 push 或 index，并保持该会话后续调用的一致性。缺失可靠宿主身份时 SHALL 不纳入实验。

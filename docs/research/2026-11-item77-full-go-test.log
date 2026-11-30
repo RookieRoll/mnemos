@@ -1,0 +1,48 @@
+ok  	github.com/polyxmedia/mnemos/cmd/mnemos	186.961s
+ok  	github.com/polyxmedia/mnemos/internal/api	16.550s
+ok  	github.com/polyxmedia/mnemos/internal/config	2.098s
+?   	github.com/polyxmedia/mnemos/internal/contextfmt	[no test files]
+ok  	github.com/polyxmedia/mnemos/internal/continuity	21.354s
+ok  	github.com/polyxmedia/mnemos/internal/continuityflow	4.898s
+ok  	github.com/polyxmedia/mnemos/internal/cue	0.963s
+?   	github.com/polyxmedia/mnemos/internal/delivery	[no test files]
+ok  	github.com/polyxmedia/mnemos/internal/dream	25.430s
+ok  	github.com/polyxmedia/mnemos/internal/embedding	2.204s
+ok  	github.com/polyxmedia/mnemos/internal/experiment	2.449s
+?   	github.com/polyxmedia/mnemos/internal/injection	[no test files]
+ok  	github.com/polyxmedia/mnemos/internal/installer	2.571s
+?   	github.com/polyxmedia/mnemos/internal/maintenance	[no test files]
+2026/11/30 13:22:06 INFO http method=POST path=/v1/observations/01M8NEEE3TCYHV2R3TCFJGWVCW/evidence/check status=200 dur=0s
+2026/11/30 13:22:06 INFO http method=POST path=/v1/observations/batch status=200 dur=1.7269ms
+2026/11/30 13:22:06 INFO http method=POST path=/v1/search status=200 dur=7.4636ms
+2026/11/30 13:22:06 INFO http method=POST path=/v1/search status=200 dur=3.002ms
+2026/11/30 13:22:06 INFO http method=POST path=/v1/observations status=201 dur=186.2123ms
+2026/11/30 13:22:06 INFO http method=POST path=/v1/observations status=201 dur=988.9µs
+2026/11/30 13:22:06 INFO http method=POST path=/v1/observations status=409 dur=1.0006ms
+2026/11/30 13:22:06 INFO http method=POST path=/v1/observations status=201 dur=84.6684ms
+2026/11/30 13:22:06 INFO http method=POST path=/v1/observations/01M8NEEEQEJF52XNDCF9AMKHQB/evidence/check status=400 dur=0s
+--- FAIL: TestCoreSearchAndGetManyKeepNativeResultsSeparate (2.18s)
+    native_test.go:42: storage: ping maintenance connection: context deadline exceeded
+2026/11/30 13:22:22 INFO http method=POST path=/v1/observations/batch status=200 dur=3.0128ms
+2026/11/30 13:22:22 INFO http method=POST path=/v1/observations/neighborhood status=200 dur=1.9981ms
+2026/11/30 13:22:22 INFO http method=POST path=/v1/observations/batch status=200 dur=2.784ms
+2026/11/30 13:22:22 INFO http method=POST path=/v1/observations/neighborhood status=200 dur=1.5115ms
+2026/11/30 13:22:22 INFO http method=POST path=/v1/observations/batch status=200 dur=5.771ms
+FAIL
+FAIL	github.com/polyxmedia/mnemos/internal/mcp	48.831s
+ok  	github.com/polyxmedia/mnemos/internal/memory	114.208s
+ok  	github.com/polyxmedia/mnemos/internal/native	2.538s
+ok  	github.com/polyxmedia/mnemos/internal/prewarm	24.621s
+ok  	github.com/polyxmedia/mnemos/internal/project	0.501s
+ok  	github.com/polyxmedia/mnemos/internal/replay	4.238s
+ok  	github.com/polyxmedia/mnemos/internal/rumination	2.621s
+ok  	github.com/polyxmedia/mnemos/internal/safety	0.366s
+ok  	github.com/polyxmedia/mnemos/internal/session	20.920s
+ok  	github.com/polyxmedia/mnemos/internal/skills	13.850s
+ok  	github.com/polyxmedia/mnemos/internal/storage	107.824s
+ok  	github.com/polyxmedia/mnemos/internal/vault	9.601s
+ok  	github.com/polyxmedia/mnemos/internal/verify	1.932s
+?   	github.com/polyxmedia/mnemos/internal/version	[no test files]
+ok  	github.com/polyxmedia/mnemos/internal/workspacediagnostics	0.592s
+ok  	github.com/polyxmedia/mnemos/pkg/client	1.309s
+FAIL

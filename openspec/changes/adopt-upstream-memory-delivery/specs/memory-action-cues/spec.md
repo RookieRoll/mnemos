@@ -2,7 +2,7 @@
 
 ## Purpose
 
-让保存的记忆在匹配的命令或文件编辑前及时出现，并使规则的创建、匹配和投递可检查、可重试。
+让保存的记忆在匹配的命令或文件路径 PreToolUse 请求中被选出，并随该工具结果出现在下一次模型请求；规则的创建、匹配和投递均可检查、可重试。
 
 ## ADDED Requirements
 
@@ -17,16 +17,20 @@
 - **WHEN** 另一 agent 或非当前项目的记忆带有匹配 cue
 - **THEN** 当前调用不展示该记忆
 
-### Requirement: Eligible cues fire before an action
-命令和路径 cue SHALL 在对应动作执行前匹配。失效、过期或隔离的记忆 SHALL 不进入候选。
+### Requirement: Cues match the submitted tool action and accompany its result
+命令和路径 cue SHALL 根据 PreToolUse 收到的工具名、命令或路径及工作目录匹配。Claude Code 的 `hookSpecificOutput.additionalContext` SHALL 随对应工具结果提供给下一次模型请求；它不影响已经发起的动作，且 SHALL NOT 改写工具输入、权限决定或执行结果。失效、过期或隔离的记忆 SHALL 不进入候选。
 
 #### Scenario: Command includes options
-- **WHEN** `cmd:git commit` 遇到 `git -C repo commit -m x`
-- **THEN** 对应记忆进入候选
+- **WHEN** Claude Code 的 PreToolUse 收到命令 `git -C repo commit -m x`，且 `cmd:git commit` 匹配
+- **THEN** 对应记忆通过 `additionalContext` 随该命令的工具结果出现在下一次模型请求，提交命令和权限保持不变
 
 #### Scenario: File path matches a glob
-- **WHEN** 文件编辑路径匹配 `path:**/migrations/*.sql`
-- **THEN** 对应记忆进入候选
+- **WHEN** Claude Code 的 PreToolUse 收到文件编辑路径 `src/migrations/0013.sql`，且 `path:**/migrations/*.sql` 匹配
+- **THEN** 对应记忆通过 `additionalContext` 随编辑结果出现在下一次模型请求，编辑输入和权限保持不变
+
+#### Scenario: No cue or ordinary recall matches
+- **WHEN** 已发起的命令或文件路径没有匹配的有效 cue，且既有检索没有找到可展示记忆
+- **THEN** 不返回上下文或展示引用、不启动冷却，工具输入和权限保持不变
 
 #### Scenario: Memory is no longer live
 - **WHEN** cue 关联的记忆已退役或处于 raw tier
@@ -39,9 +43,9 @@
 - **WHEN** 两条规则匹配但只有第一条的完整表示适合预算
 - **THEN** 只展示并记录第一条，第二条在之后仍可触发
 
-#### Scenario: Host cannot inject pre-tool context
-- **WHEN** 宿主的预工具事件不能把文本送到模型
-- **THEN** 该事件不声称规则已交付或启动冷却
+#### Scenario: Host cannot make hook context available on a later request
+- **WHEN** 宿主事件不能把 hook 文本附到工具结果或后续模型请求
+- **THEN** 该事件不声称规则已展示或启动冷却
 
 ### Requirement: Cues are manageable
 CLI SHALL 支持列出、添加、删除、导入和测试 cue，测试操作 SHALL 返回匹配结果而不记录投递。
