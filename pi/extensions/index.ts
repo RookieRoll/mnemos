@@ -240,9 +240,8 @@ export default function mnemosPi(pi: PiApi, bootstrapPath?: string): void {
   // The pre-tool push has no channel here. `tool_call` accepts only `block`,
   // `reason`, and `terminate` — it cannot alter the system prompt, and the
   // session's message list is already fixed for the turn. That is a pi
-  // constraint, not a mnemos one: the memory is retrieved and, when the
-  // caller's envelope carries it, logged as surfaced, but it cannot be
-  // handed to the model from this event. The pushes that do reach the model
+  // constraint: the hook must not retrieve and record memory as surfaced
+  // when this event cannot hand it to the model. The pushes that do reach the model
   // are prewarm and the per-prompt context, both via `before_agent_start`.
   //
   // The guardrail is the half that does work here, and it is deliberately
@@ -251,9 +250,7 @@ export default function mnemosPi(pi: PiApi, bootstrapPath?: string): void {
     const toolName: string = event?.toolName ?? "";
     const toolInput = event?.input ?? {};
 
-    // The guardrail and the memory push are one decision inside mnemos, so
-    // one invocation covers both. The guardrail is reached first on the Go
-    // side: a refused call returns a block and no context.
+    // Only the guardrail is actionable on this event.
     const relevant = isMnemosWriteTool(toolName) || isFileEditTool(toolName);
     const generation = state;
     if (!relevant || !generation.enabled) return;
@@ -278,7 +275,7 @@ export default function mnemosPi(pi: PiApi, bootstrapPath?: string): void {
       }
     }
     if (unbound) delete payload.session_id;
-    const subcommand = unbound ? [...HOOK.preTool, "--guardrail-only"] : [...HOOK.preTool];
+    const subcommand = [...HOOK.preTool, "--guardrail-only"];
     const result = await invoker.run(subcommand, payload, TIMEOUTS.preTool).catch(() => EMPTY);
 
     if (state === generation && result.block) {

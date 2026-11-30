@@ -58,6 +58,17 @@ test("each pi startup reason opens an independent key and delivers context once"
   assert.equal(h.calls.some((a) => a[0] === "prewarm"), false);
 });
 
+test("bound edits only invoke the guardrail", async () => {
+  const h = harness((args) => args[1] === "capabilities" ? ok(supported)
+    : args[1] === "open" ? ok(receipt()) : ok("{}"));
+  await h.fire("session_start");
+  for (const toolName of ["edit", "write", "multiedit", "notebookedit"]) {
+    await h.fire("tool_call", { toolName, input: { path: "a.go" } });
+    assert.ok(h.calls.at(-1)!.includes("--guardrail-only"));
+    assert.equal(payload(h.calls.at(-1)!).session_id, "S1");
+  }
+});
+
 test("only positively unsupported capabilities permit legacy fallback", async () => {
   for (const response of [ok('{"protocol_version":1,"supported":false}'),
     { stdout: "", stderr: "unknown command: continuity\n\nUsage: mnemos", code: 1, killed: false }]) {

@@ -135,6 +135,7 @@ test("a clean edit does not block and does not push", async () => {
   });
   assert.equal(results.length, 0, "tool_call has no injection channel");
   assert.equal(h.calls.length, 1, "the guardrail still ran");
+  assert.ok(h.calls[0].includes("--guardrail-only"), "legacy edits must not record an undisplayed push");
 });
 
 test("unrelated tools are never sent to the pre-tool hook", async () => {

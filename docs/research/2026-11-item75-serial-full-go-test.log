@@ -1,0 +1,39 @@
+HEAD: b4f63b38ccd44943713771bc3aa2f4be879990a0 plus working changes
+Started: 2026-11-30T15:10:07.1578709+08:00
+Go: go version go1.27.4 windows/amd64
+TEMP=D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test TMP=D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test GOCACHE=D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-go-cache
+Command: go test -p 1 ./... -count=1 -timeout=5m
+--- output ---
+ok  	github.com/polyxmedia/mnemos/cmd/mnemos	118.244s
+ok  	github.com/polyxmedia/mnemos/internal/api	4.764s
+ok  	github.com/polyxmedia/mnemos/internal/config	1.415s
+?   	github.com/polyxmedia/mnemos/internal/contextfmt	[no test files]
+ok  	github.com/polyxmedia/mnemos/internal/continuity	12.245s
+ok  	github.com/polyxmedia/mnemos/internal/continuityflow	3.281s
+ok  	github.com/polyxmedia/mnemos/internal/cue	0.341s
+?   	github.com/polyxmedia/mnemos/internal/delivery	[no test files]
+ok  	github.com/polyxmedia/mnemos/internal/dream	10.000s
+ok  	github.com/polyxmedia/mnemos/internal/embedding	0.871s
+ok  	github.com/polyxmedia/mnemos/internal/experiment	1.443s
+?   	github.com/polyxmedia/mnemos/internal/injection	[no test files]
+ok  	github.com/polyxmedia/mnemos/internal/installer	2.284s
+?   	github.com/polyxmedia/mnemos/internal/maintenance	[no test files]
+ok  	github.com/polyxmedia/mnemos/internal/mcp	22.422s
+ok  	github.com/polyxmedia/mnemos/internal/memory	50.697s
+ok  	github.com/polyxmedia/mnemos/internal/native	1.593s
+ok  	github.com/polyxmedia/mnemos/internal/prewarm	11.816s
+ok  	github.com/polyxmedia/mnemos/internal/project	0.444s
+ok  	github.com/polyxmedia/mnemos/internal/replay	2.234s
+ok  	github.com/polyxmedia/mnemos/internal/rumination	1.118s
+ok  	github.com/polyxmedia/mnemos/internal/safety	0.336s
+ok  	github.com/polyxmedia/mnemos/internal/session	8.698s
+ok  	github.com/polyxmedia/mnemos/internal/skills	5.547s
+ok  	github.com/polyxmedia/mnemos/internal/storage	54.004s
+ok  	github.com/polyxmedia/mnemos/internal/vault	3.749s
+ok  	github.com/polyxmedia/mnemos/internal/verify	1.150s
+?   	github.com/polyxmedia/mnemos/internal/version	[no test files]
+ok  	github.com/polyxmedia/mnemos/internal/workspacediagnostics	0.380s
+ok  	github.com/polyxmedia/mnemos/pkg/client	0.996s
+Ended: 2026-11-30T15:16:08.1037710+08:00
+Exit: 0
+Elapsed: 00:06:00.9132842

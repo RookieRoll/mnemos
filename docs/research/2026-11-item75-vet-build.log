@@ -1,0 +1,7 @@
+Started: 2026-11-30T15:16:19.3926569+08:00
+Command: go vet ./...
+vet exit: 0
+Command: CGO_ENABLED=0 go build ./...
+go: writing stat cache: open D:\go\pkg\mod\cache\download\github.com\polyxmedia\mnemos\@v\v0.11.1-0.20261130053512-b4f63b38ccd4.info29078257.tmp: Access is denied.
+build exit: 0
+Ended: 2026-11-30T15:17:01.3101777+08:00

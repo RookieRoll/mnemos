@@ -93,6 +93,50 @@ func readLatestPreToolDecision(t *testing.T, d *deps) (candidateIDs, displayedID
 	return candidateIDs, displayedIDs, chars, confirmed
 }
 
+func TestGuardrailOnlyEditDoesNotSuppressPromptDelivery(t *testing.T) {
+	for _, tool := range []string{"edit", "write", "multiedit", "notebookedit"} {
+		t.Run(tool, func(t *testing.T) {
+			_, ctx, cwd := preToolCueFixture(t)
+
+			d, err := loadDeps(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved, err := d.mem.Save(ctx, memory.SaveInput{Project: projectFromHook(hookInput{CWD: cwd}), Title: "bi-temporal timestamps need Go-side precision", Content: "CURRENT_TIMESTAMP is second-precision; pass explicit time.Time for bi-temporal queries", Type: memory.TypeCorrection, Importance: 10, Cues: []string{"path:**/sessions.go"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := saved.Observation.ID
+			for _, title := range []string{"react hooks", "docker compose", "css grid", "git rebase", "tls certs"} {
+				if _, err := d.mem.Save(ctx, memory.SaveInput{Project: projectFromHook(hookInput{CWD: cwd}), Title: title, Content: "unrelated filler content " + title, Type: memory.TypeContext}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			d.close()
+			payload := hookPayload(t, map[string]any{"tool_name": tool, "cwd": cwd, "tool_input": map[string]any{"path": "internal/sessions.go"}})
+			runHookCapture(t, ctx, "pre-tool", "--guardrail-only", "--format", "json", "--payload", payload)
+			d, err = loadDeps(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var count int
+			if err := d.db.SQL().QueryRow(`SELECT COUNT(*) FROM injections WHERE ref_id=?`, id).Scan(&count); err != nil || count != 0 {
+				t.Fatalf("unexpected pre-tool injection count %d: %v", count, err)
+			}
+			if err := d.db.SQL().QueryRow(`SELECT COUNT(*) FROM delivery_events WHERE channel='pre_tool'`).Scan(&count); err != nil || count != 0 {
+				t.Fatalf("unexpected pre-tool delivery count %d: %v", count, err)
+			}
+			d.close()
+			prompt := hookPayload(t, map[string]any{"cwd": cwd, "prompt": "CURRENT_TIMESTAMP timestamps precision"})
+			var out string
+			out = runHookCapture(t, ctx, "user-prompt", "--format", "json", "--payload", prompt)
+			if !strings.Contains(out, "bi-temporal") {
+				t.Fatalf("prompt did not deliver memory: %s", out)
+			}
+		})
+	}
+}
+
 func TestClaudePreToolDeliversCommandCueAndRecordsOnlyVisibleReferences(t *testing.T) {
 	_, ctx, cwd := preToolCueFixture(t)
 	id := savePreToolCue(t, ctx, cwd, "commit convention", "Run the checks before creating a commit.", "cmd:git commit")

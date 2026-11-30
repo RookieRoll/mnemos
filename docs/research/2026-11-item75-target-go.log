@@ -1,0 +1,13 @@
+--- FAIL: TestGuardrailOnlyEditDoesNotSuppressPromptDelivery (1.52s)
+    --- FAIL: TestGuardrailOnlyEditDoesNotSuppressPromptDelivery/edit (0.39s)
+        pretool_cue_test.go:129: prompt did not deliver memory: {"block":false}
+    --- FAIL: TestGuardrailOnlyEditDoesNotSuppressPromptDelivery/write (0.41s)
+        pretool_cue_test.go:129: prompt did not deliver memory: {"block":false}
+    --- FAIL: TestGuardrailOnlyEditDoesNotSuppressPromptDelivery/multiedit (0.34s)
+        pretool_cue_test.go:129: prompt did not deliver memory: {"block":false}
+    --- FAIL: TestGuardrailOnlyEditDoesNotSuppressPromptDelivery/notebookedit (0.38s)
+        pretool_cue_test.go:129: prompt did not deliver memory: {"block":false}
+FAIL
+FAIL	github.com/polyxmedia/mnemos/cmd/mnemos	3.990s
+FAIL
+Exit: 1
