@@ -1,0 +1,132 @@
+{"code":"validation","error":"continuity request failed: validation","protocol_version":1}  ✓ binary path: D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\go-build221249500\b001\mnemos.test.exe
+  ✓ config: D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestDoctorSucceedsWhenConfigured3050660973\001\.mnemos\config.toml
+  ✓ storage: D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestDoctorSucceedsWhenConfigured3050660973\001\.mnemos\mnemos.db (0 observations)
+  ✓ Claude Code (user) D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestDoctorSucceedsWhenConfigured3050660973\001\.claude.json
+  ✗ Claude Code SessionStart hook D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestDoctorSucceedsWhenConfigured3050660973\001\.claude\settings.json
+  ✗ Claude Code SessionStart compaction recovery hook D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestDoctorSucceedsWhenConfigured3050660973\001\.claude\settings.json
+  ✗ Claude Code UserPromptSubmit hook D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestDoctorSucceedsWhenConfigured3050660973\001\.claude\settings.json
+  ✗ Claude Code PostToolUse hook D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestDoctorSucceedsWhenConfigured3050660973\001\.claude\settings.json
+  ✗ Claude Code SessionEnd hook D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestDoctorSucceedsWhenConfigured3050660973\001\.claude\settings.json
+  ✗ Claude Code PreToolUse guardrail D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestDoctorSucceedsWhenConfigured3050660973\001\.claude\settings.json
+  ✗ Claude Code PreToolUse just-in-time memory D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestDoctorSucceedsWhenConfigured3050660973\001\.claude\settings.json
+imported from D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestImportThenExportRoundTrip3996370599\001\snapshot.json: observations 0 added / 0 skipped, sessions 0 / 0, skills 0 / 0
+2026/11/30 12:57:58 INFO dream pass pruned=0 decayed=0 linked=0 promoted=0 ruminated_new=0 ruminated_upd=0 ruminated_res=0 duration=19.436ms
+2026/11/30 12:58:25 INFO dream pass pruned=0 decayed=0 linked=0 promoted=0 ruminated_new=0 ruminated_upd=0 ruminated_res=0 duration=585.21ms
+mnemos: blocked mnemos_checkpoint — detected prompt-injection pattern (risk=high; rules: instruction-override). Remove the flagged text or rephrase before retrying.
+mnemos: blocked mnemos_checkpoint — detected prompt-injection pattern (risk=high; rules: instruction-override). Remove the flagged text or rephrase before retrying.
+mnemos: blocked mnemos_checkpoint — detected prompt-injection pattern (risk=high; rules: instruction-override). Remove the flagged text or rephrase before retrying.
+2026/11/30 12:58:30 INFO dream pass pruned=0 decayed=0 linked=0 promoted=0 ruminated_new=0 ruminated_upd=0 ruminated_res=0 duration=12.6196ms
+2026/11/30 12:58:48 INFO dream pass pruned=0 decayed=0 linked=0 promoted=0 ruminated_new=0 ruminated_upd=0 ruminated_res=0 duration=2.0566ms
+mnemos: blocked mnemos_save — detected prompt-injection pattern (risk=high; rules: instruction-override). Remove the flagged text or rephrase before retrying.
+mnemos: blocked mnemos_save — detected prompt-injection pattern (risk=high; rules: instruction-override). Remove the flagged text or rephrase before retrying.
+mnemos: blocked mnemos_save — detected prompt-injection pattern (risk=high; rules: instruction-override). Remove the flagged text or rephrase before retrying.
+mnemos: blocked mnemos_save — detected prompt-injection pattern (risk=high; rules: instruction-override). Remove the flagged text or rephrase before retrying.
+mnemos: blocked mnemos_save — detected prompt-injection pattern (risk=high; rules: instruction-override). Remove the flagged text or rephrase before retrying.
+mnemos: blocked mnemos_save — detected prompt-injection pattern (risk=high; rules: instruction-override). Remove the flagged text or rephrase before retrying.
+mnemos: blocked mnemos_save — detected prompt-injection pattern (risk=high; rules: instruction-override). Remove the flagged text or rephrase before retrying.
+--- FAIL: TestRunDoctorFlagsObsoleteHooks (0.19s)
+    init_hook_test.go:286: doctor should name the obsolete hook:   ✓ binary path: D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\go-build221249500\b001\mnemos.test.exe
+          ✓ config: D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestRunDoctorFlagsObsoleteHooks2002260488\001\.mnemos\config.toml
+          ✓ storage: D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestRunDoctorFlagsObsoleteHooks2002260488\001\.mnemos\mnemos.db (0 observations)
+          ✓ Claude Code (user) D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestRunDoctorFlagsObsoleteHooks2002260488\001\.claude.json
+          ✓ Claude Code SessionStart hook D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestRunDoctorFlagsObsoleteHooks2002260488\001\.claude\settings.json
+          ✓ Claude Code SessionStart compaction recovery hook D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestRunDoctorFlagsObsoleteHooks2002260488\001\.claude\settings.json
+          ✓ Claude Code UserPromptSubmit hook D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestRunDoctorFlagsObsoleteHooks2002260488\001\.claude\settings.json
+          ✓ Claude Code PostToolUse hook D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestRunDoctorFlagsObsoleteHooks2002260488\001\.claude\settings.json
+          ✓ Claude Code SessionEnd hook D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestRunDoctorFlagsObsoleteHooks2002260488\001\.claude\settings.json
+          ✓ Claude Code PreToolUse guardrail D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestRunDoctorFlagsObsoleteHooks2002260488\001\.claude\settings.json
+          ✓ Claude Code PreToolUse just-in-time memory D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestRunDoctorFlagsObsoleteHooks2002260488\001\.claude\settings.json
+          ✗ obsolete startup-only SessionStart hook still installed in D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestRunDoctorFlagsObsoleteHooks2002260488\001\.claude\settings.json (run `mnemos init` to remove it)
+  ✓ binary path: D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\go-build221249500\b001\mnemos.test.exe
+  ✓ config: D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestRunDoctorFailsWithoutHook2335565965\001\.mnemos\config.toml
+  ✓ storage: D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestRunDoctorFailsWithoutHook2335565965\001\.mnemos\mnemos.db (0 observations)
+  ✓ Claude Code (user) D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestRunDoctorFailsWithoutHook2335565965\001\.claude.json
+  ✗ Claude Code SessionStart hook D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestRunDoctorFailsWithoutHook2335565965\001\.claude\settings.json
+  ✗ Claude Code SessionStart compaction recovery hook D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestRunDoctorFailsWithoutHook2335565965\001\.claude\settings.json
+  ✗ Claude Code UserPromptSubmit hook D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestRunDoctorFailsWithoutHook2335565965\001\.claude\settings.json
+  ✗ Claude Code PostToolUse hook D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestRunDoctorFailsWithoutHook2335565965\001\.claude\settings.json
+  ✗ Claude Code SessionEnd hook D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestRunDoctorFailsWithoutHook2335565965\001\.claude\settings.json
+  ✗ Claude Code PreToolUse guardrail D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestRunDoctorFailsWithoutHook2335565965\001\.claude\settings.json
+  ✗ Claude Code PreToolUse just-in-time memory D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestRunDoctorFailsWithoutHook2335565965\001\.claude\settings.json
+scanned=1 updated=1 removed=0
+2026/11/30 12:59:06 INFO dream pass pruned=0 decayed=0 linked=0 promoted=0 ruminated_new=0 ruminated_upd=0 ruminated_res=0 duration=5.2893ms
+dream pass 2026-11-30T04:59:06Z → 2026-11-30T04:59:06Z
+- pruned: 0
+- decayed: 0
+- linked: 0
+- promoted: 0
+- ruminated: 0 new, 0 updated, 0 auto-resolved
+scanned=1 updated=1 removed=0
+2026/11/30 12:59:09 INFO dream pass pruned=0 decayed=0 linked=0 promoted=0 ruminated_new=0 ruminated_upd=0 ruminated_res=0 duration=3.1094ms
+2026/11/30 12:59:10 INFO dream pass pruned=0 decayed=0 linked=0 promoted=0 ruminated_new=0 ruminated_upd=0 ruminated_res=0 duration=76.0813ms
+2026/11/30 12:59:11 INFO dream pass pruned=0 decayed=0 linked=0 promoted=0 ruminated_new=0 ruminated_upd=0 ruminated_res=0 duration=3.0001ms
+2026/11/30 12:59:11 INFO dream pass pruned=0 decayed=0 linked=0 promoted=0 ruminated_new=0 ruminated_upd=0 ruminated_res=0 duration=4.4817ms
+2026/11/30 12:59:11 INFO dream pass pruned=0 decayed=0 linked=0 promoted=0 ruminated_new=0 ruminated_upd=0 ruminated_res=0 duration=2.5058ms
+2026/11/30 12:59:12 INFO dream pass pruned=0 decayed=0 linked=0 promoted=0 ruminated_new=0 ruminated_upd=0 ruminated_res=0 duration=2.0021ms
+2026/11/30 12:59:15 INFO dream pass pruned=0 decayed=0 linked=0 promoted=0 ruminated_new=0 ruminated_upd=0 ruminated_res=0 duration=2.9438ms
+2026/11/30 12:59:16 INFO dream pass pruned=0 decayed=0 linked=0 promoted=0 ruminated_new=0 ruminated_upd=0 ruminated_res=0 duration=2.5248ms
+2026/11/30 12:59:16 INFO dream pass pruned=0 decayed=0 linked=0 promoted=0 ruminated_new=0 ruminated_upd=0 ruminated_res=0 duration=3.0119ms
+2026/11/30 12:59:17 INFO dream pass pruned=0 decayed=0 linked=0 promoted=0 ruminated_new=0 ruminated_upd=0 ruminated_res=0 duration=4.9204ms
+2026/11/30 12:59:17 INFO dream pass pruned=0 decayed=0 linked=0 promoted=0 ruminated_new=0 ruminated_upd=0 ruminated_res=0 duration=2.8762ms
+2026/11/30 12:59:17 INFO dream pass pruned=0 decayed=0 linked=0 promoted=0 ruminated_new=0 ruminated_upd=0 ruminated_res=0 duration=4.5526ms
+2026/11/30 12:59:18 INFO dream pass pruned=0 decayed=0 linked=0 promoted=0 ruminated_new=0 ruminated_upd=0 ruminated_res=0 duration=6.0474ms
+2026/11/30 12:59:19 INFO dream pass pruned=0 decayed=0 linked=0 promoted=0 ruminated_new=0 ruminated_upd=0 ruminated_res=0 duration=3.7496ms
+2026/11/30 12:59:19 INFO dream pass pruned=0 decayed=0 linked=0 promoted=0 ruminated_new=0 ruminated_upd=0 ruminated_res=0 duration=2.5578ms
+2026/11/30 12:59:20 INFO dream pass pruned=0 decayed=0 linked=0 promoted=0 ruminated_new=0 ruminated_upd=0 ruminated_res=0 duration=52.8059ms
+retired 1 observation(s)
+  01M8ND4XSJR0G2A75M76EN0X2M  retire me
+retirement set valid_until; created_at, invalidated_at and text are unchanged.
+merged 1 skill(s) into keeper 01M8ND555R8TBMBV2WFY3E06AV (v2)
+  keeper:
+  01M8ND555R8TBMBV2WFY3E06AV  deploy-checklist         v2  agent=two
+  absorbed:
+  01M8ND553STQGXC55TA52NTBQ9  deploy-checklist         v3  agent=one
+wrote 1 skills to D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestSkillExportImportRoundTrip1313244921\001\pack.json
+imported 1 created, 0 updated (from @testuser)
+imported 1 created, 0 updated
+imported from D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestEvolutionSnapshotRoundTripAndRepeat3643065586\002\snapshot.json: observations 2 added / 0 skipped, sessions 0 / 0, skills 0 / 0
+imported from D:\software\Orca\mnemos\mnemos-adopt-upstream-memory-delivery\.tmp-confirm-test\TestEvolutionSnapshotRoundTripAndRepeat3643065586\002\snapshot.json: observations 0 added / 2 skipped, sessions 0 / 0, skills 0 / 0
+2026/11/30 12:59:36 INFO dream pass pruned=0 decayed=0 linked=0 promoted=0 ruminated_new=0 ruminated_upd=0 ruminated_res=0 duration=3.5178ms
+retrieval report
+================
+  [PASS] 01M8ND58R4CZY7S4N8TWNXR86J  (best rank 1, want ≤ 5)
+
+  1/1 probes/cases passed (legacy any-query; explicit labelled cases)
+FAIL
+FAIL	github.com/polyxmedia/mnemos/cmd/mnemos	136.814s
+ok  	github.com/polyxmedia/mnemos/internal/api	13.929s
+ok  	github.com/polyxmedia/mnemos/internal/config	2.031s
+?   	github.com/polyxmedia/mnemos/internal/contextfmt	[no test files]
+ok  	github.com/polyxmedia/mnemos/internal/continuity	25.271s
+ok  	github.com/polyxmedia/mnemos/internal/continuityflow	5.132s
+ok  	github.com/polyxmedia/mnemos/internal/cue	0.703s
+?   	github.com/polyxmedia/mnemos/internal/delivery	[no test files]
+2026/11/30 12:57:28 INFO dream pass pruned=0 decayed=0 linked=0 promoted=0 ruminated_new=0 ruminated_upd=0 ruminated_res=0 duration=0s
+2026/11/30 12:57:28 INFO dream pass pruned=0 decayed=0 linked=0 promoted=0 ruminated_new=0 ruminated_upd=0 ruminated_res=0 duration=0s
+--- FAIL: TestMergedAgentStillUpdatesFromNewCorrections (1.80s)
+    promote_merge_updates_test.go:20: dream: maintenance lease is busy
+2026/11/30 12:57:48 WARN initial dream pass failed err="prune: storage: begin fenced prune: context canceled"
+FAIL
+FAIL	github.com/polyxmedia/mnemos/internal/dream	21.844s
+ok  	github.com/polyxmedia/mnemos/internal/embedding	0.892s
+ok  	github.com/polyxmedia/mnemos/internal/experiment	3.420s
+?   	github.com/polyxmedia/mnemos/internal/injection	[no test files]
+ok  	github.com/polyxmedia/mnemos/internal/installer	5.103s
+?   	github.com/polyxmedia/mnemos/internal/maintenance	[no test files]
+ok  	github.com/polyxmedia/mnemos/internal/mcp	35.919s
+ok  	github.com/polyxmedia/mnemos/internal/memory	78.763s
+ok  	github.com/polyxmedia/mnemos/internal/native	1.755s
+ok  	github.com/polyxmedia/mnemos/internal/prewarm	17.070s
+ok  	github.com/polyxmedia/mnemos/internal/project	0.641s
+ok  	github.com/polyxmedia/mnemos/internal/replay	4.889s
+ok  	github.com/polyxmedia/mnemos/internal/rumination	1.310s
+ok  	github.com/polyxmedia/mnemos/internal/safety	0.328s
+ok  	github.com/polyxmedia/mnemos/internal/session	15.073s
+ok  	github.com/polyxmedia/mnemos/internal/skills	9.344s
+ok  	github.com/polyxmedia/mnemos/internal/storage	62.503s
+ok  	github.com/polyxmedia/mnemos/internal/vault	9.370s
+ok  	github.com/polyxmedia/mnemos/internal/verify	2.545s
+?   	github.com/polyxmedia/mnemos/internal/version	[no test files]
+ok  	github.com/polyxmedia/mnemos/internal/workspacediagnostics	1.013s
+ok  	github.com/polyxmedia/mnemos/pkg/client	2.292s
+FAIL

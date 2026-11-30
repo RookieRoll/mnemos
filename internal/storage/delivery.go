@@ -32,12 +32,15 @@ func (s *deliveryStore) RecordDecision(ctx context.Context, event delivery.Decis
 	if _, err := tx.ExecContext(ctx, `DELETE FROM experiment_inputs WHERE expires_at<=?`, event.CreatedAt.UTC()); err != nil {
 		return fmt.Errorf("storage: prune expired inputs: %w", err)
 	}
+	// The command-hook protocol has no receipt callback. A rendered or written
+	// hook response is not evidence that the host accepted it, so production
+	// decisions stay unconfirmed until a trusted host-receipt API exists.
 	_, err = tx.ExecContext(ctx, `INSERT INTO delivery_events
 		(id,created_at,channel,host_session_id,session_id,agent_id,project,arm,policy_version,candidate_count,candidate_ids,displayed_ids,host_confirmed,chars)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, event.ID, event.CreatedAt.UTC(), event.Channel,
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,?)`, event.ID, event.CreatedAt.UTC(), event.Channel,
 		nullableStr(event.HostSessionID), nullableStr(event.SessionID), event.AgentID,
 		nullableStr(event.Project), nullableStr(event.Arm), event.PolicyVersion,
-		len(event.CandidateIDs), string(candidates), string(displayed), event.HostConfirmed, event.Chars)
+		len(event.CandidateIDs), string(candidates), string(displayed), event.Chars)
 	if err != nil {
 		return fmt.Errorf("storage: record delivery decision: %w", err)
 	}

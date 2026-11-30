@@ -11,8 +11,10 @@ import (
 	"github.com/oklog/ulid/v2"
 )
 
-// Decision describes one final, budgeted output. IDs name visible entries,
-// whether they are body excerpts or title-only navigation entries.
+// Decision describes one final, budgeted output. IDs name selected entries,
+// whether they are body excerpts or title-only navigation entries. A
+// confirmation flag is intentionally absent: callers cannot infer host receipt
+// from preparing or writing a hook response.
 type Decision struct {
 	ID            string
 	CreatedAt     time.Time
@@ -25,7 +27,6 @@ type Decision struct {
 	PolicyVersion string
 	CandidateIDs  []string
 	DisplayedIDs  []string
-	HostConfirmed bool
 	Chars         int
 	Input         *RawInput
 }
