@@ -56,9 +56,16 @@ test("projection is strict, bounded, nonsecret and uses the exact selected route
   const calls: string[][] = [];
   const pi: PiApi = { on() {}, async exec(command, args) { calls.push([command, ...args]); return ok(settings()); } };
   assert.deepEqual(await readClientSettings(pi, route, 1000), settings());
+  for (const mode of ["push", "index"]) {
+    const full = { ...settings(), retrieval: { mode }, experiment: { enabled: false } };
+    assert.deepEqual(await readClientSettings({ on() {}, async exec() { return ok(full); } }, route, 1000), full);
+  }
   assert.deepEqual(calls, [[route.command, ...route.configArgs, "config", "--client", "pi"]]);
   for (const bad of [null, [], {}, settings("false" as any), { ...settings(), protocol_version: 2 },
     { ...settings(), continuity: { enabled: 1 } }, { ...settings(), api_key: "must never be projected" },
+    { ...settings(), retrieval: { mode: "push" } },
+    { ...settings(), retrieval: { mode: "bad" }, experiment: { enabled: false } },
+    { ...settings(), retrieval: { mode: "push" }, experiment: { enabled: "false" } },
     { ...settings(), continuity: { enabled: false, extra: true } }]) {
     const stub: PiApi = { on() {}, async exec() { return ok(bad); } };
     await assert.rejects(readClientSettings(stub, route, 1000));

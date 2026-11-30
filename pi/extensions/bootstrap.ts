@@ -16,6 +16,8 @@ export interface ClientSettings {
   protocol_version: 1;
   disabled: boolean;
   continuity: { enabled: boolean };
+  retrieval?: { mode: "push" | "index" };
+  experiment?: { enabled: boolean };
 }
 
 /** Reads this installed package's route without consulting product variables. */
@@ -69,10 +71,14 @@ export async function readClientSettings(pi: PiApi, route: MnemosRoute, timeout:
   let value: any;
   try { value = JSON.parse(result.stdout); } catch { throw new Error("mnemos config --client pi returned invalid JSON"); }
   if (!value || typeof value !== "object" || Array.isArray(value) ||
-    Object.keys(value).sort().join(",") !== "continuity,disabled,protocol_version" ||
+    !["continuity,disabled,protocol_version", "continuity,disabled,experiment,protocol_version,retrieval"].includes(Object.keys(value).sort().join(",")) ||
     value.protocol_version !== 1 || typeof value.disabled !== "boolean" ||
     !value.continuity || typeof value.continuity !== "object" || Array.isArray(value.continuity) ||
-    Object.keys(value.continuity).join(",") !== "enabled" || typeof value.continuity.enabled !== "boolean") {
+    Object.keys(value.continuity).join(",") !== "enabled" || typeof value.continuity.enabled !== "boolean" ||
+    ("retrieval" in value && (!value.retrieval || typeof value.retrieval !== "object" || Array.isArray(value.retrieval) ||
+      Object.keys(value.retrieval).join(",") !== "mode" || !["push", "index"].includes(value.retrieval.mode))) ||
+    ("experiment" in value && (!value.experiment || typeof value.experiment !== "object" || Array.isArray(value.experiment) ||
+      Object.keys(value.experiment).join(",") !== "enabled" || typeof value.experiment.enabled !== "boolean"))) {
     throw new Error("mnemos config --client pi returned an invalid version-1 projection");
   }
   return value as ClientSettings;

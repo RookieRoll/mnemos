@@ -90,6 +90,7 @@ test("real pi startup, checkpoint, shared offer, guardrail and exact shutdown", 
   }
   const a = host();
   await a.fire("session_start", { reason: "startup" });
+  t.diagnostic(`startup calls=${JSON.stringify(a.calls)}; projection=${a.results[0]?.stdout}; identity=${a.id()}`);
   assert.ok(a.id(), `real CLI receipt established identity: ${JSON.stringify(a.results)}`);
   assert.equal(a.calls.filter((args) => args[1] === "open").length, 1);
   const firstPush = await a.fire("before_agent_start", { prompt: "", systemPrompt: "BASE" });
