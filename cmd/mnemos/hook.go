@@ -14,14 +14,16 @@ import (
 	"unicode/utf8"
 
 	"github.com/polyxmedia/mnemos/internal/continuityflow"
+	"github.com/polyxmedia/mnemos/internal/delivery"
 	"github.com/polyxmedia/mnemos/internal/injection"
 	"github.com/polyxmedia/mnemos/internal/memory"
 	"github.com/polyxmedia/mnemos/internal/prewarm"
+	"github.com/polyxmedia/mnemos/internal/project"
 	"github.com/polyxmedia/mnemos/internal/safety"
 	"github.com/polyxmedia/mnemos/internal/session"
 )
 
-// projectFromHook derives the project name from the hook payload's cwd,
+// projectFromHook derives the repository knowledge label from the hook cwd,
 // falling back to the process working directory. Same derivation the
 // prewarm command uses, so SessionStart and SessionEnd agree on which
 // project a session belongs to.
@@ -35,7 +37,8 @@ func projectFromHook(in hookInput) string {
 	if cwd == "" {
 		return ""
 	}
-	return filepath.Base(cwd)
+	home, _ := os.UserHomeDir()
+	return project.Resolve("", cwd, home)
 }
 
 func legacyLifecycle(d *deps) *continuityflow.Service {
@@ -195,12 +198,39 @@ func collectUserPrompt(ctx context.Context, in hookInput, neutral ...bool) userP
 	if sess != nil {
 		sessID, agentID = sess.ID, sess.AgentID
 	}
-	m := collectPromptMemory(ctx, d, in.Prompt, agentID, project, sessID)
-	return userPromptResult{
+	harness := "claude"
+	hostIdentity := in.SessionID
+	if len(neutral) > 0 && neutral[0] {
+		harness, hostIdentity = "pi", ""
+	}
+	retrievalMode, assigned := retrievalFor(ctx, d, harness, hostIdentity)
+	m := collectPromptMemoryAt(ctx, d, in.Prompt, agentID, project, sessID, time.Now(), retrievalMode != "index")
+	memoryBlock := formatPromptMemory(m)
+	if retrievalMode == "index" {
+		memoryBlock = ""
+	}
+	result := userPromptResult{
 		SessionID:   sessID,
-		MemoryBlock: formatPromptMemory(m),
+		MemoryBlock: memoryBlock,
 		Directive:   captureDirectiveText(detectCaptureShape(in.Prompt)),
 	}
+	shown := make([]string, 0, len(m.Hits))
+	if retrievalMode != "index" {
+		for _, h := range m.Hits {
+			shown = append(shown, h.Observation.ID)
+		}
+	}
+	policyVersion := ""
+	if assigned {
+		policyVersion = d.cfg.Experiment.Version
+	}
+	_ = delivery.NewRecorder(d.db.Deliveries(), nil).Record(ctx, delivery.Decision{
+		Channel: string(injection.ChannelPromptHook), SessionID: sessID, AgentID: agentID,
+		HostSessionID: hostIdentity, Project: project, Arm: retrievalMode, PolicyVersion: policyVersion,
+		CandidateIDs: m.CandidateIDs, DisplayedIDs: shown,
+		Input: optedInput(d.cfg.Experiment, "prompt", in.Prompt),
+	}, result.context())
+	return result
 }
 
 // maxAutoGoalChars caps the goal we backfill from a user prompt. Goals are
@@ -407,6 +437,10 @@ func collectPromptMemoryAt(ctx context.Context, d *deps, prompt, agentID, projec
 	if err != nil || len(hits) == 0 {
 		return promptMemory{}
 	}
+	candidates := make([]string, 0, len(hits))
+	for _, h := range hits {
+		candidates = append(candidates, h.Observation.ID)
+	}
 	// Suppress memories already surfaced into this project's context in the
 	// last window. Without this the same three memories ride along on every
 	// single prompt for as long as the topic holds — 6879 prompt_hook
@@ -425,7 +459,7 @@ func collectPromptMemoryAt(ctx context.Context, d *deps, prompt, agentID, projec
 		kept = append(kept, h)
 	}
 	if len(kept) == 0 {
-		return promptMemory{}
+		return promptMemory{CandidateIDs: candidates}
 	}
 	refs := make([]injection.Ref, 0, len(kept))
 	for _, h := range kept {
@@ -436,7 +470,7 @@ func collectPromptMemoryAt(ctx context.Context, d *deps, prompt, agentID, projec
 			Log(ctx, injection.ChannelPromptHook, agentID, project, sessionID, refs)
 		_ = d.mem.RecordSurfaced(ctx, refIDs(refs))
 	}
-	return promptMemory{Hits: kept}
+	return promptMemory{Hits: kept, CandidateIDs: candidates}
 }
 
 // refIDs projects injection refs down to their bare IDs for RecordSurfaced.
@@ -798,6 +832,10 @@ func collectPreToolMemory(ctx context.Context, in hookInput, neutral ...bool) pr
 	if err != nil || len(hits) == 0 {
 		return preToolMemory{}
 	}
+	candidates := make([]string, 0, len(hits))
+	for _, h := range hits {
+		candidates = append(candidates, h.Observation.ID)
+	}
 
 	var sessID, agentID string
 	if sess, err := resolveHookSession(ctx, d, in, len(neutral) > 0 && neutral[0]); err == nil && sess != nil {
@@ -824,7 +862,8 @@ func collectPreToolMemory(ctx context.Context, in hookInput, neutral ...bool) pr
 		}
 	}
 	if len(kept) == 0 {
-		return preToolMemory{}
+		_ = delivery.NewRecorder(d.db.Deliveries(), nil).Record(ctx, delivery.Decision{Channel: string(injection.ChannelPreTool), SessionID: sessID, AgentID: agentID, Project: proj, CandidateIDs: candidates, Input: optedInput(d.cfg.Experiment, "path", path)}, "")
+		return preToolMemory{CandidateIDs: candidates}
 	}
 
 	refs := make([]injection.Ref, 0, len(kept))
@@ -834,7 +873,9 @@ func collectPreToolMemory(ctx context.Context, in hookInput, neutral ...bool) pr
 	_ = injection.NewLogger(injStore, nil).
 		Log(ctx, injection.ChannelPreTool, agentID, proj, sessID, refs)
 	_ = d.mem.RecordSurfaced(ctx, refIDs(refs))
-	return preToolMemory{Path: path, Hits: kept}
+	result := preToolMemory{Path: path, Hits: kept, CandidateIDs: candidates}
+	_ = delivery.NewRecorder(d.db.Deliveries(), nil).Record(ctx, delivery.Decision{Channel: string(injection.ChannelPreTool), SessionID: sessID, AgentID: agentID, Project: proj, CandidateIDs: candidates, DisplayedIDs: refIDs(refs), Input: optedInput(d.cfg.Experiment, "path", path)}, formatPreToolMemory(result))
+	return result
 }
 
 // pathQueryTokens turns the file an edit is about to write into a search
@@ -1104,6 +1145,7 @@ func compactionRecoveryBlock(ctx context.Context, in hookInput, event string, ne
 		Touches:      d.db.Touches(),
 		Rumination:   d.rum,
 		Injections:   injection.NewLogger(d.db.Injections(), nil),
+		Decisions:    delivery.NewRecorder(d.db.Deliveries(), nil),
 		MaxTokens:    d.cfg.Search.PrewarmMaxTokens,
 	})
 	block, err := continuityflow.New(continuityflow.Config{LegacySessions: d.sess, Composer: pw}).Compose(ctx, prewarm.Request{

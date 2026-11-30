@@ -13,6 +13,9 @@ import (
 // ErrInvalidReadInput identifies an invalid scoped reading request.
 var ErrInvalidReadInput = errors.New("invalid scoped read input")
 
+// ErrAmbiguousReadID means a short identifier names multiple visible rows.
+var ErrAmbiguousReadID = errors.New("ambiguous scoped read ID; use a full ID")
+
 // ReadStatus describes availability without exposing why a record is filtered.
 type ReadStatus string
 
@@ -145,6 +148,12 @@ type ScopedReadStore interface {
 	IncrementAccessMany(ctx context.Context, ids []string, at time.Time) error
 }
 
+// ScopedPrefixStore resolves short IDs under the same visibility predicate
+// as details. Implementations return at most two matches for ambiguity checks.
+type ScopedPrefixStore interface {
+	ResolveScopedPrefix(ctx context.Context, in ScopedReadInput, prefix string) ([]string, error)
+}
+
 // DefaultReadMaxBytes is the default aggregate encoded-object response budget.
 const DefaultReadMaxBytes = 32 * 1024
 
@@ -200,9 +209,24 @@ func (s *Service) GetMany(ctx context.Context, in GetManyInput) (*GetManyResult,
 		if err := readID(id); err != nil {
 			return nil, err
 		}
-		if !seen[id] {
-			scope.IDs = append(scope.IDs, id)
-			seen[id] = true
+		resolved := id
+		if len(id) < 26 {
+			if prefixes, ok := s.store.(ScopedPrefixStore); ok {
+				matches, err := prefixes.ResolveScopedPrefix(ctx, scope, id)
+				if err != nil {
+					return nil, fmt.Errorf("memory: resolve scoped ID: %w", err)
+				}
+				if len(matches) > 1 {
+					return nil, fmt.Errorf("memory: %q: %w", id, ErrAmbiguousReadID)
+				}
+				if len(matches) == 1 {
+					resolved = matches[0]
+				}
+			}
+		}
+		if !seen[resolved] {
+			scope.IDs = append(scope.IDs, resolved)
+			seen[resolved] = true
 		}
 	}
 	store, ok := s.store.(ScopedReadStore)

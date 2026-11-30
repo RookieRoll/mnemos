@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"time"
 
 	"github.com/polyxmedia/mnemos/internal/config"
 	"github.com/polyxmedia/mnemos/internal/injection"
 	"github.com/polyxmedia/mnemos/internal/installer"
 	"github.com/polyxmedia/mnemos/internal/memory"
+	"github.com/polyxmedia/mnemos/internal/native"
 	"github.com/polyxmedia/mnemos/internal/rumination"
 	"github.com/polyxmedia/mnemos/internal/session"
 	"github.com/polyxmedia/mnemos/internal/skills"
@@ -103,7 +105,13 @@ func newRumination(cfg config.Config, db *storage.DB, skl *skills.Service) *rumi
 }
 
 func runSearch(ctx context.Context, args []string) error {
-	if len(args) == 0 {
+	fs := newCommandFlagSet("search")
+	project := fs.String("project", serverProject(), "knowledge project")
+	flags, operands := splitFlagArgs(fs, args)
+	if err := parseFlags(fs, flags); err != nil {
+		return err
+	}
+	if len(operands) != 1 {
 		return usageErrorf("usage: mnemos search <query>")
 	}
 	d, err := loadDeps(ctx)
@@ -112,13 +120,12 @@ func runSearch(ctx context.Context, args []string) error {
 	}
 	defer d.close()
 
-	results, mode, err := d.mem.SearchWithMode(ctx, memory.SearchInput{Query: args[0]})
+	results, mode, err := d.mem.SearchWithMode(ctx, memory.SearchInput{Query: operands[0], Project: *project})
 	if err != nil {
 		return fmt.Errorf("search: %w", err)
 	}
 	if len(results) == 0 {
-		fmt.Println("no matches")
-		return nil
+		fmt.Println("no observation matches")
 	}
 	for _, r := range results {
 		fmt.Printf("  %s  %-8s  %s\n", r.Observation.ID, r.Observation.Type, r.Observation.Title)
@@ -126,6 +133,20 @@ func runSearch(ctx context.Context, args []string) error {
 		fmt.Printf("    %s\n\n", r.Snippet)
 	}
 	fmt.Printf("%d result(s) · retrieval: %s\n", len(results), mode)
+	if d.cfg.NativeMemory.Enabled {
+		svc, err := configuredNative(d)
+		if err != nil {
+			return err
+		}
+		hits, err := svc.Search(ctx, native.SearchInput{Query: operands[0], Project: *project})
+		if err != nil {
+			return fmt.Errorf("search native: %w", err)
+		}
+		fmt.Println("native results:")
+		for _, h := range hits {
+			fmt.Printf("  %s [%s] %s (%s; %s)\n    %s\n", h.ID, h.Project, h.Name, h.Root, h.ModifiedAt.Format("2006-01-02T15:04:05Z07:00"), h.Snippet)
+		}
+	}
 	return nil
 }
 
@@ -344,6 +365,9 @@ func runPrune(ctx context.Context, args []string) error {
 	if err != nil {
 		return fmt.Errorf("prune: %w", err)
 	}
+	if _, err := d.db.PruneExperimentInputs(ctx, time.Now().UTC()); err != nil {
+		return fmt.Errorf("prune raw experiment inputs: %w", err)
+	}
 	fmt.Printf("pruned %d expired observations\n", n)
 	return nil
 }
@@ -385,9 +409,19 @@ func runConfig(ctx context.Context, args []string) error {
 			Continuity      struct {
 				Enabled bool `json:"enabled"`
 			} `json:"continuity"`
+			Retrieval struct {
+				Mode string `json:"mode"`
+			} `json:"retrieval"`
+			Experiment struct {
+				Enabled bool `json:"enabled"`
+			} `json:"experiment"`
 		}{ProtocolVersion: 1, Disabled: cfg.Integration.Disabled, Continuity: struct {
 			Enabled bool `json:"enabled"`
-		}{Enabled: cfg.Continuity.Enabled}})
+		}{Enabled: cfg.Continuity.Enabled}, Retrieval: struct {
+			Mode string `json:"mode"`
+		}{Mode: cfg.Retrieval.Mode}, Experiment: struct {
+			Enabled bool `json:"enabled"`
+		}{Enabled: cfg.Experiment.Enabled}})
 	}
 	if err := enc.Encode(cfg); err != nil {
 		return fmt.Errorf("encode config: %w", err)

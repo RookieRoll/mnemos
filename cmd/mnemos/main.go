@@ -247,6 +247,9 @@ var commands = map[string]handler{
 	"vault":       runVault,
 	"embed":       runEmbed,
 	"skill":       runSkill,
+	"cue":         runCue,
+	"experiment":  runExperiment,
+	"native":      runNative,
 	"replay":      runReplay,
 	"prewarm":     runPrewarm,
 	"continuity":  runContinuity,
@@ -319,6 +322,19 @@ Commands:
   skill import <src>     Import a pack from a file path or https URL
   skill delete <name>    Remove matching skills (--agent/--project/--dry-run)
   skill merge <name>     Fold duplicate skills into one keeper (--keep-version/--dry-run)
+  cue list [--agent A] [--project P]  List live memory cues
+  cue add <id> <cue>...   Attach command or path cues to a memory
+  cue rm <id> <cue>       Detach one cue
+  cue import <file>      Attach lines of "<id> <cue>" atomically
+  cue test --cmd C | --path P  Preview matches without delivery
+  experiment sample [--n N] [--seed N]  Export blind labels and private scoring log
+  experiment score --labels FILE          Score labelled pairs with fixed rules
+  experiment report --labels FILE --conversations FILE
+                         Report one versioned policy window
+  native sync           Refresh the configured Claude note index
+  native rebuild        Rebuild only the configured Claude note index
+  native search <query>  Search configured notes (--project P, --cross-project)
+  native get <id>        Read a note with source revalidation and byte budget
   replay <session_id>    Markdown recap of a prior session + what you've learned since
   prewarm [flags]        Print the session_start prewarm block (used by the Claude Code hook)
   continuity capabilities  Query continuity v1 support without opening storage

@@ -90,6 +90,8 @@ type TaskSessionInput struct {
 	Project       string
 	Goal          string
 	HostSessionID string
+	Index         bool
+	PolicyVersion string
 	// Continuity selects the validated v1 owner/workspace/session protocol.
 	Continuity *continuity.OpenInput
 	// AdoptLegacy preserves the host-hook's existing legacy session adoption
@@ -188,7 +190,8 @@ func (s *Service) Start(ctx context.Context, in TaskSessionInput) (*TaskSessionR
 	if s.composer != nil {
 		block, buildErr := s.composer.Build(ctx, prewarm.Request{
 			Mode: prewarm.ModeSessionStart, AgentID: in.AgentID, Project: in.Project,
-			Goal: in.Goal, SessionID: sess.ID,
+			Goal: in.Goal, SessionID: sess.ID, HostSessionID: in.HostSessionID,
+			Index: in.Index, PolicyVersion: in.PolicyVersion,
 		})
 		if buildErr == nil && block != nil {
 			out.LegacyBlock = block

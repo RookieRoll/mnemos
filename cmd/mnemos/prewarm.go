@@ -10,15 +10,16 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/oklog/ulid/v2"
 	"github.com/polyxmedia/mnemos/internal/continuityflow"
+	"github.com/polyxmedia/mnemos/internal/delivery"
 	"github.com/polyxmedia/mnemos/internal/injection"
 	"github.com/polyxmedia/mnemos/internal/prewarm"
+	knowledgeproject "github.com/polyxmedia/mnemos/internal/project"
 )
 
 // hookInput mirrors the JSON payload Claude Code writes to hook stdin.
@@ -51,7 +52,7 @@ type hookInput struct {
 func runPrewarm(ctx context.Context, args []string) error {
 	fs := newCommandFlagSet("prewarm")
 	var (
-		project = fs.String("project", "", "project name (default: basename of cwd)")
+		project = fs.String("project", "", "knowledge project (default: repository identity from cwd)")
 		goal    = fs.String("goal", "", "optional goal")
 		mode    = fs.String("mode", "session_start", "session_start | compaction_recovery")
 		format  = fs.String("format", "text", "text | json")
@@ -147,10 +148,8 @@ func runPrewarm(ctx context.Context, args []string) error {
 			cwd = wd
 		}
 	}
-	proj := *project
-	if proj == "" && cwd != "" {
-		proj = filepath.Base(cwd)
-	}
+	home, _ := os.UserHomeDir()
+	proj := knowledgeproject.Resolve(*project, cwd, home)
 
 	d, err := loadDeps(ctx)
 	if err != nil {
@@ -159,6 +158,19 @@ func runPrewarm(ctx context.Context, args []string) error {
 		return nil
 	}
 	defer d.close()
+	harness := "claude"
+	if *format == "json" {
+		harness = "pi"
+	}
+	hostIdentity := in.SessionID
+	if harness == "pi" {
+		hostIdentity = ""
+	}
+	retrievalMode, assigned := retrievalFor(ctx, d, harness, hostIdentity)
+	policyVersion := ""
+	if assigned {
+		policyVersion = d.cfg.Experiment.Version
+	}
 
 	pwConfig := prewarm.Config{
 		Observations: d.db.Observations(),
@@ -166,6 +178,7 @@ func runPrewarm(ctx context.Context, args []string) error {
 		Skills:       d.db.Skills(),
 		Touches:      d.db.Touches(),
 		Rumination:   d.rum,
+		Decisions:    delivery.NewRecorder(d.db.Deliveries(), nil),
 		MaxTokens:    d.cfg.Search.PrewarmMaxTokens,
 	}
 	if openSession {
@@ -195,6 +208,7 @@ func runPrewarm(ctx context.Context, args []string) error {
 		}
 		started, startErr := flow.Start(ctx, continuityflow.TaskSessionInput{
 			Project: proj, Goal: *goal, HostSessionID: host, AdoptLegacy: true,
+			Index: retrievalMode == "index", PolicyVersion: policyVersion,
 		})
 		if startErr == nil && started.Receipt.LegacySession != nil {
 			startedSession = true
@@ -214,6 +228,7 @@ func runPrewarm(ctx context.Context, args []string) error {
 	if !startedSession {
 		block, err = flow.Compose(ctx, prewarm.Request{
 			Mode: pwMode, Project: proj, Goal: *goal, SessionID: sessID,
+			Index: retrievalMode == "index", HostSessionID: in.SessionID, PolicyVersion: policyVersion,
 		})
 	}
 	if err != nil || block == nil {

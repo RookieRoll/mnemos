@@ -26,8 +26,9 @@ import type { HookInvoker, HookPayload, PiApi } from "./hook-transport.ts";
 import { EMPTY, createSpawnInvoker } from "./hook-transport.ts";
 import { filePathFromToolInput, isFileEditTool, isMnemosWriteTool } from "./tool-match.ts";
 import { randomUUID } from "node:crypto";
-import { basename, dirname, relative, resolve } from "node:path";
-import { realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
 import { continuityOpen, continuitySupport, type ContinuityStart } from "./continuity-transport.ts";
 import { readClientSettings, readPackageRoute, type MnemosRoute } from "./bootstrap.ts";
 
@@ -82,12 +83,32 @@ const HOOK = {
   sessionEnd: ["hook", "session-end"],
 } as const;
 
-/** Derives the project name the way mnemos does: the cwd's basename. */
+/** Resolves the same knowledge label as the Go entry points. */
 export function projectFromCwd(cwd: string): string {
   const normalized = (cwd ?? "").replace(/[\\/]+$/, "");
   const parts = normalized.split(/[\\/]/);
-  const last = parts[parts.length - 1] ?? "";
-  return last === "" ? "" : last;
+  const fallback = parts[parts.length - 1] ?? "";
+  if (fallback === "" || resolve(cwd) === resolve(homedir())) return "";
+  for (let cur = resolve(cwd); ;) {
+    if (cur === resolve(homedir()) || dirname(cur) === cur) return fallback;
+    const marker = join(cur, ".git");
+    try {
+      const info = lstatSync(marker);
+      if (info.isDirectory()) return basename(cur);
+      if (info.isFile()) {
+        const line = readFileSync(marker, "utf8").trim();
+        if (line.startsWith("gitdir:")) {
+          const raw = line.slice("gitdir:".length).trim();
+          const target = isAbsolute(raw) ? raw : resolve(cur, raw);
+          const worktrees = dirname(target);
+          const gitDir = dirname(worktrees);
+          if (basename(worktrees) === "worktrees" && basename(gitDir) === ".git") return basename(dirname(gitDir));
+        }
+        return basename(cur); // submodule
+      }
+    } catch { /* Continue toward the repository root. */ }
+    cur = dirname(cur);
+  }
 }
 
 /** Joins context fragments, dropping empties and keeping order. */

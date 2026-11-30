@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/polyxmedia/mnemos/internal/cue"
+
 	"github.com/oklog/ulid/v2"
 
 	"github.com/polyxmedia/mnemos/internal/contextfmt"
@@ -140,6 +142,21 @@ func (s *Service) HybridEnabled() bool {
 // and insert). A plain store without that transaction boundary keeps exact-hash
 // dedup only: near-duplicate folding requires the transactional surface.
 func (s *Service) Save(ctx context.Context, in SaveInput) (*SaveResult, error) {
+	canonicalCues := make([]string, 0, len(in.Cues))
+	seenCues := make(map[string]bool, len(in.Cues))
+	for _, raw := range in.Cues {
+		parsed, err := cue.Parse(raw)
+		if err != nil {
+			return nil, fmt.Errorf("save: invalid cue: %w", err)
+		}
+		canonical := parsed.String()
+		if !seenCues[canonical] {
+			canonicalCues = append(canonicalCues, canonical)
+			seenCues[canonical] = true
+		}
+	}
+	sort.Strings(canonicalCues)
+	in.Cues = canonicalCues
 	if strings.TrimSpace(in.Title) == "" {
 		return nil, fmt.Errorf("save: title is required")
 	}
@@ -201,7 +218,7 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (*SaveResult, error) {
 	}
 	evolution, atomic := s.store.(EvolutionStore)
 	if !atomic {
-		if topic != "" || len(evidence) > 0 || in.ReplacesID != "" {
+		if topic != "" || len(evidence) > 0 || in.ReplacesID != "" || len(in.Cues) > 0 {
 			return nil, fmt.Errorf("memory: store does not support transactional metadata")
 		}
 		// Exact dedup: if the same (agent, project, content_hash) already lives,
@@ -267,7 +284,7 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (*SaveResult, error) {
 				return nil, err
 			}
 		}
-		return evolution.SaveEvolution(ctx, EvolutionSave{Observation: o, ReplacesID: in.ReplacesID, UnpinReplacement: in.UnpinReplacement, TopicExplicit: topic != "", ValidFromExplicit: in.ValidFrom != nil, RequestHash: requestHash, Now: now, NearDupWindow: s.nearDupWindow})
+		return evolution.SaveEvolution(ctx, EvolutionSave{Observation: o, Cues: in.Cues, ReplacesID: in.ReplacesID, UnpinReplacement: in.UnpinReplacement, TopicExplicit: topic != "", ValidFromExplicit: in.ValidFrom != nil, RequestHash: requestHash, Now: now, NearDupWindow: s.nearDupWindow})
 	}
 	if err := s.store.Insert(ctx, o); err != nil {
 		return nil, err

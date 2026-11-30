@@ -6,7 +6,7 @@ Mnemos 的运行配置由 TOML 文件决定。默认文件为 `~/.mnemos/config.
 mnemos --config "D:/work/app config.toml" stats
 ```
 
-同一条命令不能选择两个不同配置。相对的 `storage.path`、`vault.path` 和 `[clients]` 路径都相对于所选 TOML 文件所在目录解析；`~` 表示当前操作系统用户的主目录。旧产品环境变量不再覆盖设置，迁移表见下文。
+同一条命令不能选择两个不同配置。相对的 `storage.path`、`vault.path`、`native_memory.root`、`experiment.export_path` 和 `[clients]` 路径都相对于所选 TOML 文件所在目录解析；`~` 表示当前操作系统用户的主目录。旧产品环境变量不再覆盖设置，迁移表见下文。
 
 完整配置示例：
 
@@ -21,6 +21,23 @@ max_context_tokens = 2000
 prewarm_max_tokens = 500
 hybrid_alpha = 0.5
 near_dup_window = "24h"
+
+[retrieval]
+mode = "push"
+
+[experiment]
+enabled = false
+start = ""
+version = ""
+collect_prompts = false
+collect_commands = false
+collect_paths = false
+retention = "720h"
+export_path = ""
+
+[native_memory]
+enabled = false
+root = ""
 
 [server]
 transport = "stdio"
@@ -94,6 +111,18 @@ Omitting a field uses the default shown above. Boolean `false`, empty strings an
 | `search.max_context_tokens` | `2000` | 上下文组合的默认 token 预算；至少 100。 |
 | `search.prewarm_max_tokens` | `500` | session-start prewarm block 的 token 预算；至少 100。 |
 | `search.hybrid_alpha` | `0.5` | 关键词/向量混合权重，范围 `[0,1]`；0 表示纯语义，1 表示纯关键词。 |
+| `retrieval.mode` | `push` | 自动记忆投递方式：`push` 保留逐提示正文推送，`index` 在启动和恢复时展示有预算的标题目录。其他值在加载配置时拒绝。 |
+| `experiment.enabled` | `false` | 启用按可靠宿主会话身份分配 `push`/`index` 对照组；缺失身份不计入实验。 |
+| `experiment.start` | 空 | 启用实验时必填的 RFC3339 统计窗口起点；投递策略或评分规则改变后须重新设定窗口。 |
+| `experiment.version` | 空 | 启用实验时必填的策略和评分版本标识；报告按版本分开。 |
+| `experiment.collect_prompts` | `false` | 显式允许采集原始用户提示；缺省不采集，需要同时启用实验。 |
+| `experiment.collect_commands` | `false` | 显式允许采集原始命令；缺省不采集，需要同时启用实验。 |
+| `experiment.collect_paths` | `false` | 显式允许采集原始编辑路径；缺省不采集，需要同时启用实验。 |
+| `experiment.retention` | `720h` | 原始输入最多保留时长，必须为正 Go duration。普通投递统计不含原始输入。 |
+| `experiment.export_path` | 空 | 原始输入盲标导出的目标目录；只要启用任一原始采集开关就必须显式填写。相对路径按 TOML 所在目录解析。 |
+| `native_memory.enabled` | `false` | 显式启用 Claude Code 自动记忆的只读索引；默认不扫描来源目录。 |
+| `native_memory.root` | 空 | 启用原生索引时必填的 Claude 配置根目录；相对路径按 TOML 所在目录解析。 |
+
 | `server.transport` | `stdio` | 服务传输方式：`stdio` 或 `http`。 |
 | `search.near_dup_window` | `24h` | 近重复合并窗口，非负 Go duration；`0s` 关闭近重复合并，精确内容去重保留。所有 CLI、MCP 和 HTTP 保存路径使用同一配置。 |
 | `server.http_addr` | `:8080` | HTTP 服务监听地址；仅 HTTP 模式使用。 |
@@ -133,7 +162,12 @@ Omitting a field uses the default shown above. Boolean `false`, empty strings an
 | `diagnostics.workspaces.max_candidates` | `200` | 最多输出的候选数量；只有找到额外候选或其他预算耗尽时报告 partial。 |
 | `diagnostics.workspaces.timeout` | `10s` | 工作区诊断总时间预算，Go duration 格式且必须为正数。 |
 
-配置投影 `mnemos config --client pi` 只输出非密钥字段，不会打开数据库或初始化 embedding provider。正常 `mnemos config` 会显示解析后的完整配置，因此输出可能包含服务或 provider 密钥；分享日志前先检查并遮蔽密钥。
+原生笔记的同步、作用域、读取校验和生命周期隔离见 [NATIVE_MEMORY.md](NATIVE_MEMORY.md)。
+默认知识项目与 checkpoint/resume 工作区身份的区别见 [PROJECT_IDENTITY.md](PROJECT_IDENTITY.md)。
+
+普通 `delivery_events` 只记录时间、渠道、agent/项目、候选和展示 ID、字符数以及宿主确认状态，不包含原始输入。只有实验启用且对应的 `collect_*` 开关打开时，原始 prompt、命令或路径才以 `experiment_inputs` 单独存储；每条记录关联事件 ID 和到期时间。单项超过 32 KiB 时跳过。到期输入在后续投递事件写入或运行 `mnemos prune` 时清理，普通统计事件保留。盲标导出只能写入显式配置的 `experiment.export_path` 目录。
+
+配置投影 `mnemos config --client pi` 只输出非密钥字段：协议版本、自动集成开关、连续性开关、检索模式和实验开关。它不会打开数据库或初始化 embedding provider，也不暴露原始输入、导出路径、Claude 根目录或密钥。正常 `mnemos config` 会显示解析后的完整配置，因此输出可能包含服务或 provider 密钥；分享日志前先检查并遮蔽密钥。
 
 `core`/`maintenance` 是启动时固定的 MCP 发现面，不是账号 ACL。`core` 注册 `session_start`、`session_end`、`search`、`get_many`、`save`、`correct`、`convention`、`checkpoint` 和 `resume_context`；profile 不会在进程运行中变化。需要高级 MCP 操作时设 `[mcp].profile = "maintenance"` 后重启。Pi adapter 会缓存 direct-tool 元数据；只切换 TOML profile 后，可在同一 Pi 会话运行 `mcp({ connect: "<Mnemos server name>" })` 或 `/mcp-adapter reconnect <server name>`，按 `/mcp-adapter` 显示的名称刷新列表和缓存。改了 Pi package 或 adapter 配置文件后再运行 `/reload`。使用 `core` 的活动宿主仍可通过 JSON CLI 桥接执行显式维护决策：
 

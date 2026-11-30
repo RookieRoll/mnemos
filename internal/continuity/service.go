@@ -6,12 +6,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"math"
-	"path/filepath"
+	"os"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/oklog/ulid/v2"
+	"github.com/polyxmedia/mnemos/internal/project"
 	"github.com/polyxmedia/mnemos/internal/safety"
 )
 
@@ -72,7 +73,8 @@ func (s *Service) Open(ctx context.Context, in OpenInput) (*OpenResult, error) {
 		return nil, invalid("invalid resolved workspace")
 	}
 	if in.Project == "" {
-		in.Project = filepath.Base(w.Root)
+		home, _ := os.UserHomeDir()
+		in.Project = project.Resolve("", w.Root, home)
 	}
 	// Equivalent cwd/subdirectory spellings bind to the canonical workspace identity.
 	hashInput := in

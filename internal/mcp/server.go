@@ -14,6 +14,7 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/polyxmedia/mnemos/internal/continuityflow"
 	"github.com/polyxmedia/mnemos/internal/memory"
+	"github.com/polyxmedia/mnemos/internal/native"
 	"github.com/polyxmedia/mnemos/internal/prewarm"
 	"github.com/polyxmedia/mnemos/internal/rumination"
 	"github.com/polyxmedia/mnemos/internal/session"
@@ -37,6 +38,7 @@ type Config struct {
 	// Profile is fixed before construction and selects the startup tool set.
 	Profile    string
 	Memory     *memory.Service
+	Native     *native.Service // optional, from an explicitly configured Claude root
 	Sessions   *session.Service
 	Skills     *skills.Service
 	Touches    memory.TouchStore

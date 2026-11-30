@@ -6,16 +6,18 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"path/filepath"
 
 	"github.com/polyxmedia/mnemos/internal/api"
 	"github.com/polyxmedia/mnemos/internal/config"
 	"github.com/polyxmedia/mnemos/internal/continuity"
 	"github.com/polyxmedia/mnemos/internal/continuityflow"
+	"github.com/polyxmedia/mnemos/internal/delivery"
 	"github.com/polyxmedia/mnemos/internal/injection"
 	"github.com/polyxmedia/mnemos/internal/mcp"
 	"github.com/polyxmedia/mnemos/internal/memory"
+	"github.com/polyxmedia/mnemos/internal/native"
 	"github.com/polyxmedia/mnemos/internal/prewarm"
+	"github.com/polyxmedia/mnemos/internal/project"
 	"github.com/polyxmedia/mnemos/internal/session"
 	"github.com/polyxmedia/mnemos/internal/skills"
 	"github.com/polyxmedia/mnemos/internal/storage"
@@ -70,6 +72,10 @@ func runServe(ctx context.Context, args []string) error {
 	sess := session.NewService(session.Config{Store: db.Sessions()})
 	skl := skills.NewService(skills.Config{Store: db.Skills()})
 	rum := newRumination(cfg, db, skl)
+	var nativeIndex *native.Service
+	if cfg.NativeMemory.Enabled {
+		nativeIndex = native.NewService(native.Config{Store: db.Native(), Roots: []string{cfg.NativeMemory.Root}})
+	}
 	pw := prewarm.NewService(prewarm.Config{
 		Observations: db.Observations(),
 		Sessions:     db.Sessions(),
@@ -77,6 +83,7 @@ func runServe(ctx context.Context, args []string) error {
 		Touches:      db.Touches(),
 		Rumination:   rum,
 		Injections:   injLog,
+		Decisions:    delivery.NewRecorder(db.Deliveries(), nil),
 		MaxTokens:    cfg.Search.PrewarmMaxTokens,
 	})
 	maintenance, err := newMaintenanceRuntime(cfg, db, mem, skl, rum, db.Sessions(), db.Injections(), logger)
@@ -124,6 +131,7 @@ func runServe(ctx context.Context, args []string) error {
 		Version:        version.Version,
 		Profile:        cfg.MCP.Profile,
 		Memory:         mem,
+		Native:         nativeIndex,
 		Sessions:       sess,
 		Skills:         skl,
 		Touches:        db.Touches(),
@@ -140,10 +148,8 @@ func runServe(ctx context.Context, args []string) error {
 	return nil
 }
 
-// serverProject names the project writes default to: the basename of the
-// directory the server was started in. Claude Code and Codex start stdio
-// servers in the project root; a client that starts them in / or the home
-// directory has no project to offer, and writes stay project-less.
+// serverProject names the repository knowledge project writes default to.
+// Home and filesystem roots carry no implicit project.
 func serverProject() string {
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -153,17 +159,7 @@ func serverProject() string {
 	return projectFromDir(cwd, home)
 }
 
-// projectFromDir is serverProject's pure core.
+// projectFromDir is serverProject's filesystem-backed core.
 func projectFromDir(dir, home string) string {
-	if dir == "" {
-		return ""
-	}
-	dir = filepath.Clean(dir)
-	if filepath.Dir(dir) == dir { // filesystem or volume root
-		return ""
-	}
-	if home != "" && dir == filepath.Clean(home) {
-		return ""
-	}
-	return filepath.Base(dir)
+	return project.Resolve("", dir, home)
 }

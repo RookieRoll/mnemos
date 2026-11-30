@@ -16,19 +16,22 @@ import (
 
 // Config is the fully-resolved Mnemos configuration.
 type Config struct {
-	Storage     StorageConfig     `toml:"storage"`
-	Search      SearchConfig      `toml:"search"`
-	Server      ServerConfig      `toml:"server"`
-	MCP         MCPConfig         `toml:"mcp"`
-	Maintenance MaintenanceConfig `toml:"maintenance"`
-	Embedding   EmbeddingConfig   `toml:"embedding"`
-	Vault       VaultConfig       `toml:"vault"`
-	Dream       DreamConfig       `toml:"dream"`
-	Rumination  RuminationConfig  `toml:"rumination"`
-	Integration IntegrationConfig `toml:"integration"`
-	Continuity  ContinuityConfig  `toml:"continuity"`
-	Clients     ClientsConfig     `toml:"clients"`
-	Diagnostics DiagnosticsConfig `toml:"diagnostics"`
+	Storage      StorageConfig      `toml:"storage"`
+	Search       SearchConfig       `toml:"search"`
+	Retrieval    RetrievalConfig    `toml:"retrieval"`
+	Experiment   ExperimentConfig   `toml:"experiment"`
+	NativeMemory NativeMemoryConfig `toml:"native_memory"`
+	Server       ServerConfig       `toml:"server"`
+	MCP          MCPConfig          `toml:"mcp"`
+	Maintenance  MaintenanceConfig  `toml:"maintenance"`
+	Embedding    EmbeddingConfig    `toml:"embedding"`
+	Vault        VaultConfig        `toml:"vault"`
+	Dream        DreamConfig        `toml:"dream"`
+	Rumination   RuminationConfig   `toml:"rumination"`
+	Integration  IntegrationConfig  `toml:"integration"`
+	Continuity   ContinuityConfig   `toml:"continuity"`
+	Clients      ClientsConfig      `toml:"clients"`
+	Diagnostics  DiagnosticsConfig  `toml:"diagnostics"`
 }
 
 // StorageConfig controls the SQLite database location.
@@ -44,6 +47,30 @@ type SearchConfig struct {
 	PrewarmMaxTokens int     `toml:"prewarm_max_tokens"`
 	HybridAlpha      float64 `toml:"hybrid_alpha"`
 	NearDupWindow    string  `toml:"near_dup_window"` // duration; 0s disables near-duplicate folding
+}
+
+// RetrievalConfig selects the automatic memory delivery mode.
+type RetrievalConfig struct {
+	Mode string `toml:"mode"` // "push" (default) or "index"
+}
+
+// ExperimentConfig opts into a versioned push/index comparison. Raw input
+// collection remains independently disabled unless a field is enabled.
+type ExperimentConfig struct {
+	Enabled         bool   `toml:"enabled"`
+	Start           string `toml:"start"`   // RFC3339 statistical window start
+	Version         string `toml:"version"` // delivery policy and scoring version
+	CollectPrompts  bool   `toml:"collect_prompts"`
+	CollectCommands bool   `toml:"collect_commands"`
+	CollectPaths    bool   `toml:"collect_paths"`
+	Retention       string `toml:"retention"` // positive Go duration
+	ExportPath      string `toml:"export_path"`
+}
+
+// NativeMemoryConfig opts into a read-only index of a configured Claude root.
+type NativeMemoryConfig struct {
+	Enabled bool   `toml:"enabled"`
+	Root    string `toml:"root"`
 }
 
 // IntegrationConfig controls automatic hooks without disabling explicit tools.
@@ -163,6 +190,8 @@ func Default() Config {
 			HybridAlpha:      0.5,
 			NearDupWindow:    "24h",
 		},
+		Retrieval:  RetrievalConfig{Mode: "push"},
+		Experiment: ExperimentConfig{Retention: "720h"},
 		Server: ServerConfig{
 			Transport: "stdio",
 			HTTPAddr:  ":8080",
@@ -256,6 +285,8 @@ func load(path string, create bool) (Config, error) {
 	cfg.Clients.ClaudeConfigDir = resolve(cfg.Clients.ClaudeConfigDir)
 	cfg.Clients.PiAgentDir = resolve(cfg.Clients.PiAgentDir)
 	cfg.Clients.ClaudeDesktopConfigPath = resolve(cfg.Clients.ClaudeDesktopConfigPath)
+	cfg.NativeMemory.Root = resolve(cfg.NativeMemory.Root)
+	cfg.Experiment.ExportPath = resolve(cfg.Experiment.ExportPath)
 
 	if err := validate(cfg); err != nil {
 		return cfg, err
@@ -419,6 +450,31 @@ func applyDefaults(cfg *Config) {
 }
 
 func validate(cfg Config) error {
+	switch cfg.Retrieval.Mode {
+	case "push", "index":
+	default:
+		return fmt.Errorf("config: retrieval.mode must be 'push' or 'index', got %q", cfg.Retrieval.Mode)
+	}
+	if cfg.NativeMemory.Enabled && cfg.NativeMemory.Root == "" {
+		return errors.New("config: native_memory.root is required when enabled")
+	}
+	if cfg.Experiment.Enabled {
+		if cfg.Experiment.Version == "" {
+			return errors.New("config: experiment.version is required when enabled")
+		}
+		if _, err := time.Parse(time.RFC3339, cfg.Experiment.Start); err != nil {
+			return fmt.Errorf("config: experiment.start must be RFC3339 when enabled: %w", err)
+		}
+	}
+	if retention, err := time.ParseDuration(cfg.Experiment.Retention); err != nil || retention <= 0 {
+		return fmt.Errorf("config: experiment.retention must be a positive duration, got %q", cfg.Experiment.Retention)
+	}
+	if (cfg.Experiment.CollectPrompts || cfg.Experiment.CollectCommands || cfg.Experiment.CollectPaths) && cfg.Experiment.ExportPath == "" {
+		return errors.New("config: experiment.export_path is required for raw input collection")
+	}
+	if (cfg.Experiment.CollectPrompts || cfg.Experiment.CollectCommands || cfg.Experiment.CollectPaths) && !cfg.Experiment.Enabled {
+		return errors.New("config: experiment.enabled is required for raw input collection")
+	}
 	if cfg.Storage.Path == "" {
 		return errors.New("config: storage.path is empty")
 	}

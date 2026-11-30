@@ -44,6 +44,7 @@ type EvidenceCheckInput struct {
 // EvolutionSave carries a normalized request and original retry identity.
 type EvolutionSave struct {
 	Observation      *Observation
+	Cues             []string
 	ReplacesID       string
 	UnpinReplacement bool
 	TopicExplicit    bool
@@ -262,13 +263,14 @@ func replacementRequestHash(in SaveInput, source SourceKind, trust TrustTier, ag
 	identity := struct {
 		ContentHash, Agent, Project, Session, Topic, Replaces string
 		Evidence, Tags, Parents                               []string
+		Cues                                                  []string `json:"cues,omitempty"`
 		Importance, TTL                                       int
 		Pinned, Unpin                                         bool
 		ValidFrom, ValidUntil                                 *time.Time
 		Source                                                SourceKind
 		Trust                                                 TrustTier
 	}{
-		hashContent(in.Type, in.Title, in.Content, in.Rationale, in.Structured), agent, in.Project, in.SessionID, topic, in.ReplacesID, keys, tags, parents, in.Importance, in.TTLDays, in.Pinned, in.UnpinReplacement, in.ValidFrom, in.ValidUntil, source, trust}
+		hashContent(in.Type, in.Title, in.Content, in.Rationale, in.Structured), agent, in.Project, in.SessionID, topic, in.ReplacesID, keys, tags, parents, in.Cues, in.Importance, in.TTLDays, in.Pinned, in.UnpinReplacement, in.ValidFrom, in.ValidUntil, source, trust}
 	if in.ValidFrom != nil {
 		v := in.ValidFrom.UTC()
 		identity.ValidFrom = &v

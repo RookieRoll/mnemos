@@ -154,8 +154,13 @@ BM25 + importance + recency + access-frequency ranked search.
 | `include_raw` |   | include quarantined raw-tier observations |
 | `as_of` |   | ISO-8601, historical query |
 | `topic_key` |   | optional exact case-sensitive topic filter, no ranking boost |
+| `native_cross_project` |   | explicitly include configured-root native notes from other projects |
 
 Returns `{results: [{id, title, type, tags, importance, score, relevance, policy_factor, graph_factor, contradiction_factor, expanded_from, contradicted_by, pinned, snippet, created_at, source_kind, trust_tier, derived_from}], retrieval_mode}`.
+
+When `[native_memory].enabled` is true, `native_results` is a separate array
+with note ID, project, configured root, modification time, safety risk and a
+bounded snippet. Observation ranking and lifecycle do not include these notes.
 
 `retrieval_mode` is `"hybrid"` when vector cosine was fused into the ranking via RRF, or `"fts"` when BM25/FTS5 alone decided it. It reports the actual per-call outcome, not the configured capability: a hybrid-capable store still returns `"fts"` when the embedder fails at query time or no matching observation carries a vector, so the signal never overstates what ran.
 
@@ -167,6 +172,16 @@ Read selected details after searching. Accepts `ids` (1-32 requested IDs) and a
 required non-empty `project`. Optional `agent_id` defaults to the same identity as
 save (`default`). IDs are deduplicated in first-requested order. Scope is hard:
 missing, other-project/agent, and hidden IDs all return `unavailable` with no body.
+Project-less global observations remain visible within the selected project.
+Short observation IDs resolve only in the same scope; ambiguous prefixes return
+an error requiring the full ID.
+
+When native indexing is enabled, `native:` IDs return in the separate
+`native_items` field. The configured root and project are checked again when
+the source file is read. `native_cross_project: true` explicitly broadens only
+the native project selection. A changed source returns `stale`; a different
+root or project returns `unavailable` without content. Native details share the
+requested response byte budget and never bump observation access counts.
 
 Optional `include_raw` and `include_stale` enable explicit inspection within that
 scope. `as_of` is an RFC3339 historical validity instant, not a full database

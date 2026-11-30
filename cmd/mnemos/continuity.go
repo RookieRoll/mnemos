@@ -12,6 +12,7 @@ import (
 	"github.com/polyxmedia/mnemos/internal/config"
 	"github.com/polyxmedia/mnemos/internal/continuity"
 	"github.com/polyxmedia/mnemos/internal/continuityflow"
+	"github.com/polyxmedia/mnemos/internal/delivery"
 	"github.com/polyxmedia/mnemos/internal/embedding"
 	"github.com/polyxmedia/mnemos/internal/injection"
 	"github.com/polyxmedia/mnemos/internal/memory"
@@ -85,6 +86,7 @@ func runContinuity(ctx context.Context, args []string) error {
 	pw := prewarm.NewService(prewarm.Config{
 		Observations: db.Observations(), Sessions: db.Sessions(), Skills: db.Skills(),
 		Touches: db.Touches(), Injections: injections, MaxTokens: cfg.Search.PrewarmMaxTokens,
+		Decisions: delivery.NewRecorder(db.Deliveries(), nil),
 	})
 	legacySessions := session.NewService(session.Config{Store: db.Sessions()})
 	flowConfig := continuityflow.Config{

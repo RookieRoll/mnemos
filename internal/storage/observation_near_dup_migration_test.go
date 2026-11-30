@@ -25,8 +25,8 @@ func TestNearDupMigrationAppliesToPreviousSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(all) == 0 || all[len(all)-1].version != 12 {
-		t.Fatalf("latest embedded migration = %+v, want 0012", all)
+	if len(all) < 12 || all[11].version != 12 {
+		t.Fatalf("missing historical 0012 migration: %+v", all)
 	}
 	// Apply the historical files exactly as they shipped, through the production
 	// path: historical migrations stay immutable, so the upgrade under test is
@@ -57,8 +57,8 @@ func TestNearDupMigrationAppliesToPreviousSchema(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 
 	var version int
-	if err := db.SQL().QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version); err != nil || version != 12 {
-		t.Fatalf("upgraded schema version = %d (%v), want 12", version, err)
+	if err := db.SQL().QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version); err != nil || version != 15 {
+		t.Fatalf("upgraded schema version = %d (%v), want 15", version, err)
 	}
 	var content, contentHash string
 	var normalized *string

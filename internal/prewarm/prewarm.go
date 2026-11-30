@@ -17,6 +17,7 @@ import (
 
 	"github.com/polyxmedia/mnemos/internal/contextfmt"
 	"github.com/polyxmedia/mnemos/internal/continuity"
+	"github.com/polyxmedia/mnemos/internal/delivery"
 	"github.com/polyxmedia/mnemos/internal/injection"
 	"github.com/polyxmedia/mnemos/internal/memory"
 	"github.com/polyxmedia/mnemos/internal/rumination"
@@ -55,6 +56,7 @@ type Service struct {
 	scanner    *safety.Scanner
 	rumination RuminationReader
 	injections InjectionRecorder
+	decisions  *delivery.Recorder
 	maxTokens  int
 	clock      func() time.Time
 }
@@ -73,7 +75,9 @@ type Config struct {
 	// Injections is optional; when nil, surfacings are still returned on
 	// the Block but nothing is persisted.
 	Injections InjectionRecorder
-	MaxTokens  int
+	// Decisions is optional; failure does not affect the returned block.
+	Decisions *delivery.Recorder
+	MaxTokens int
 	// Clock is optional and defaults to time.Now.
 	Clock func() time.Time
 }
@@ -99,6 +103,7 @@ func NewService(cfg Config) *Service {
 		scanner:    cfg.Scanner,
 		rumination: cfg.Rumination,
 		injections: cfg.Injections,
+		decisions:  cfg.Decisions,
 		maxTokens:  cfg.MaxTokens,
 		clock:      cfg.Clock,
 	}
@@ -126,12 +131,16 @@ const (
 
 // Request parameters.
 type Request struct {
-	Mode      Mode
-	AgentID   string
-	Project   string
-	SessionID string
-	Goal      string
-	MaxTokens int
+	Mode Mode
+	// Index adds a scoped title directory after pinned and continuity context.
+	Index         bool
+	AgentID       string
+	Project       string
+	SessionID     string
+	HostSessionID string
+	PolicyVersion string
+	Goal          string
+	MaxTokens     int
 	// Continuity is a prevalidated read result for an opt-in independent
 	// session start. Nil retains the legacy pipeline, including recent sessions.
 	Continuity *continuity.ContextResult
@@ -145,6 +154,8 @@ type Block struct {
 	TokenEstimate int
 	Sections      []Section
 	Surfaced      []injection.Ref
+	CandidateIDs  []string
+	DisplayedIDs  []string
 	SafetyReport  safety.Report
 	// ContinuityRefs identifies only source bodies actually rendered in Text.
 	// These are not observation/skill injection references or consumption events.
@@ -186,6 +197,15 @@ func (s *Service) Build(ctx context.Context, req Request) (*Block, error) {
 		pipeline = []stepFunc{stepPinnedCore, stepContinuity, stepConventions,
 			stepPendingRumination, stepMatchingSkills, stepCorrections, stepHotFiles}
 	}
+	if req.Index && (req.Mode == ModeSessionStart || req.Mode == ModeCompactionRecovery) {
+		insert := 1
+		if req.Continuity != nil {
+			insert = 2
+		} else if req.Mode == ModeCompactionRecovery {
+			insert = 2
+		}
+		pipeline = append(pipeline[:insert], append([]stepFunc{stepTitleIndex}, pipeline[insert:]...)...)
+	}
 
 	block := &Block{}
 	var sections []sectionDraft
@@ -204,6 +224,15 @@ func (s *Service) Build(ctx context.Context, req Request) (*Block, error) {
 	// detection across item boundaries even when compact forms are selected.
 	seen := map[injection.Ref]bool{}
 	for _, d := range sections {
+		for _, item := range d.items {
+			id := item.displayID
+			if id == "" {
+				id = item.ref.ID
+			}
+			if id != "" {
+				block.CandidateIDs = append(block.CandidateIDs, id)
+			}
+		}
 		var ids []string
 		for _, item := range d.items {
 			if item.ref.Kind == injection.KindObservation {
@@ -288,6 +317,13 @@ func (s *Service) Build(ctx context.Context, req Request) (*Block, error) {
 					refs = append(refs, item.ref)
 					seen[item.ref] = true
 				}
+				id := item.displayID
+				if id == "" {
+					id = item.ref.ID
+				}
+				if id != "" {
+					block.DisplayedIDs = append(block.DisplayedIDs, id)
+				}
 				if item.continuityRef != nil {
 					continuityRefs = append(continuityRefs, *item.continuityRef)
 				}
@@ -317,6 +353,20 @@ func (s *Service) Build(ctx context.Context, req Request) (*Block, error) {
 		block.ContinuityRefs = append(block.ContinuityRefs, continuityRefs...)
 	}
 	block.TokenEstimate = contextfmt.Estimate(block.Text)
+	if s.decisions != nil {
+		channel := injection.ChannelPrewarm
+		if req.Mode == ModeCompactionRecovery {
+			channel = injection.ChannelRecovery
+		}
+		if req.Mode == ModePremortem {
+			channel = injection.ChannelPremortem
+		}
+		arm := "push"
+		if req.Index {
+			arm = "index"
+		}
+		_ = s.decisions.Record(ctx, delivery.Decision{Channel: string(channel), HostSessionID: req.HostSessionID, SessionID: req.SessionID, AgentID: req.AgentID, Project: req.Project, Arm: arm, PolicyVersion: req.PolicyVersion, CandidateIDs: block.CandidateIDs, DisplayedIDs: block.DisplayedIDs}, block.Text)
+	}
 
 	// Fire-and-forget: the surfacing log is measurement, and measurement
 	// must never break the surface being measured.
@@ -338,6 +388,7 @@ func (s *Service) Build(ctx context.Context, req Request) (*Block, error) {
 type renderItem struct {
 	full, compact, minimal string
 	ref                    injection.Ref
+	displayID              string
 	continuityRef          *continuity.Ref
 	safetyMaterial         string
 }

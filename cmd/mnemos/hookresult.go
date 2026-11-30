@@ -39,7 +39,8 @@ import (
 // already suppressed, or the store had no match — all of which render as
 // no output.
 type promptMemory struct {
-	Hits []memory.SearchResult
+	Hits         []memory.SearchResult
+	CandidateIDs []string
 }
 
 // preToolMemory is the set of memories the pre-tool hook decided to
@@ -47,8 +48,9 @@ type promptMemory struct {
 // hits because the header names the file, and a formatter must not need
 // the original payload to produce that.
 type preToolMemory struct {
-	Path string
-	Hits []memory.SearchResult
+	Path         string
+	Hits         []memory.SearchResult
+	CandidateIDs []string
 }
 
 // promptMemoryHeader opens the prompt-time memory block. Claude Code

@@ -38,7 +38,7 @@ func TestPiProjectionOmitsSecretsAndDoesNotProbeOrCreateStore(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &projection); err != nil {
 		t.Fatal(err)
 	}
-	if len(projection) != 3 || projection["protocol_version"] != float64(1) || projection["disabled"] != true || projection["continuity"].(map[string]any)["enabled"] != true {
+	if len(projection) != 5 || projection["protocol_version"] != float64(1) || projection["disabled"] != true || projection["continuity"].(map[string]any)["enabled"] != true || projection["retrieval"].(map[string]any)["mode"] != "push" || projection["experiment"].(map[string]any)["enabled"] != false {
 		t.Fatalf("unexpected projection: %s", out)
 	}
 	if strings.Contains(out, "secret") || strings.Contains(out, "127.0.0.1") {

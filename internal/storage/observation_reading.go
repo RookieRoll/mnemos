@@ -15,7 +15,9 @@ func scopedReadWhere(in memory.ScopedReadInput) (string, []any, error) {
 	if in.Project == "" || in.AgentID == "" {
 		return "", nil, fmt.Errorf("storage: scoped read needs project and agent: %w", memory.ErrInvalidReadInput)
 	}
-	where := "project = ? AND agent_id = ?"
+	// Project-less observations are global knowledge visible to a selected
+	// project, while a different named project remains unavailable.
+	where := "(project = ? OR project IS NULL OR project = '') AND agent_id = ?"
 	args := []any{in.Project, in.AgentID}
 	if !in.IncludeRaw {
 		where += " AND trust_tier != 'raw'"
@@ -35,6 +37,33 @@ func scopedReadWhere(in memory.ScopedReadInput) (string, []any, error) {
 		args = append(args, at.UTC(), at.UTC(), at.UTC(), at.UTC())
 	}
 	return where, args, nil
+}
+
+// ResolveScopedPrefix returns at most two visible IDs so callers can reject
+// ambiguity without exposing rows from another project or agent.
+func (s *obsStore) ResolveScopedPrefix(ctx context.Context, in memory.ScopedReadInput, prefix string) ([]string, error) {
+	where, args, err := scopedReadWhere(in)
+	if err != nil {
+		return nil, err
+	}
+	args = append(args, len([]rune(prefix)), prefix)
+	rows, err := s.db.QueryContext(ctx, "SELECT id FROM observations WHERE "+where+" AND substr(id,1,?)=? ORDER BY id LIMIT 2", args...)
+	if err != nil {
+		return nil, fmt.Errorf("storage: resolve scoped prefix: %w", err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("storage: scan scoped prefix: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("storage: list scoped prefixes: %w", err)
+	}
+	return ids, nil
 }
 
 // ReadScoped fetches one coherent scoped batch without changing access counts.

@@ -230,6 +230,9 @@ func (o Observation) Live(t time.Time) bool {
 // SaveInput is the narrow set of fields an agent provides when calling save.
 // The service fills ID, timestamps, defaults, and session binding.
 type SaveInput struct {
+	// Cues are canonical command/path triggers attached transactionally to
+	// the resulting observation, including a deduplicated survivor.
+	Cues []string
 	// TopicKey groups related assertions without invalidating another member.
 	TopicKey string
 	// ReplacesID names the expected live target for atomic replacement.

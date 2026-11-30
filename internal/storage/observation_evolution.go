@@ -241,6 +241,9 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 				if _, err := tx.ExecContext(ctx, "UPDATE observations SET access_count=access_count+1,last_accessed_at=? WHERE id=?", in.Now, existing.ID); err != nil {
 					return nil, fmt.Errorf("storage: bump dedup access: %w", err)
 				}
+				if err := writeCuesTx(ctx, tx, existing.ID, in.Cues, in.Now); err != nil {
+					return nil, err
+				}
 				if err := tx.Commit(); err != nil {
 					return nil, fmt.Errorf("storage: commit dedup: %w", err)
 				}
@@ -255,6 +258,9 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 		} else if hit != nil {
 			merge, err := foldNearDupTx(ctx, tx, hit.survivor.ID, o, hit.reason, in.Now)
 			if err != nil {
+				return nil, err
+			}
+			if err := writeCuesTx(ctx, tx, hit.survivor.ID, in.Cues, in.Now); err != nil {
 				return nil, err
 			}
 			if err := tx.Commit(); err != nil {
@@ -273,6 +279,9 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 		}
 	}
 	if err := writeObservationTx(ctx, tx, o); err != nil {
+		return nil, err
+	}
+	if err := writeCuesTx(ctx, tx, o.ID, in.Cues, in.Now); err != nil {
 		return nil, err
 	}
 	if in.ReplacesID != "" {

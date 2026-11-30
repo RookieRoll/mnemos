@@ -1,5 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import mnemosPi, { joinContext, projectFromCwd, TIMEOUTS } from "./index.ts";
 import { EMPTY, type PiApi } from "./hook-transport.ts";
@@ -212,4 +215,25 @@ test("projectFromCwd handles Windows separators", () => {
   const winTrailing = win + BS;
   assert.equal(projectFromCwd(win), "mnemos");
   assert.equal(projectFromCwd(winTrailing), "mnemos");
+});
+
+test("projectFromCwd shares linked worktree knowledge but isolates submodules", (t) => {
+  const base = mkdtempSync(join(tmpdir(), "mnemos-project-pi-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const main = join(base, "main-repo");
+  mkdirSync(join(main, ".git", "worktrees", "feature"), { recursive: true });
+  const subdir = join(main, "internal", "storage");
+  mkdirSync(subdir, { recursive: true });
+  const linked = join(base, "linked-feature");
+  mkdirSync(linked);
+  writeFileSync(join(linked, ".git"), `gitdir: ${join(main, ".git", "worktrees", "feature")}`);
+  const submodule = join(main, "vendor", "submodule");
+  mkdirSync(submodule, { recursive: true });
+  writeFileSync(join(submodule, ".git"), `gitdir: ${join(main, ".git", "modules", "submodule")}`);
+  const clone = join(base, "independent-clone");
+  mkdirSync(join(clone, ".git"), { recursive: true });
+  assert.equal(projectFromCwd(subdir), "main-repo");
+  assert.equal(projectFromCwd(linked), "main-repo");
+  assert.equal(projectFromCwd(submodule), "submodule");
+  assert.equal(projectFromCwd(clone), "independent-clone");
 });

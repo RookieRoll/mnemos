@@ -13,6 +13,7 @@ import (
 	"github.com/polyxmedia/mnemos/internal/continuity"
 	"github.com/polyxmedia/mnemos/internal/continuityflow"
 	"github.com/polyxmedia/mnemos/internal/memory"
+	"github.com/polyxmedia/mnemos/internal/native"
 	"github.com/polyxmedia/mnemos/internal/prewarm"
 	"github.com/polyxmedia/mnemos/internal/rumination"
 	"github.com/polyxmedia/mnemos/internal/session"
@@ -63,7 +64,7 @@ func (s *Server) registerTools() {
 
 	addProfileTool(s, &mcpsdk.Tool{
 		Name:        "mnemos_get_many",
-		Description: "Read selected observation details in first-requested order. Requires project; agent defaults to the save identity. Accepts 1-32 IDs, deduplicated. Live non-raw by default; explicit raw/stale/history options remain scoped. Encoded selected observation objects share a 32 KiB default byte budget (max 256 KiB); per-ID statuses expose unavailable and size-omitted items. Counts only returned details as reads, never successful use.",
+		Description: "Read selected observation details in first-requested order. Requires project; agent defaults to the save identity. Accepts 1-32 full or scoped short IDs, rejecting ambiguous prefixes. Live non-raw by default; explicit raw/stale/history options remain scoped. Configured native: IDs return separately in native_items; native_cross_project must be explicit. Encoded details share a 32 KiB default byte budget (max 256 KiB). Counts only returned observation details as reads, never successful use.",
 	}, s.handleGetMany)
 	addProfileTool(s, &mcpsdk.Tool{
 		Name:        "mnemos_neighborhood",
@@ -299,6 +300,7 @@ type saveArgs struct {
 	UnpinReplacement bool               `json:"unpin_replacement,omitempty" jsonschema:"explicitly allow unpinning when replacing a pinned version"`
 	Evidence         []evidenceSaveArgs `json:"evidence,omitempty" jsonschema:"at most16 bounded source references; new saves start unverified; never fetches source bodies"`
 	Pinned           bool               `json:"pinned,omitempty" jsonschema:"true to pin as core memory: immune to decay, Tier-0 prewarm slot, clears expiry"`
+	Cues             []string           `json:"cues,omitempty" jsonschema:"optional action triggers such as cmd:git commit or path:**/migrations/*.sql"`
 }
 
 func (s *Server) handleSave(ctx context.Context, _ *mcpsdk.CallToolRequest, a saveArgs) (*mcpsdk.CallToolResult, any, error) {
@@ -312,6 +314,7 @@ func (s *Server) handleSave(ctx context.Context, _ *mcpsdk.CallToolRequest, a sa
 		TrustTier:   memory.TrustTier(a.TrustTier),
 		DerivedFrom: a.DerivedFrom,
 		Pinned:      a.Pinned,
+		Cues:        a.Cues,
 	}
 	if t, err := parseTime(a.ValidFrom); err != nil {
 		return nil, nil, err
@@ -345,24 +348,29 @@ func (s *Server) handleSave(ctx context.Context, _ *mcpsdk.CallToolRequest, a sa
 // ---- mnemos_search -----------------------------------------------------
 
 type searchArgs struct {
-	TopicKey      string   `json:"topic_key,omitempty" jsonschema:"optional exact topic filter; does not change ranking"`
-	Query         string   `json:"query"`
-	Type          string   `json:"type,omitempty"`
-	Tags          []string `json:"tags,omitempty"`
-	MinImportance int      `json:"min_importance,omitempty"`
-	Limit         int      `json:"limit,omitempty"`
-	AgentID       string   `json:"agent_id,omitempty"`
-	Project       string   `json:"project,omitempty"`
-	IncludeStale  bool     `json:"include_stale,omitempty"`
-	IncludeRaw    bool     `json:"include_raw,omitempty" jsonschema:"true to include quarantined raw-tier observations (tool output, agent inference)"`
-	AsOf          string   `json:"as_of,omitempty"`
+	NativeCrossProject bool     `json:"native_cross_project,omitempty" jsonschema:"explicitly include native notes from other projects; configured root still applies"`
+	TopicKey           string   `json:"topic_key,omitempty" jsonschema:"optional exact topic filter; does not change ranking"`
+	Query              string   `json:"query"`
+	Type               string   `json:"type,omitempty"`
+	Tags               []string `json:"tags,omitempty"`
+	MinImportance      int      `json:"min_importance,omitempty"`
+	Limit              int      `json:"limit,omitempty"`
+	AgentID            string   `json:"agent_id,omitempty"`
+	Project            string   `json:"project,omitempty"`
+	IncludeStale       bool     `json:"include_stale,omitempty"`
+	IncludeRaw         bool     `json:"include_raw,omitempty" jsonschema:"true to include quarantined raw-tier observations (tool output, agent inference)"`
+	AsOf               string   `json:"as_of,omitempty"`
 }
 
 func (s *Server) handleSearch(ctx context.Context, _ *mcpsdk.CallToolRequest, a searchArgs) (*mcpsdk.CallToolResult, any, error) {
+	project := a.Project
+	if project == "" {
+		project = s.cfg.DefaultProject
+	}
 	in := memory.SearchInput{
 		Query: a.Query, Type: memory.ObsType(a.Type), Tags: a.Tags, TopicKey: a.TopicKey,
 		MinImportance: a.MinImportance, Limit: a.Limit,
-		AgentID: a.AgentID, Project: a.Project,
+		AgentID: a.AgentID, Project: project,
 		IncludeStale: a.IncludeStale,
 		IncludeRaw:   a.IncludeRaw,
 	}
@@ -400,7 +408,18 @@ func (s *Server) handleSearch(ctx context.Context, _ *mcpsdk.CallToolRequest, a 
 			"derived_from":         r.Observation.DerivedFrom,
 		})
 	}
-	return jsonResult(map[string]any{"results": hits, "retrieval_mode": string(mode)})
+	response := map[string]any{"results": hits, "retrieval_mode": string(mode)}
+	if s.cfg.Native != nil {
+		nativeHits, err := s.cfg.Native.Search(ctx, native.SearchInput{Query: a.Query, Project: project, CrossProject: a.NativeCrossProject, Limit: a.Limit})
+		if err != nil {
+			return nil, nil, err
+		}
+		if nativeHits == nil {
+			nativeHits = []native.Hit{}
+		}
+		response["native_results"] = nativeHits
+	}
+	return jsonResult(response)
 }
 
 // ---- mnemos_get / delete / link ---------------------------------------
@@ -807,6 +826,7 @@ type correctArgs struct {
 	Project        string   `json:"project,omitempty" jsonschema:"defaults to the project the server runs in; pass \"*\" for a memory that applies to every project"`
 	SessionID      string   `json:"session_id,omitempty"`
 	Importance     int      `json:"importance,omitempty" jsonschema:"defaults to 8 — corrections matter"`
+	Cues           []string `json:"cues,omitempty" jsonschema:"optional command/path action triggers"`
 }
 
 func (s *Server) handleCorrect(ctx context.Context, _ *mcpsdk.CallToolRequest, a correctArgs) (*mcpsdk.CallToolResult, any, error) {
@@ -825,6 +845,7 @@ func (s *Server) handleCorrect(ctx context.Context, _ *mcpsdk.CallToolRequest, a
 		Tags: a.Tags, Importance: importance,
 		AgentID: a.AgentID, Project: s.writeProject(a.Project), SessionID: a.SessionID,
 		Structured: structuredJSON,
+		Cues:       a.Cues,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -842,6 +863,7 @@ type conventionArgs struct {
 	Project   string   `json:"project,omitempty" jsonschema:"defaults to the project the server runs in; pass \"*\" for a memory that applies to every project"`
 	Tags      []string `json:"tags,omitempty"`
 	AgentID   string   `json:"agent_id,omitempty"`
+	Cues      []string `json:"cues,omitempty" jsonschema:"optional command/path action triggers"`
 }
 
 func (s *Server) handleConvention(ctx context.Context, _ *mcpsdk.CallToolRequest, a conventionArgs) (*mcpsdk.CallToolResult, any, error) {
@@ -853,6 +875,7 @@ func (s *Server) handleConvention(ctx context.Context, _ *mcpsdk.CallToolRequest
 		Title: a.Title, Content: content, Type: memory.TypeConvention,
 		Tags: a.Tags, Project: s.writeProject(a.Project), AgentID: a.AgentID,
 		Importance: 8, Rationale: a.Rationale,
+		Cues: a.Cues,
 	})
 	if err != nil {
 		return nil, nil, err

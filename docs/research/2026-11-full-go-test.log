@@ -1,0 +1,30 @@
+ok  	github.com/polyxmedia/mnemos/cmd/mnemos	162.002s
+ok  	github.com/polyxmedia/mnemos/internal/api	16.013s
+ok  	github.com/polyxmedia/mnemos/internal/config	1.744s
+?   	github.com/polyxmedia/mnemos/internal/contextfmt	[no test files]
+ok  	github.com/polyxmedia/mnemos/internal/continuity	25.363s
+ok  	github.com/polyxmedia/mnemos/internal/continuityflow	6.878s
+ok  	github.com/polyxmedia/mnemos/internal/cue	0.811s
+?   	github.com/polyxmedia/mnemos/internal/delivery	[no test files]
+ok  	github.com/polyxmedia/mnemos/internal/dream	25.816s
+ok  	github.com/polyxmedia/mnemos/internal/embedding	2.162s
+ok  	github.com/polyxmedia/mnemos/internal/experiment	4.256s
+?   	github.com/polyxmedia/mnemos/internal/injection	[no test files]
+ok  	github.com/polyxmedia/mnemos/internal/installer	5.292s
+?   	github.com/polyxmedia/mnemos/internal/maintenance	[no test files]
+ok  	github.com/polyxmedia/mnemos/internal/mcp	57.075s
+ok  	github.com/polyxmedia/mnemos/internal/memory	118.375s
+ok  	github.com/polyxmedia/mnemos/internal/native	2.240s
+ok  	github.com/polyxmedia/mnemos/internal/prewarm	24.932s
+ok  	github.com/polyxmedia/mnemos/internal/project	0.797s
+ok  	github.com/polyxmedia/mnemos/internal/replay	5.734s
+ok  	github.com/polyxmedia/mnemos/internal/rumination	1.961s
+ok  	github.com/polyxmedia/mnemos/internal/safety	0.605s
+ok  	github.com/polyxmedia/mnemos/internal/session	27.749s
+ok  	github.com/polyxmedia/mnemos/internal/skills	12.340s
+ok  	github.com/polyxmedia/mnemos/internal/storage	94.836s
+ok  	github.com/polyxmedia/mnemos/internal/vault	13.525s
+ok  	github.com/polyxmedia/mnemos/internal/verify	6.070s
+?   	github.com/polyxmedia/mnemos/internal/version	[no test files]
+ok  	github.com/polyxmedia/mnemos/internal/workspacediagnostics	1.130s
+ok  	github.com/polyxmedia/mnemos/pkg/client	2.418s
