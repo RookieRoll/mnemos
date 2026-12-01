@@ -38,8 +38,8 @@ func TestPartialSectionRecordsOnlyEmittedItems(t *testing.T) {
 			t.Fatal("section body differs from emitted body")
 		}
 	}
-	if len(rec.refs) != len(block.Surfaced) {
-		t.Fatal("recorder differs from selected references")
+	if len(rec.refs) != 0 {
+		t.Fatal("unconfirmed output recorded injection")
 	}
 	rec.refs = nil
 	limited, err := pw.Build(ctx, prewarm.Request{Project: "project", MaxTokens: 80})
@@ -49,8 +49,8 @@ func TestPartialSectionRecordsOnlyEmittedItems(t *testing.T) {
 	if len(limited.Surfaced) == 0 || len(limited.Surfaced) >= 10 {
 		t.Fatalf("expected partial selection, got %d", len(limited.Surfaced))
 	}
-	if !reflect.DeepEqual(limited.Surfaced, rec.refs) {
-		t.Fatal("dropped items appeared in recorder")
+	if len(rec.refs) != 0 {
+		t.Fatal("unconfirmed output recorded injection")
 	}
 	for _, ref := range limited.Surfaced {
 		if !strings.Contains(limited.Text, ref.ID) {

@@ -2,7 +2,6 @@ package prewarm_test
 
 import (
 	"context"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -90,8 +89,8 @@ func TestContinuityOrderingAndNoLegacySessionBypass(t *testing.T) {
 	if len(block.ContinuityRefs) != 1 || block.ContinuityRefs[0].SessionID != "source-session" || block.ContinuityRefs[0].Revision != 7 {
 		t.Fatalf("continuity refs: %+v", block.ContinuityRefs)
 	}
-	if !reflect.DeepEqual(block.Surfaced, recorder.refs) || recorder.calls != 1 {
-		t.Fatalf("ordinary injection changed: %+v %+v", block.Surfaced, recorder)
+	if recorder.calls != 0 {
+		t.Fatalf("unconfirmed startup recorded injection: %+v", recorder)
 	}
 	for _, ref := range recorder.refs {
 		if ref.ID == "source-session" || ref.ID == "private-source-id" {

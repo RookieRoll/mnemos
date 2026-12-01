@@ -42,7 +42,7 @@ func TestDeliveryDecisionMatchesFinalBudgetedContext(t *testing.T) {
 	var candidates, displayed string
 	var count, chars, confirmed int
 	var channel string
-	if err := db.SQL().QueryRow(`SELECT channel,candidate_count,candidate_ids,displayed_ids,chars,host_confirmed FROM delivery_events`).Scan(&channel, &count, &candidates, &displayed, &chars, &confirmed); err != nil {
+	if err := db.SQL().QueryRow(`SELECT channel,candidate_count,candidate_ids,selected_ids,chars,host_confirmed FROM delivery_events`).Scan(&channel, &count, &candidates, &displayed, &chars, &confirmed); err != nil {
 		t.Fatal(err)
 	}
 	var candidateIDs, displayedIDs []string
@@ -63,7 +63,7 @@ func TestDeliveryDecisionMatchesFinalBudgetedContext(t *testing.T) {
 	}
 
 	without, err := makeService(delivery.NewRecorder(failedDecisionStore{}, nil)).Build(ctx, req)
-	if err != nil || without.Text != block.Text || !reflect.DeepEqual(without.DisplayedIDs, block.DisplayedIDs) {
+	if err != nil || without.Text != block.Text || !reflect.DeepEqual(without.SelectedIDs, block.SelectedIDs) {
 		t.Fatalf("event failure affected context: %+v %v", without, err)
 	}
 }

@@ -51,7 +51,7 @@ events/fires, cue/pretool fires and injected characters). Count only user
 prompts and do not count synthetic harness prompts. Record missing transcripts
 as `Found: false`, rather than silently dropping assigned sessions. The
 delivery counts must be reconciled against the same database's event log;
-the event's displayed IDs and character count describe the final hook payload,
+the event's selected IDs and character count describe the prepared hook payload,
 not an acknowledgment from the host. The command-hook protocol returns JSON to
 the host but provides no trusted receipt callback to Mnemos, so production
 delivery writes keep `host_confirmed = false`. Use the real Claude Code debug

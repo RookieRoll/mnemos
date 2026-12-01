@@ -478,11 +478,8 @@ func TestHookUserPromptRecordsInjectionEvents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list injections: %v", err)
 	}
-	if len(events) != 1 {
-		t.Fatalf("want 1 injection event for surfaced memory, got %d", len(events))
-	}
-	if events[0].Channel != injection.ChannelPromptHook {
-		t.Errorf("want channel prompt_hook, got %s", events[0].Channel)
+	if len(events) != 0 {
+		t.Fatalf("unconfirmed prompt output recorded injection: %v", events)
 	}
 }
 
@@ -861,7 +858,7 @@ func TestHookPreToolEmitsJITMemoryForEdit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadDeps: %v", err)
 	}
-	sess, err := d.sess.Open(ctx, session.OpenInput{Project: "mnemos", Goal: "edit storage"})
+	_, err = d.sess.Open(ctx, session.OpenInput{Project: "mnemos", Goal: "edit storage"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -920,30 +917,26 @@ func TestHookPreToolEmitsJITMemoryForEdit(t *testing.T) {
 		t.Errorf("additionalContext missing the correction: %q", addCtx)
 	}
 
-	// The surfacing must land in the injection log under pre_tool.
+	// Unconfirmed output must not enter the injection log.
 	d2, _ := loadDeps(ctx)
 	defer d2.close()
 	events, err := d2.db.Injections().ListByRef(ctx, injection.KindObservation, saved.Observation.ID, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(events) != 1 || events[0].Channel != injection.ChannelPreTool {
-		t.Fatalf("want 1 pre_tool injection event, got %+v", events)
-	}
-	if events[0].SessionID != sess.ID {
-		t.Errorf("event should carry the open session, got %q", events[0].SessionID)
+	if len(events) != 0 {
+		t.Fatalf("unconfirmed pre-tool injection event: %+v", events)
 	}
 
-	// Second edit to the same file: the memory was already surfaced in
-	// this session, so the hook must stay silent (spam guard).
+	// Without a receipt the same memory remains eligible.
 	var out2 string
 	withStdin(t, payload, func() {
 		out2 = captureStdout(t, func() {
 			_ = runHookPreTool(ctx, nil)
 		})
 	})
-	if strings.Contains(out2, "explicit timestamps") {
-		t.Errorf("repeat edit must not re-inject the same memory, got: %q", out2)
+	if !strings.Contains(out2, "explicit timestamps") {
+		t.Errorf("unconfirmed output incorrectly started cooldown: %q", out2)
 	}
 }
 

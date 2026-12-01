@@ -20,9 +20,9 @@ func (s *deliveryStore) RecordDecision(ctx context.Context, event delivery.Decis
 	if err != nil {
 		return fmt.Errorf("storage: encode candidate IDs: %w", err)
 	}
-	displayed, err := json.Marshal(event.DisplayedIDs)
+	selected, err := json.Marshal(event.SelectedIDs)
 	if err != nil {
-		return fmt.Errorf("storage: encode displayed IDs: %w", err)
+		return fmt.Errorf("storage: encode selected IDs: %w", err)
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -36,11 +36,11 @@ func (s *deliveryStore) RecordDecision(ctx context.Context, event delivery.Decis
 	// hook response is not evidence that the host accepted it, so production
 	// decisions stay unconfirmed until a trusted host-receipt API exists.
 	_, err = tx.ExecContext(ctx, `INSERT INTO delivery_events
-		(id,created_at,channel,host_session_id,session_id,agent_id,project,arm,policy_version,candidate_count,candidate_ids,displayed_ids,host_confirmed,chars)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,?)`, event.ID, event.CreatedAt.UTC(), event.Channel,
+		(id,created_at,channel,host_session_id,session_id,agent_id,project,arm,policy_version,candidate_count,candidate_ids,displayed_ids,host_confirmed,chars,selected_ids)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,?,?)`, event.ID, event.CreatedAt.UTC(), event.Channel,
 		nullableStr(event.HostSessionID), nullableStr(event.SessionID), event.AgentID,
 		nullableStr(event.Project), nullableStr(event.Arm), event.PolicyVersion,
-		len(event.CandidateIDs), string(candidates), string(displayed), event.Chars)
+		len(event.CandidateIDs), string(candidates), "[]", event.Chars, string(selected))
 	if err != nil {
 		return fmt.Errorf("storage: record delivery decision: %w", err)
 	}

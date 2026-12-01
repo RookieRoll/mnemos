@@ -85,17 +85,8 @@ func TestBuildSurfacesAndLogsObservationRefs(t *testing.T) {
 		t.Fatalf("convention %s missing from block.Surfaced: %+v", saved.Observation.ID, block.Surfaced)
 	}
 
-	if rec.calls != 1 {
-		t.Fatalf("want 1 Log call, got %d", rec.calls)
-	}
-	if rec.channel != injection.ChannelPrewarm {
-		t.Errorf("session_start mode must log channel prewarm, got %s", rec.channel)
-	}
-	if rec.project != "mnemos" || rec.session != "sess-1" {
-		t.Errorf("request scope lost: project=%q session=%q", rec.project, rec.session)
-	}
-	if len(rec.refs) != len(block.Surfaced) {
-		t.Errorf("logged refs (%d) must match surfaced refs (%d)", len(rec.refs), len(block.Surfaced))
+	if rec.calls != 0 {
+		t.Fatalf("unconfirmed startup recorded an injection")
 	}
 }
 
@@ -113,7 +104,7 @@ func TestBuildSurfacesSkillRefs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = pw.Build(ctx, prewarm.Request{
+	block, err := pw.Build(ctx, prewarm.Request{
 		Mode:    prewarm.ModeSessionStart,
 		Project: "mnemos",
 		Goal:    "add a schema migration",
@@ -123,13 +114,16 @@ func TestBuildSurfacesSkillRefs(t *testing.T) {
 	}
 
 	found := false
-	for _, ref := range rec.refs {
+	for _, ref := range block.Surfaced {
 		if ref.Kind == injection.KindSkill && ref.ID == created.ID {
 			found = true
 		}
 	}
 	if !found {
-		t.Errorf("matched skill %s missing from logged refs: %+v", created.ID, rec.refs)
+		t.Errorf("matched skill %s missing from selected refs: %+v", created.ID, block.Surfaced)
+	}
+	if rec.calls != 0 {
+		t.Fatal("unconfirmed skill recorded an injection")
 	}
 }
 
@@ -149,11 +143,8 @@ func TestBuildRecoveryModeLogsRecoveryChannel(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if rec.calls == 0 {
-		t.Fatal("recovery build with a convention must log surfacings")
-	}
-	if rec.channel != injection.ChannelRecovery {
-		t.Errorf("recovery mode must log channel recovery, got %s", rec.channel)
+	if rec.calls != 0 {
+		t.Fatal("unconfirmed recovery recorded an injection")
 	}
 }
 

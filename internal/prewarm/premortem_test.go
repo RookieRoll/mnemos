@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/polyxmedia/mnemos/internal/injection"
 	"github.com/polyxmedia/mnemos/internal/memory"
 	"github.com/polyxmedia/mnemos/internal/prewarm"
 	"github.com/polyxmedia/mnemos/internal/session"
@@ -85,8 +84,8 @@ func TestPremortemSurfacesCorrectionsAndFailedSessions(t *testing.T) {
 		t.Errorf("ok session must not appear in a premortem:\n%s", block.Text)
 	}
 
-	if rec.channel != injection.ChannelPremortem {
-		t.Errorf("premortem mode must log channel premortem, got %s", rec.channel)
+	if rec.calls != 0 {
+		t.Errorf("unconfirmed premortem recorded injection")
 	}
 	found := false
 	for _, ref := range block.Surfaced {

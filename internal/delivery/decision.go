@@ -26,7 +26,7 @@ type Decision struct {
 	Arm           string
 	PolicyVersion string
 	CandidateIDs  []string
-	DisplayedIDs  []string
+	SelectedIDs   []string
 	Chars         int
 	Input         *RawInput
 }
@@ -70,7 +70,7 @@ func (r *Recorder) Record(ctx context.Context, event Decision, output string) er
 	event.ID = ulid.Make().String()
 	event.CreatedAt = r.clock().UTC()
 	event.CandidateIDs = unique(event.CandidateIDs)
-	event.DisplayedIDs = unique(event.DisplayedIDs)
+	event.SelectedIDs = unique(event.SelectedIDs)
 	event.Chars = utf8.RuneCountInString(output)
 	if event.Input != nil {
 		if event.Input.Kind != "prompt" && event.Input.Kind != "command" && event.Input.Kind != "path" {

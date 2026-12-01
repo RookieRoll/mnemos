@@ -227,7 +227,7 @@ func collectUserPrompt(ctx context.Context, in hookInput, neutral ...bool) userP
 	_ = delivery.NewRecorder(d.db.Deliveries(), nil).Record(ctx, delivery.Decision{
 		Channel: string(injection.ChannelPromptHook), SessionID: sessID, AgentID: agentID,
 		HostSessionID: hostIdentity, Project: project, Arm: retrievalMode, PolicyVersion: policyVersion,
-		CandidateIDs: m.CandidateIDs, DisplayedIDs: shown,
+		CandidateIDs: m.CandidateIDs, SelectedIDs: shown,
 		Input: optedInput(d.cfg.Experiment, "prompt", in.Prompt),
 	}, result.context())
 	return result
@@ -461,15 +461,7 @@ func collectPromptMemoryAt(ctx context.Context, d *deps, prompt, agentID, projec
 	if len(kept) == 0 {
 		return promptMemory{CandidateIDs: candidates}
 	}
-	refs := make([]injection.Ref, 0, len(kept))
-	for _, h := range kept {
-		refs = append(refs, injection.Ref{Kind: injection.KindObservation, ID: h.Observation.ID})
-	}
-	if record {
-		_ = injection.NewLogger(injStore, nil).
-			Log(ctx, injection.ChannelPromptHook, agentID, project, sessionID, refs)
-		_ = d.mem.RecordSurfaced(ctx, refIDs(refs))
-	}
+	// Preparing prompt output is not a trusted host display receipt.
 	return promptMemory{Hits: kept, CandidateIDs: candidates}
 }
 
@@ -935,10 +927,7 @@ func collectPreToolMemory(ctx context.Context, in hookInput, neutral ...bool) pr
 		refs = append(refs, injection.Ref{Kind: injection.KindObservation, ID: hit.Observation.ID})
 	}
 	displayedIDs := refIDs(refs)
-	if contextText != "" {
-		_ = injection.NewLogger(injStore, nil).Log(ctx, injection.ChannelPreTool, agentID, proj, sessID, refs)
-		_ = d.mem.RecordSurfaced(ctx, displayedIDs)
-	}
+	// Preparing additionalContext is not a trusted host display receipt.
 	inputKind, inputText := "path", path
 	if command != "" {
 		inputKind, inputText = "command", command
@@ -949,7 +938,7 @@ func collectPreToolMemory(ctx context.Context, in hookInput, neutral ...bool) pr
 		AgentID:      agentID,
 		Project:      proj,
 		CandidateIDs: candidates,
-		DisplayedIDs: displayedIDs,
+		SelectedIDs:  displayedIDs,
 		Input:        optedInput(d.cfg.Experiment, inputKind, inputText),
 	}, contextText)
 	return result

@@ -57,8 +57,8 @@ func TestNearDupMigrationAppliesToPreviousSchema(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 
 	var version int
-	if err := db.SQL().QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version); err != nil || version != 15 {
-		t.Fatalf("upgraded schema version = %d (%v), want 15", version, err)
+	if err := db.SQL().QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version); err != nil || version != 16 {
+		t.Fatalf("upgraded schema version = %d (%v), want 16", version, err)
 	}
 	var content, contentHash string
 	var normalized *string

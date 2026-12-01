@@ -367,8 +367,8 @@ func TestNeutralInvocationLogsSurfacedMemoryExactlyOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ids) != 1 {
-		t.Errorf("want exactly 1 surfaced ref for the seeded project, got %d (%v)", len(ids), ids)
+	if len(ids) != 0 {
+		t.Errorf("unconfirmed output started cooldown: %v", ids)
 	}
 }
 

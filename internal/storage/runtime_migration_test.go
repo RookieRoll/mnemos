@@ -138,7 +138,7 @@ func TestConcurrentStorageOpenFresh(t *testing.T) {
 		return
 	}
 	var count, latest int
-	if err := handles[0].SQL().QueryRow(`SELECT count(*),max(version) FROM schema_migrations`).Scan(&count, &latest); err != nil || count != 15 || latest != 15 {
+	if err := handles[0].SQL().QueryRow(`SELECT count(*),max(version) FROM schema_migrations`).Scan(&count, &latest); err != nil || count != 16 || latest != 16 {
 		t.Fatalf("fresh opens diverged: count=%d latest=%d %v", count, latest, err)
 	}
 }

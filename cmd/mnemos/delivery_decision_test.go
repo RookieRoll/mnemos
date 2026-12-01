@@ -91,7 +91,7 @@ func TestPreToolDecisionMatchesRenderedOutput(t *testing.T) {
 	defer d.close()
 	var displayed string
 	var chars, count int
-	if err := d.db.SQL().QueryRow(`SELECT candidate_count,displayed_ids,chars FROM delivery_events WHERE channel='pre_tool' ORDER BY created_at DESC LIMIT 1`).Scan(&count, &displayed, &chars); err != nil {
+	if err := d.db.SQL().QueryRow(`SELECT candidate_count,selected_ids,chars FROM delivery_events WHERE channel='pre_tool' ORDER BY created_at DESC LIMIT 1`).Scan(&count, &displayed, &chars); err != nil {
 		t.Fatal(err)
 	}
 	var ids []string

@@ -38,14 +38,14 @@ func TestDeliveryEventsRemainUnconfirmedWithoutHostReceipt(t *testing.T) {
 				HostSessionID: "host-session-present-is-not-a-receipt",
 				SessionID:     "mnemos-session",
 				CandidateIDs:  []string{"candidate-1"},
-				DisplayedIDs:  []string{"selected-1"},
+				SelectedIDs:   []string{"selected-1"},
 			}, tc.output); err != nil {
 				t.Fatal(err)
 			}
 		})
 	}
 
-	rows, err := db.SQL().Query(`SELECT channel,displayed_ids,chars,host_confirmed FROM delivery_events ORDER BY channel`)
+	rows, err := db.SQL().Query(`SELECT channel,selected_ids,displayed_ids,chars,host_confirmed FROM delivery_events ORDER BY channel`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,9 +56,9 @@ func TestDeliveryEventsRemainUnconfirmedWithoutHostReceipt(t *testing.T) {
 	}
 	seen := 0
 	for rows.Next() {
-		var channel, displayed string
+		var channel, selected, displayed string
 		var chars, confirmed int
-		if err := rows.Scan(&channel, &displayed, &chars, &confirmed); err != nil {
+		if err := rows.Scan(&channel, &selected, &displayed, &chars, &confirmed); err != nil {
 			t.Fatal(err)
 		}
 		output, exists := want[channel]
@@ -66,12 +66,15 @@ func TestDeliveryEventsRemainUnconfirmedWithoutHostReceipt(t *testing.T) {
 			t.Fatalf("unexpected delivery event for channel %q", channel)
 		}
 		delete(want, channel)
-		var displayedIDs []string
+		var displayedIDs, selectedIDs []string
+		if err := json.Unmarshal([]byte(selected), &selectedIDs); err != nil {
+			t.Fatal(err)
+		}
 		if err := json.Unmarshal([]byte(displayed), &displayedIDs); err != nil {
 			t.Fatal(err)
 		}
-		if len(displayedIDs) != 1 || displayedIDs[0] != "selected-1" {
-			t.Errorf("%s selected refs = %v, want [selected-1]", channel, displayedIDs)
+		if len(displayedIDs) != 0 || len(selectedIDs) != 1 || selectedIDs[0] != "selected-1" {
+			t.Errorf("%s selected=%v displayed=%v", channel, selectedIDs, displayedIDs)
 		}
 		if chars != utf8.RuneCountInString(output) {
 			t.Errorf("%s chars = %d, want %d", channel, chars, utf8.RuneCountInString(output))

@@ -27,7 +27,7 @@ func TestExperimentBlindExportAndRepeatableScore(t *testing.T) {
 	}
 	if err := delivery.NewRecorder(d.db.Deliveries(), nil).Record(ctx, delivery.Decision{
 		Channel: "prompt_hook", HostSessionID: "host1", Project: "lab", Arm: "push", PolicyVersion: "v1",
-		CandidateIDs: []string{obs.Observation.ID}, DisplayedIDs: []string{obs.Observation.ID},
+		CandidateIDs: []string{obs.Observation.ID}, SelectedIDs: []string{obs.Observation.ID},
 		Input: &delivery.RawInput{Kind: "prompt", Content: "How does the lab work?", Retention: time.Hour},
 	}, "Lab memory"); err != nil {
 		t.Fatal(err)

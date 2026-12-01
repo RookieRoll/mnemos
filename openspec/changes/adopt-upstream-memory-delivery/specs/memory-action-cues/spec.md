@@ -41,11 +41,15 @@
 
 #### Scenario: Two matching rules exceed the budget
 - **WHEN** 两条规则匹配但只有第一条的完整表示适合预算
-- **THEN** 只展示并记录第一条，第二条在之后仍可触发
+- **THEN** 只选择第一条进入输出；没有可信回执时两条均不因展示而冷却
 
 #### Scenario: Host cannot make hook context available on a later request
 - **WHEN** 宿主事件不能把 hook 文本附到工具结果或后续模型请求
 - **THEN** 该事件不声称规则已展示或启动冷却
+
+#### Scenario: Output lacks a trusted receipt
+- **WHEN** hook 生成或写出 additionalContext，或工具执行成功，但没有可关联的可信宿主回执
+- **THEN** 不记录展示引用或启动冷却，宿主确认保持 false
 
 ### Requirement: Cues are manageable
 CLI SHALL 支持列出、添加、删除、导入和测试 cue，测试操作 SHALL 返回匹配结果而不记录投递。

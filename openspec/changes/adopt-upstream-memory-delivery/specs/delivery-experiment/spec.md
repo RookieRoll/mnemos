@@ -19,7 +19,7 @@
 
 #### Scenario: Hook output has no host receipt
 - **WHEN** Mnemos 生成或写出 hook 上下文，但宿主没有返回可信回执
-- **THEN** 事件可以记录候选和最终展示引用，但 `host_confirmed` 保持 false
+- **THEN** 事件可以记录候选和输出字符成本，但展示引用为空、无展示冷却且 `host_confirmed` 保持 false
 
 #### Scenario: Trusted host receipt confirms delivery
 - **WHEN** 支持确认的宿主接口为某条投递返回明确且可关联到该投递的可信回执

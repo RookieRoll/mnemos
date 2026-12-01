@@ -80,14 +80,18 @@ func decodeClaudePreToolContext(t *testing.T, out string) string {
 
 func readLatestPreToolDecision(t *testing.T, d *deps) (candidateIDs, displayedIDs []string, chars, confirmed int) {
 	t.Helper()
-	var candidates, displayed string
-	if err := d.db.SQL().QueryRow(`SELECT candidate_ids,displayed_ids,chars,host_confirmed FROM delivery_events WHERE channel='pre_tool' ORDER BY rowid DESC LIMIT 1`).Scan(&candidates, &displayed, &chars, &confirmed); err != nil {
+	var candidates, selected, displayed string
+	if err := d.db.SQL().QueryRow(`SELECT candidate_ids,selected_ids,displayed_ids,chars,host_confirmed FROM delivery_events WHERE channel='pre_tool' ORDER BY rowid DESC LIMIT 1`).Scan(&candidates, &selected, &displayed, &chars, &confirmed); err != nil {
 		t.Fatal(err)
 	}
 	if err := json.Unmarshal([]byte(candidates), &candidateIDs); err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal([]byte(displayed), &displayedIDs); err != nil {
+	var actualDisplayed []string
+	if err := json.Unmarshal([]byte(displayed), &actualDisplayed); err != nil || len(actualDisplayed) != 0 {
+		t.Fatalf("unconfirmed display references: %s (%v)", displayed, err)
+	}
+	if err := json.Unmarshal([]byte(selected), &displayedIDs); err != nil {
 		t.Fatal(err)
 	}
 	return candidateIDs, displayedIDs, chars, confirmed
@@ -171,15 +175,15 @@ func TestClaudePreToolDeliversCommandCueAndRecordsOnlyVisibleReferences(t *testi
 		t.Fatal(err)
 	}
 	d.close()
-	if surfaced != 1 {
-		t.Fatalf("expected one injection reference for visible cue, got %d", surfaced)
+	if surfaced != 0 {
+		t.Fatalf("unconfirmed cue recorded an injection: %d", surfaced)
 	}
 	if rawInputs != 0 {
 		t.Fatalf("raw command input must remain disabled by default, got %d rows", rawInputs)
 	}
 
-	if repeated := decodeClaudePreToolContext(t, runClaudePreTool(t, ctx, payload)); repeated != "" {
-		t.Fatalf("repeat command should be suppressed during cooldown, got %q", repeated)
+	if repeated := decodeClaudePreToolContext(t, runClaudePreTool(t, ctx, payload)); repeated != contextText {
+		t.Fatalf("unconfirmed cue must remain eligible, got %q", repeated)
 	}
 	d, err = loadDeps(ctx)
 	if err != nil {
@@ -187,14 +191,14 @@ func TestClaudePreToolDeliversCommandCueAndRecordsOnlyVisibleReferences(t *testi
 	}
 	defer d.close()
 	candidates, displayed, chars, confirmed = readLatestPreToolDecision(t, d)
-	if len(candidates) != 1 || candidates[0] != id || len(displayed) != 0 || chars != 0 || confirmed != 0 {
-		t.Fatalf("suppressed event should keep candidate but no delivery: candidates=%v displayed=%v chars=%d confirmed=%d", candidates, displayed, chars, confirmed)
+	if len(candidates) != 1 || candidates[0] != id || len(displayed) != 1 || chars == 0 || confirmed != 0 {
+		t.Fatalf("repeat selection mismatch: candidates=%v selected=%v chars=%d confirmed=%d", candidates, displayed, chars, confirmed)
 	}
 	if err := d.db.SQL().QueryRow(`SELECT COUNT(*) FROM injections WHERE ref_id=? AND channel='pre_tool'`, id).Scan(&surfaced); err != nil {
 		t.Fatal(err)
 	}
-	if surfaced != 1 {
-		t.Fatalf("cooldown repeat added another injection reference: %d", surfaced)
+	if surfaced != 0 {
+		t.Fatalf("unconfirmed repeat added an injection reference: %d", surfaced)
 	}
 }
 
@@ -290,11 +294,10 @@ func TestClaudePreToolCueSelectionSharesWholeItemBudget(t *testing.T) {
 	}
 	d.close()
 
-	// The omitted complete items are not cooled down; after the selected items
-	// are suppressed, the next matching cue can be delivered on a later call.
+	// Without a receipt, neither selected nor omitted items are cooled down.
 	next := decodeClaudePreToolContext(t, runClaudePreTool(t, ctx, payload))
-	if next == "" || !strings.Contains(next, "budget rule 2") {
-		t.Fatalf("budget-dropped cue should remain eligible for a later action: %q", next)
+	if next != contextText {
+		t.Fatalf("unconfirmed selection should remain eligible: %q", next)
 	}
 }
 

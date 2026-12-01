@@ -155,7 +155,7 @@ type Block struct {
 	Sections      []Section
 	Surfaced      []injection.Ref
 	CandidateIDs  []string
-	DisplayedIDs  []string
+	SelectedIDs   []string
 	SafetyReport  safety.Report
 	// ContinuityRefs identifies only source bodies actually rendered in Text.
 	// These are not observation/skill injection references or consumption events.
@@ -322,7 +322,7 @@ func (s *Service) Build(ctx context.Context, req Request) (*Block, error) {
 					id = item.ref.ID
 				}
 				if id != "" {
-					block.DisplayedIDs = append(block.DisplayedIDs, id)
+					block.SelectedIDs = append(block.SelectedIDs, id)
 				}
 				if item.continuityRef != nil {
 					continuityRefs = append(continuityRefs, *item.continuityRef)
@@ -365,21 +365,11 @@ func (s *Service) Build(ctx context.Context, req Request) (*Block, error) {
 		if req.Index {
 			arm = "index"
 		}
-		_ = s.decisions.Record(ctx, delivery.Decision{Channel: string(channel), HostSessionID: req.HostSessionID, SessionID: req.SessionID, AgentID: req.AgentID, Project: req.Project, Arm: arm, PolicyVersion: req.PolicyVersion, CandidateIDs: block.CandidateIDs, DisplayedIDs: block.DisplayedIDs}, block.Text)
+		_ = s.decisions.Record(ctx, delivery.Decision{Channel: string(channel), HostSessionID: req.HostSessionID, SessionID: req.SessionID, AgentID: req.AgentID, Project: req.Project, Arm: arm, PolicyVersion: req.PolicyVersion, CandidateIDs: block.CandidateIDs, SelectedIDs: block.SelectedIDs}, block.Text)
 	}
 
-	// Fire-and-forget: the surfacing log is measurement, and measurement
-	// must never break the surface being measured.
-	if s.injections != nil && len(block.Surfaced) > 0 {
-		channel := injection.ChannelPrewarm
-		switch req.Mode {
-		case ModeCompactionRecovery:
-			channel = injection.ChannelRecovery
-		case ModePremortem:
-			channel = injection.ChannelPremortem
-		}
-		_ = s.injections.Log(ctx, channel, req.AgentID, req.Project, req.SessionID, block.Surfaced)
-	}
+	// No trusted host receipt exists here, so selected output cannot start a
+	// display cooldown or be recorded as an injection.
 	return block, nil
 }
 

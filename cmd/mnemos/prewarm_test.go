@@ -476,11 +476,8 @@ func TestPrewarmOnlyRecordsActualDelivery(t *testing.T) {
 			if err := d.db.SQL().QueryRow(`SELECT COUNT(*) FROM injections`).Scan(&count); err != nil {
 				t.Fatal(err)
 			}
-			if open && count == 0 {
-				t.Fatal("session delivery was not recorded")
-			}
-			if !open && count != 0 {
-				t.Fatalf("manual preview wrote %d injection events", count)
+			if count != 0 {
+				t.Fatalf("unconfirmed prewarm wrote %d injection events", count)
 			}
 		})
 	}

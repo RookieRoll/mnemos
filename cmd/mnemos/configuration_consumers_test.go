@@ -49,6 +49,37 @@ func TestPiProjectionOmitsSecretsAndDoesNotProbeOrCreateStore(t *testing.T) {
 	}
 }
 
+func TestPiProjectionDeliveryDefaultsAndOverrides(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, mode string
+		enabled          bool
+	}{
+		{"empty defaults", "", "push", false},
+		{"legacy file", "[search]\ndefault_limit = 5\n", "push", false},
+		{"configured", "[retrieval]\nmode = \"index\"\n[experiment]\nenabled = true\nversion = \"v1\"\nstart = \"2026-01-01T00:00:00Z\"\n", "index", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, ctx := selectedConfig(t, tc.body)
+			out := captureStdout(t, func() {
+				if err := runConfig(ctx, []string{"--client", "pi"}); err != nil {
+					t.Fatal(err)
+				}
+			})
+			var got struct {
+				Retrieval struct {
+					Mode string `json:"mode"`
+				} `json:"retrieval"`
+				Experiment struct {
+					Enabled bool `json:"enabled"`
+				} `json:"experiment"`
+			}
+			if err := json.Unmarshal([]byte(out), &got); err != nil || got.Retrieval.Mode != tc.mode || got.Experiment.Enabled != tc.enabled {
+				t.Fatalf("projection %s: %v", out, err)
+			}
+		})
+	}
+}
+
 func TestDisabledAutomaticConsumersIgnoreLegacyEnvironmentAndCreateNoStore(t *testing.T) {
 	root := t.TempDir()
 	_, ctx := selectedConfig(t, "[storage]\npath = \""+filepath.ToSlash(filepath.Join(root, "store.db"))+"\"\n[integration]\ndisabled = true\n")
