@@ -55,7 +55,7 @@ func TestHookUserPromptBackfillsGoalOnEmptySession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadDeps: %v", err)
 	}
-	sess, err := d.sess.Open(ctx, session.OpenInput{Project: "mnemos"})
+	sess, err := d.sess.Open(ctx, session.OpenInput{Project: projectFromHook(hookInput{})})
 	if err != nil {
 		t.Fatalf("open session: %v", err)
 	}
@@ -120,7 +120,7 @@ func TestHookUserPromptTruncatesLongPrompts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadDeps: %v", err)
 	}
-	sess, err := d.sess.Open(ctx, session.OpenInput{Project: "mnemos"})
+	sess, err := d.sess.Open(ctx, session.OpenInput{Project: projectFromHook(hookInput{})})
 	if err != nil {
 		t.Fatalf("open session: %v", err)
 	}
@@ -240,7 +240,7 @@ func TestHookSessionEndClosesOpenSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadDeps: %v", err)
 	}
-	sess, err := d.sess.Open(ctx, session.OpenInput{Project: "mnemos", Goal: "ship hooks"})
+	sess, err := d.sess.Open(ctx, session.OpenInput{Project: projectFromHook(hookInput{}), Goal: "ship hooks"})
 	if err != nil {
 		t.Fatalf("open session: %v", err)
 	}
@@ -282,7 +282,7 @@ func TestHookSessionEndMapsAbandonStatus(t *testing.T) {
 	ctx := context.Background()
 
 	d, _ := loadDeps(ctx)
-	sess, _ := d.sess.Open(ctx, session.OpenInput{Project: "mnemos"})
+	sess, _ := d.sess.Open(ctx, session.OpenInput{Project: projectFromHook(hookInput{})})
 	d.close()
 
 	withStdin(t, `{"hook_event_name":"SessionEnd","reason":"prompt_input_exit"}`, func() {
@@ -445,7 +445,7 @@ func TestHookUserPromptRecordsInjectionEvents(t *testing.T) {
 	for i, title := range []string{"react hooks", "docker compose", "css grid", "git rebase", "tls certs"} {
 		if _, err := d.mem.Save(ctx, memory.SaveInput{
 			Title: title, Content: "unrelated filler content " + strings.Repeat("noise ", i+1),
-			Type: memory.TypeContext, Project: "mnemos",
+			Type: memory.TypeContext, Project: projectFromHook(hookInput{}),
 		}); err != nil {
 			t.Fatalf("save filler: %v", err)
 		}
@@ -454,7 +454,7 @@ func TestHookUserPromptRecordsInjectionEvents(t *testing.T) {
 		Title:   "bi-temporal timestamps need Go-side precision",
 		Content: "CURRENT_TIMESTAMP is second-precision; pass explicit time.Time for bi-temporal queries",
 		Type:    memory.TypeCorrection,
-		Project: "mnemos",
+		Project: projectFromHook(hookInput{}),
 	})
 	if err != nil {
 		t.Fatalf("save: %v", err)
@@ -720,14 +720,14 @@ func TestEmitCompactionRecoveryBlockIncludesSessionContext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadDeps: %v", err)
 	}
-	sess, err := d.sess.Open(ctx, session.OpenInput{Project: "mnemos", Goal: "ship compaction hooks"})
+	sess, err := d.sess.Open(ctx, session.OpenInput{Project: projectFromHook(hookInput{}), Goal: "ship compaction hooks"})
 	if err != nil {
 		t.Fatalf("open session: %v", err)
 	}
 	if _, err := d.mem.Save(ctx, memory.SaveInput{
 		Title:     "we chose pure-Go sqlite driver",
 		Content:   "modernc.org/sqlite keeps us CGO-free",
-		Project:   "mnemos",
+		Project:   projectFromHook(hookInput{}),
 		Type:      memory.TypeDecision,
 		SessionID: sess.ID,
 	}); err != nil {
@@ -858,7 +858,7 @@ func TestHookPreToolEmitsJITMemoryForEdit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadDeps: %v", err)
 	}
-	_, err = d.sess.Open(ctx, session.OpenInput{Project: "mnemos", Goal: "edit storage"})
+	_, err = d.sess.Open(ctx, session.OpenInput{Project: projectFromHook(hookInput{}), Goal: "edit storage"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -866,7 +866,7 @@ func TestHookPreToolEmitsJITMemoryForEdit(t *testing.T) {
 	for i, title := range []string{"react hooks", "docker compose", "css grid", "git rebase", "tls certs"} {
 		if _, err := d.mem.Save(ctx, memory.SaveInput{
 			Title: title, Content: "unrelated filler " + strings.Repeat("noise ", i+1),
-			Type: memory.TypeContext, Project: "mnemos",
+			Type: memory.TypeContext, Project: projectFromHook(hookInput{}),
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -875,7 +875,7 @@ func TestHookPreToolEmitsJITMemoryForEdit(t *testing.T) {
 		Title:   "sessions store needs explicit timestamps",
 		Content: "editing sessions.go in internal storage: always pass Go-side UTC time, never CURRENT_TIMESTAMP",
 		Type:    memory.TypeCorrection,
-		Project: "mnemos",
+		Project: projectFromHook(hookInput{}),
 		Tags:    []string{"storage", "sessions"},
 	})
 	if err != nil {
