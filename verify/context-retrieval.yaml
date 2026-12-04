@@ -29,3 +29,16 @@ cases:
     relevant_ids: [stale]
     include_stale: true
     expect_in_top: 10
+
+  - name: old rule before replacement is effective
+    project: temporal
+    as_of: 2026-10-15T23:59:59Z
+    queries: [snapshot rotation]
+    relevant_ids: [old]
+    forbidden_ids: [replacement, foreign]
+  - name: current rule at effective boundary
+    project: temporal
+    as_of: 2026-10-16T00:00:00Z
+    queries: [snapshot rotation]
+    relevant_ids: [replacement]
+    forbidden_ids: [old, foreign]

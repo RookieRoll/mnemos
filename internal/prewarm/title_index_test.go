@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/polyxmedia/mnemos/internal/memory"
 	"github.com/polyxmedia/mnemos/internal/prewarm"
@@ -26,6 +27,11 @@ func TestTitleIndexScopePriorityAndWholeItemBudget(t *testing.T) {
 	save("a", "other", "OTHER PROJECT SECRET", 10, false, memory.TrustCurated)
 	save("other", "p", "OTHER AGENT SECRET", 10, false, memory.TrustCurated)
 	save("a", "p", "RAW SECRET", 10, false, memory.TrustRaw)
+	future := time.Now().UTC().Add(time.Hour)
+	if _, err := mem.Save(ctx, memory.SaveInput{AgentID: "a", Project: "p", Title: "FUTURE TITLE",
+		Content: "A rule becoming effective later", Type: memory.TypeContext, ValidFrom: &future}); err != nil {
+		t.Fatal(err)
+	}
 	block, err := pw.Build(ctx, prewarm.Request{Mode: prewarm.ModeSessionStart, Index: true, AgentID: "a", Project: "p", MaxTokens: 1000})
 	if err != nil {
 		t.Fatal(err)
@@ -35,7 +41,7 @@ func TestTitleIndexScopePriorityAndWholeItemBudget(t *testing.T) {
 			t.Errorf("missing title ID %s: %s", wanted, block.Text)
 		}
 	}
-	for _, forbidden := range []string{"OTHER PROJECT SECRET", "OTHER AGENT SECRET", "RAW SECRET"} {
+	for _, forbidden := range []string{"OTHER PROJECT SECRET", "OTHER AGENT SECRET", "RAW SECRET", "FUTURE TITLE"} {
 		if strings.Contains(block.Text, forbidden) {
 			t.Errorf("scope leaked %s: %s", forbidden, block.Text)
 		}

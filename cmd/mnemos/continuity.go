@@ -92,6 +92,7 @@ func runContinuity(ctx context.Context, args []string) error {
 	flowConfig := continuityflow.Config{
 		Core: core, LegacySessions: legacySessions, Composer: pw,
 		PrewarmMaxTokens: cfg.Search.PrewarmMaxTokens,
+		ContinuityIndex:  cfg.Retrieval.Mode == "index",
 	}
 	if args[0] == "open" {
 		skl := skills.NewService(skills.Config{Store: db.Skills()})

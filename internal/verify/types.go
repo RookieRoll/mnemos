@@ -9,6 +9,8 @@
 // They report two independent numbers: precision@K and behavioral lift.
 package verify
 
+import "time"
+
 // RetrievalFixture is the YAML schema for retrieval probes.
 type RetrievalFixture struct {
 	Probes []RetrievalProbe `yaml:"probes"`
@@ -27,17 +29,18 @@ type RetrievalProbe struct {
 
 // RetrievalCase labels a query family without treating unlabelled hits as negatives.
 type RetrievalCase struct {
-	Name              string   `yaml:"name"`
-	Queries           []string `yaml:"queries"`
-	RelevantIDs       []string `yaml:"relevant_ids,omitempty"`
-	ForbiddenIDs      []string `yaml:"forbidden_ids,omitempty"`
-	ExpectInTop       int      `yaml:"expect_in_top,omitempty"`
-	QueryMode         string   `yaml:"query_mode,omitempty"`
-	Project           string   `yaml:"project,omitempty"`
-	AgentID           string   `yaml:"agent_id,omitempty"`
-	IncludeRaw        bool     `yaml:"include_raw,omitempty"`
-	IncludeStale      bool     `yaml:"include_stale,omitempty"`
-	ExpectNoInjection *bool    `yaml:"expect_no_injection,omitempty"`
+	Name              string    `yaml:"name"`
+	Queries           []string  `yaml:"queries"`
+	RelevantIDs       []string  `yaml:"relevant_ids,omitempty"`
+	ForbiddenIDs      []string  `yaml:"forbidden_ids,omitempty"`
+	ExpectInTop       int       `yaml:"expect_in_top,omitempty"`
+	QueryMode         string    `yaml:"query_mode,omitempty"`
+	Project           string    `yaml:"project,omitempty"`
+	AgentID           string    `yaml:"agent_id,omitempty"`
+	IncludeRaw        bool      `yaml:"include_raw,omitempty"`
+	IncludeStale      bool      `yaml:"include_stale,omitempty"`
+	AsOf              time.Time `yaml:"as_of,omitempty"`
+	ExpectNoInjection *bool     `yaml:"expect_no_injection,omitempty"`
 }
 
 // BehaviorFixture is the YAML schema for behavior replay scenarios. Arms

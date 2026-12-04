@@ -76,7 +76,7 @@ func Open(ctx context.Context, path string) (*DB, error) {
 			return nil, fmt.Errorf("storage: open maintenance connection: %w", err)
 		}
 		maintenanceDB.SetMaxOpenConns(1)
-		if err := pingSQLite(ctx, maintenanceDB, time.Second); err != nil {
+		if err := pingSQLite(ctx, maintenanceDB, 5*time.Second); err != nil {
 			_ = maintenanceDB.Close()
 			_ = sqlDB.Close()
 			return nil, fmt.Errorf("storage: ping maintenance connection: %w", err)

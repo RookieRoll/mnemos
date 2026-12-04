@@ -20,9 +20,9 @@ func (s *obsStore) ListTitleIndex(ctx context.Context, agentID, project string, 
 	now := time.Now().UTC()
 	rows, err := s.db.QueryContext(ctx, selectObsSQL+`
 		WHERE agent_id=? AND COALESCE(project,'') IN ('',?)
-		  AND trust_tier!='raw' AND `+liveObsSQL("")+`
+		  AND trust_tier!='raw' AND valid_from <= ? AND `+liveObsSQL("")+`
 		ORDER BY pinned DESC, CASE WHEN project=? THEN 0 ELSE 1 END,
-		         importance DESC, created_at DESC, id ASC LIMIT ?`, agentID, project, now, now, project, limit)
+		         importance DESC, created_at DESC, id ASC LIMIT ?`, agentID, project, now, now, now, project, limit)
 	if err != nil {
 		return nil, fmt.Errorf("storage: list title index: %w", err)
 	}

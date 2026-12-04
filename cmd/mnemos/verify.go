@@ -88,7 +88,11 @@ func runVerifyRetrieval(ctx context.Context, args []string) error {
 		if c.IncludeRaw || c.IncludeStale || c.AgentID != "" {
 			return nil, fmt.Errorf("prompt consumer does not support raw, stale or agent-filtered delivery evaluation")
 		}
-		pm := collectPromptMemoryAt(ctx, d, q, "", c.Project, "", now, false)
+		at := c.AsOf
+		if at.IsZero() {
+			at = now
+		}
+		pm := collectPromptMemoryAt(ctx, d, q, "", c.Project, "", at, false)
 		refs := make([]injection.Ref, 0, len(pm.Hits))
 		for _, h := range pm.Hits {
 			refs = append(refs, injection.Ref{Kind: injection.KindObservation, ID: h.Observation.ID})

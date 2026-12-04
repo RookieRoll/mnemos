@@ -8,8 +8,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
+	"github.com/polyxmedia/mnemos/internal/injection"
 	"github.com/polyxmedia/mnemos/internal/memory"
 )
 
@@ -137,6 +139,60 @@ func TestGuardrailOnlyEditDoesNotSuppressPromptDelivery(t *testing.T) {
 			if !strings.Contains(out, "bi-temporal") {
 				t.Fatalf("prompt did not deliver memory: %s", out)
 			}
+		})
+	}
+}
+
+func TestHistoricalHookInjectionsDoNotSuppressAutomaticRecall(t *testing.T) {
+	_, ctx, cwd := preToolCueFixture(t)
+	project := projectFromHook(hookInput{CWD: cwd})
+	d, err := loadDeps(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.close()
+	const title = "timestamp precision convention"
+	saved, err := d.mem.Save(ctx, memory.SaveInput{
+		Project: project, Title: title, Content: "Use explicit timestamps for precision.",
+		Type: memory.TypeConvention, Importance: 10, Cues: []string{"cmd:go test"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, word := range []string{"orchid", "aquarium", "mosaic", "sapphire", "harbor"} {
+		if _, err := d.mem.Save(ctx, memory.SaveInput{
+			Project: project, Title: word, Content: "Unrelated corpus entry about " + word, Type: memory.TypeContext,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	prompt := hookPayload(t, map[string]any{"cwd": cwd, "prompt": "timestamp precision convention"})
+	preTool := map[string]any{
+		"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": cwd,
+		"tool_input": map[string]any{"command": "go test ./..."},
+	}
+	checkRecall := func(t *testing.T, want bool) {
+		t.Helper()
+		promptOut := runHookCapture(t, ctx, "user-prompt", "--format", "json", "--payload", prompt)
+		preToolOut := decodeClaudePreToolContext(t, runClaudePreTool(t, ctx, preTool))
+		if strings.Contains(promptOut, title) != want || strings.Contains(preToolOut, title) != want {
+			t.Fatalf("want recall=%t; prompt=%q; pre-tool=%q", want, promptOut, preToolOut)
+		}
+	}
+	t.Run("no history", func(t *testing.T) { checkRecall(t, true) })
+	for _, tc := range []struct {
+		channel injection.Channel
+		want    bool
+	}{{injection.ChannelPreTool, true}, {injection.ChannelContext, false}} {
+		t.Run(string(tc.channel), func(t *testing.T) {
+			if err := d.db.Injections().Record(ctx, []injection.Event{{
+				ID: string(tc.channel), Kind: injection.KindObservation, RefID: saved.Observation.ID,
+				Project: project, Channel: tc.channel, CreatedAt: time.Now(),
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			checkRecall(t, tc.want)
 		})
 	}
 }

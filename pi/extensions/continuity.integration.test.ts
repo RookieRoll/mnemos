@@ -8,6 +8,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { DatabaseSync } from "node:sqlite";
 import mnemosPi from "./index.ts";
+import { openTestMCP } from "./test-mcp.ts";
 import type { PiApi } from "./hook-transport.ts";
 
 const exec = promisify(execFile);
@@ -171,6 +172,50 @@ test("real pi startup, checkpoint, shared offer, guardrail and exact shutdown", 
       touch: { project: "api", path: "nested/edited.ts", session_id: c.id() },
       sourceStillOpen: true, lateCode: "conflict",
     }, JSON.stringify(c.results));
+  });
+
+  await t.test("bound startup honors index and push retrieval", async (t) => {
+    const originalConfig = readFileSync(config, "utf8");
+    t.after(() => writeFileSync(config, originalConfig));
+    const title = "Auroraflow checksum";
+    const body = "Auroraflow checksum belongs in the deployment manifest";
+    const db = new DatabaseSync(join(home, "memory.db"));
+    try {
+      const seed = db.prepare("INSERT INTO observations(id, project, title, content, obs_type, trust_tier) VALUES (?, ?, ?, ?, ?, ?)");
+      seed.run("01M8RA7BKQNESCKX0EYVJY2YSV", "api", title, body, "context", "curated");
+      seed.run("01M8RA7BKQNESCKX0EYVJY2YSX", "other", "Foreign checksum", "Other project body", "context", "curated");
+      // Keep the positive push control above the production BM25 score floor.
+      for (const term of ["orchid", "aquarium", "mosaic", "sapphire", "harbor"]) {
+        seed.run("filler-" + term, "other", term, "Unrelated corpus entry about " + term, "context", "curated");
+      }
+    } finally { db.close(); }
+
+    for (const mode of ["push", "index"]) {
+      writeFileSync(config, originalConfig + "[retrieval]\nmode = " + JSON.stringify(mode) + "\n");
+      const bound = host();
+      await bound.fire("session_start", { reason: "new" });
+      assert.ok(bound.id(), JSON.stringify(bound.results));
+      const startup = await bound.fire("before_agent_start", { prompt: "", systemPrompt: "BASE" });
+      assert.equal(startup.systemPrompt.includes("## memory titles"), mode === "index");
+      assert.equal(startup.systemPrompt.includes(title), mode === "index");
+      assert.equal(startup.systemPrompt.includes(body), false);
+      assert.equal(startup.systemPrompt.includes("Foreign checksum"), false);
+      if (mode === "index") {
+        const line = startup.systemPrompt.split("\n").find((line: string) => line.endsWith(title));
+        const id = line?.match(/^- ([0-9A-Z]{26}) \[context\]/)?.[1];
+        assert.ok(id, "title row contains a readable memory ID");
+        const { request, call } = await openTestMCP(t, binary, config, env);
+        const listed = await request("tools/list");
+        assert.ok(listed.tools.some((tool: { name: string }) => tool.name === "mnemos_get_many"));
+        const details = await call("mnemos_get_many", { ids: [id, "01M8RA7BKQNESCKX0EYVJY2YSX"], project: "api" });
+        assert.equal(details.items[0].status, "ok");
+        assert.equal(details.items[0].observation.Content, body);
+        assert.equal(details.items[1].status, "unavailable");
+      }
+      const turn = await bound.fire("before_agent_start", { prompt: "auroraflow checksum", systemPrompt: "BASE" });
+      assert.equal((turn?.systemPrompt ?? "").includes(body), mode === "push");
+      await bound.fire("session_shutdown");
+    }
   });
 
   await t.test("legacy startup identity survives prompt, touch and shutdown beside another host", async () => {

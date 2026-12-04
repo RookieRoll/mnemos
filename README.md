@@ -255,7 +255,7 @@ After replacing the binary or copying updated package files, reload pi or start 
 
 What pi gets, and what it does not yet have measured:
 
-- Three of the four pushes mnemos delivers to Claude Code are delivered here: session prewarm, per-prompt memory recall plus the capture directive, and passive file touches. The fourth — memory relevant to the file about to be edited — is retrieved and logged, but pi's `tool_call` event accepts only a block/reason return, so it cannot reach the model from there. The write-boundary guardrail on that same event works unchanged.
+- Pi delivers session prewarm, per-prompt memory recall, and the capture directive through its context channel. Before a tool runs, the guardrail checks Mnemos writes. Pi's pre-tool hook does not retrieve or log file-related memory. A successful file edit can still record a passive touch.
 - **pi's effect is not measured by `mnemos verify`.** The published A/B numbers come from `claude -p`; there is no pi runner yet, so no effect figure is claimed. A one-run-per-scenario observation of the five README behavior scenarios in pi is recorded in `openspec/changes/archive/2026-09-18-add-pi-hook-parity/pi-verification.md`, with its limitations stated there.
 - One thing worth knowing before reading those numbers: the capture directive already rides in on the Claude Code on-arm (`verify/runners/on.sh` passes `mnemos hook user-prompt` output through `--append-system-prompt`), so the published capture rates are *with* the directive present, not without it. pi restores that same precondition.
 

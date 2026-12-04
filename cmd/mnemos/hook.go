@@ -433,6 +433,7 @@ func collectPromptMemoryAt(ctx context.Context, d *deps, prompt, agentID, projec
 		Query:         prompt,
 		PreferProject: project,
 		Limit:         promptMemoryMaxHits,
+		AsOf:          now,
 	})
 	if err != nil || len(hits) == 0 {
 		return promptMemory{}

@@ -36,8 +36,9 @@ event query make a repeated export byte identical while the database, inputs,
 window and retention state are unchanged.
 
 Run `mnemos --config lab.toml experiment score --labels labelled.json` to
-obtain shown precision and the share of labelled prompt events with a helpful
-candidate. Unlabelled pairs and unknown events are skipped. This fork records
+obtain the share of labelled prompt events with a helpful candidate. Shown
+precision requires trusted display records. When none are available, `Shown`
+is empty and precision is unavailable. Unlabelled pairs and unknown events are skipped. This fork records
 candidate IDs but no candidate scores, so score-floor replay is omitted from
 the report; no score-floor effect is inferred.
 

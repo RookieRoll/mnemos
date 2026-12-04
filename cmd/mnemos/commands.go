@@ -233,6 +233,13 @@ func runExport(ctx context.Context, args []string) error {
 		out = f
 	}
 	warnContinuityOmission(ctx, d.db, os.Stderr)
+	present, detectErr := d.db.Cues().HasBindings(ctx)
+	if detectErr != nil {
+		fmt.Fprintln(os.Stderr, "warning: cue backup scope unknown (state detection failed)")
+	}
+	if present || detectErr != nil {
+		fmt.Fprintln(os.Stderr, "warning: logical JSON export omits action cue bindings. Run mnemos backup <path> to preserve them")
+	}
 
 	snap, err := dumpAll(ctx, d.db)
 	if err != nil {

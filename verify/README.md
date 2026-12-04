@@ -115,7 +115,9 @@ IDs count once. Reports retain all failing query variants and forbidden IDs.
 are empty; `false` requires at least one. The CLI uses the production prompt-hook
 search, project affinity, relevance floor, cap, and recent-surfacing suppression,
 with writes disabled. Weak non-empty candidate sets may therefore pass an empty
-selection case. The callback uses a single time per run. Existing injection history
+selection case. Set `as_of` to an RFC3339 instant for a specific case. Search and
+prompt selection use that instant for fact-time visibility. Cases without one
+use the current time. Existing injection history
 still affects suppression; use an isolated seeded store and a fixed injected clock
 for reproducible regressions. Raw/stale/agent-filtered retrieval cases are supported,
 but delivery expectations using these scopes are rejected because the prompt

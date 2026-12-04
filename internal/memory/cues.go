@@ -133,7 +133,7 @@ func (s *CueService) Match(ctx context.Context, in CueMatchInput) ([]CueMatch, e
 		o := candidate.Observation
 		// Recheck after the store read: a source can invalidate a row while
 		// its cue list is being assembled, and test stores may be broader.
-		if o.AgentID != in.AgentID || (o.Project != "" && o.Project != in.Project) || !o.Live(in.Now) || o.TrustTier == TrustRaw {
+		if o.AgentID != in.AgentID || (o.Project != "" && o.Project != in.Project) || !o.Live(in.Now) || o.ValidFrom.After(in.Now) || o.TrustTier == TrustRaw {
 			continue
 		}
 		var matched []string

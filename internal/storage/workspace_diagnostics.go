@@ -5,10 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
-	"path/filepath"
-	"runtime"
 
 	"github.com/polyxmedia/mnemos/internal/workspacediagnostics"
 )
@@ -50,20 +47,9 @@ func (r *WorkspaceDiagnosticsReader) Snapshot(ctx context.Context, maxRoots int)
 	if err := diagnosticWALAvailable(r.path); err != nil {
 		return out, err
 	}
-	abs, err := filepath.Abs(r.path)
+	db, err := openSQLiteReadOnly(r.path)
 	if err != nil {
-		return out, fmt.Errorf("storage: workspace diagnostics: absolute database path: %w", err)
-	}
-	uriPath := filepath.ToSlash(abs)
-	if runtime.GOOS == "windows" {
-		uriPath = "/" + uriPath
-	}
-	u := url.URL{Scheme: "file", Path: uriPath}
-	q := url.Values{"mode": {"ro"}, "_pragma": {"query_only(1)", "temp_store(MEMORY)"}}
-	u.RawQuery = q.Encode()
-	db, err := sql.Open("sqlite", u.String())
-	if err != nil {
-		return out, fmt.Errorf("storage: workspace diagnostics: read-only open: %w", err)
+		return out, fmt.Errorf("storage: workspace diagnostics: %w", err)
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)

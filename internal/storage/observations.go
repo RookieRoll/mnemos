@@ -382,7 +382,8 @@ func (s *obsStore) Search(ctx context.Context, in memory.SearchInput) ([]memory.
 		// invalidation); valid_until is fact time. For a historical AsOf
 		// query we want everything that was true at AsOf, even if it was
 		// invalidated in our system afterwards.
-		sb.WriteString(` AND (o.invalidated_at IS NULL OR o.invalidated_at > ?)`)
+		sb.WriteString(` AND o.valid_from <= ? AND (o.invalidated_at IS NULL OR o.invalidated_at > ?)`)
+		args = append(args, asOf.UTC())
 		args = append(args, asOf.UTC())
 		sb.WriteString(` AND (o.valid_until IS NULL OR o.valid_until > ?)`)
 		args = append(args, asOf.UTC())
@@ -763,7 +764,8 @@ func (s *obsStore) ListEmbeddings(ctx context.Context, in memory.SearchInput) ([
 		args = append(args, in.MinImportance)
 	}
 	if !in.IncludeStale {
-		sb.WriteString(` AND (invalidated_at IS NULL OR invalidated_at > ?)`)
+		sb.WriteString(` AND valid_from <= ? AND (invalidated_at IS NULL OR invalidated_at > ?)`)
+		args = append(args, asOf.UTC())
 		args = append(args, asOf.UTC())
 		sb.WriteString(` AND (valid_until IS NULL OR valid_until > ?)`)
 		args = append(args, asOf.UTC())

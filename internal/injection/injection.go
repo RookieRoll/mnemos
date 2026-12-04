@@ -114,13 +114,10 @@ const SuppressWindow = 2 * time.Hour
 // Suppressed returns the set of ref IDs surfaced into this project's
 // context recently enough that surfacing them again would be a duplicate.
 //
-// Every channel counts as evidence that the fact is already in context,
-// including prewarm and recovery: a memory the SessionStart block just
-// stated does not need restating by the first prompt ten seconds later.
-// Which channels are *subject* to suppression is decided by the call
-// sites, and only the two high-frequency ones (prompt_hook, pre_tool) ask.
-// prewarm and recovery deliberately never ask, because both fire at
-// context boundaries where restating a memory is the entire point.
+// Only explicit context reads provide a sufficient signal in this log.
+// Older automatic hooks recorded references when preparing output, before
+// any trusted host receipt. Keep those rows for history, but do not use
+// them to suppress future prompt-hook or pre-tool results.
 //
 // A nil store or any query error yields an empty set: suppression is an
 // optimisation, and failing to suppress must never stop a memory from
@@ -130,7 +127,7 @@ func Suppressed(ctx context.Context, store Store, kind Kind, project string, now
 	if store == nil {
 		return out
 	}
-	ids, err := store.RecentRefIDs(ctx, kind, project, now.Add(-SuppressWindow), nil)
+	ids, err := store.RecentRefIDs(ctx, kind, project, now.Add(-SuppressWindow), []Channel{ChannelContext})
 	if err != nil {
 		return out
 	}

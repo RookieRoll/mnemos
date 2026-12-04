@@ -179,5 +179,5 @@ func containsID(ids []string, id string) bool {
 	return false
 }
 func caseSearch(c RetrievalCase, q string, limit int) memory.SearchInput {
-	return memory.SearchInput{Query: q, Project: c.Project, AgentID: c.AgentID, IncludeRaw: c.IncludeRaw, IncludeStale: c.IncludeStale, Limit: limit}
+	return memory.SearchInput{Query: q, Project: c.Project, AgentID: c.AgentID, IncludeRaw: c.IncludeRaw, IncludeStale: c.IncludeStale, AsOf: c.AsOf, Limit: limit}
 }

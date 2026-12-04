@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +9,48 @@ import (
 
 	"github.com/polyxmedia/mnemos/internal/memory"
 )
+
+func TestLogicalExportWarnsAboutCueBindings(t *testing.T) {
+	_, ctx := selectedConfig(t, "[storage]\npath = \""+filepath.ToSlash(filepath.Join(t.TempDir(), "export.db"))+"\"\n")
+	export := func() (snapshot, string) {
+		t.Helper()
+		var dump string
+		warning := continuityStderr(t, func() {
+			dump = captureStdout(t, func() {
+				if err := runExport(ctx, nil); err != nil {
+					t.Fatal(err)
+				}
+			})
+		})
+		var snap snapshot
+		if err := json.Unmarshal([]byte(dump), &snap); err != nil {
+			t.Fatalf("export stdout must be JSON: %v", err)
+		}
+		return snap, warning
+	}
+	if _, warning := export(); strings.Contains(warning, "action cue bindings") {
+		t.Fatalf("empty store produced a cue warning: %s", warning)
+	}
+	d, err := loadDeps(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.close)
+	saved, err := d.mem.Save(ctx, memory.SaveInput{
+		Project: "p", Title: "Review migration", Content: "Review migration before committing",
+		Type: memory.TypeConvention, Cues: []string{"cmd:git commit"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, warning := export()
+	if !strings.Contains(warning, "omits action cue bindings") || !strings.Contains(warning, "mnemos backup") {
+		t.Fatalf("export missed the cue backup warning: %s", warning)
+	}
+	if len(snap.Observations) != 1 || snap.Observations[0].ID != saved.Observation.ID {
+		t.Fatalf("export did not preserve the observation: %+v", snap.Observations)
+	}
+}
 
 func TestCueCLIImportAndPreviewHasNoDeliveryEffect(t *testing.T) {
 	root := t.TempDir()

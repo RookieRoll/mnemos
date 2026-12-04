@@ -233,6 +233,16 @@ used/success flag or remembered copy of results is introduced. Locators inside
 observations are returned without fetching their contents. HTTP routes and Go
 examples are documented in [API.md](API.md).
 
+### Reviewing flagged source references
+
+Run `mnemos maintenance review-evidence --project P` to list changed or
+unavailable evidence on active curated observations in an exact project and
+agent scope. The agent defaults to `default`. Use `--agent ID` to select another
+owner. The report shows up to 25 references and sets `truncated` when more
+rows match. The command opens the existing database read-only without
+running migrations or loading source material. It reports caller-recorded
+markers and leaves memory validity, trust and rank unchanged.
+
 ### `mnemos_evidence_check`
 Record an explicit caller-reported latest result for an existing reference:
 

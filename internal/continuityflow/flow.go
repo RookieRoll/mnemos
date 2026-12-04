@@ -54,6 +54,8 @@ type Config struct {
 	// PrewarmMaxTokens bounds startup context including the v1 session identity.
 	// Zero preserves the historical 500-token default.
 	PrewarmMaxTokens int
+	// ContinuityIndex includes the scoped title index in v1 startup context.
+	ContinuityIndex bool
 }
 
 // Service coordinates legacy or v1 receipts, context composition, and
@@ -64,6 +66,7 @@ type Service struct {
 	composer         Composer
 	maintenance      Maintenance
 	prewarmMaxTokens int
+	continuityIndex  bool
 }
 
 // New constructs an explicitly wired task-session facade.
@@ -74,6 +77,7 @@ func New(cfg Config) *Service {
 	return &Service{
 		core: cfg.Core, legacySessions: cfg.LegacySessions, composer: cfg.Composer,
 		maintenance: cfg.Maintenance, prewarmMaxTokens: cfg.PrewarmMaxTokens,
+		continuityIndex: cfg.ContinuityIndex,
 	}
 }
 
@@ -253,6 +257,7 @@ func (s *Service) openContinuity(ctx context.Context, in continuity.OpenInput) (
 			block, buildErr := s.composer.Build(ctx, prewarm.Request{
 				Mode: prewarm.ModeSessionStart, AgentID: receipt.AgentID, Project: receipt.Project,
 				Goal: in.Goal, SessionID: receipt.SessionID, Continuity: progress,
+				Index:     s.continuityIndex,
 				MaxTokens: max(0, s.prewarmMaxTokens-contextfmt.Estimate(identity+"\n\n")),
 			})
 			if buildErr == nil && block != nil {

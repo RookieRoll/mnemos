@@ -10,8 +10,10 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/polyxmedia/mnemos/internal/rumination"
+	"github.com/polyxmedia/mnemos/internal/storage"
 )
 
 const maintenancePayloadLimit = 32 << 10
@@ -100,11 +102,13 @@ type dismissDecisionPayload struct {
 // same validation methods as the MCP tools.
 func runMaintenance(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return writeMaintenanceError("usage", "usage: mnemos maintenance <list|evidence|resolve|dismiss>")
+		return writeMaintenanceError("usage", "usage: mnemos maintenance <list|evidence|review-evidence|resolve|dismiss>")
 	}
 	subcommand := args[0]
 	rest := args[1:]
 	switch subcommand {
+	case "review-evidence":
+		return runEvidenceReview(ctx, rest)
 	case "list", "evidence", "resolve", "dismiss":
 	default:
 		return writeMaintenanceError("unknown_command", "unknown maintenance command: "+subcommand)
@@ -303,4 +307,36 @@ func encodeMaintenanceJSON(w io.Writer, value any) error {
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
 	return enc.Encode(value)
+}
+
+func runEvidenceReview(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("maintenance review-evidence", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	project := fs.String("project", "", "exact project to review")
+	agent := fs.String("agent", "default", "memory owner")
+	if err := fs.Parse(args); err != nil {
+		return writeMaintenanceError("invalid_arguments", err.Error())
+	}
+	if fs.NArg() != 0 || strings.TrimSpace(*project) == "" || strings.TrimSpace(*agent) == "" {
+		return writeMaintenanceError("invalid_arguments", "review-evidence requires --project and accepts --agent")
+	}
+	cfg, err := readOperationConfig(ctx)
+	if err != nil {
+		return writeMaintenanceError("storage_unavailable", err.Error())
+	}
+	const limit = 25
+	items, err := storage.ReadEvidenceReview(ctx, cfg.Storage.Path, *project, *agent, time.Now(), limit+1)
+	if err != nil {
+		return writeMaintenanceError("storage_unavailable", err.Error())
+	}
+	truncated := len(items) > limit
+	if truncated {
+		items = items[:limit]
+	}
+	return writeMaintenanceJSON(struct {
+		ProtocolVersion int                          `json:"protocol_version"`
+		Command         string                       `json:"command"`
+		Items           []storage.EvidenceReviewItem `json:"items"`
+		Truncated       bool                         `json:"truncated"`
+	}{1, "review-evidence", items, truncated})
 }

@@ -307,6 +307,8 @@ Commands:
   maintenance list      List pending semantic maintenance candidates as JSON
   maintenance evidence --id ID
                          Print candidate evidence and review context as JSON
+  maintenance review-evidence --project P [--agent ID]
+                         List changed or unavailable evidence for an exact scope
   maintenance resolve --payload JSON
                          Resolve a candidate with an agent-authored prediction
   maintenance dismiss --payload JSON

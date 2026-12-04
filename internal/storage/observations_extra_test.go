@@ -287,8 +287,16 @@ func TestSearchAsOfHistorical(t *testing.T) {
 	now := time.Now().UTC()
 	past := now.Add(-48 * time.Hour)
 
-	o := seed(t, store, "old-fact", "we used to do this", memory.TypeDecision)
-	_ = store.Invalidate(ctx, o.ID, now)
+	o := &memory.Observation{
+		ID: "old-fact", Title: "old-fact", Content: "we used to do this",
+		Type: memory.TypeDecision, Importance: 5, CreatedAt: past, ValidFrom: past,
+	}
+	if err := store.Insert(ctx, o); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Invalidate(ctx, o.ID, now); err != nil {
+		t.Fatal(err)
+	}
 
 	// As-of historical: the fact was valid past 2d ago.
 	hits, err := store.Search(ctx, memory.SearchInput{

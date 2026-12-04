@@ -2,10 +2,17 @@
 
 Use the current binary's `mnemos export backup.json` and `mnemos import backup.json`
 for a metadata-preserving portable round trip of the observation/session/skill
-fields below. Continuity state is excluded. Back up SQLite consistently before an
-upgrade. The additive migration retains existing observations and adds optional
-scoped topic keys plus one owner-bound evidence table. No topic/version/check
-history/source-body tables are introduced.
+fields below. Continuity state and action cue bindings are excluded. Back up
+SQLite consistently before an upgrade. The additive migration retains existing
+observations and adds optional scoped topic keys plus one owner-bound evidence
+table. No topic/version/check history/source-body tables are introduced.
+
+## Action cue backup boundary
+
+Logical JSON export preserves observations but omits their action cue bindings,
+including inactive bindings. Export warns on stderr when any bindings exist
+or detection fails. Use a consistent SQLite backup (`mnemos backup <path>`)
+to preserve them.
 
 ## Session continuity backup boundary
 

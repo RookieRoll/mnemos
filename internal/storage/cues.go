@@ -17,6 +17,15 @@ func (d *DB) Cues() *CueStore { return &CueStore{db: d.sql} }
 // CueStore stores and queries observation action cues.
 type CueStore struct{ db *sql.DB }
 
+// HasBindings reports whether a logical export would omit action cue bindings.
+func (s *CueStore) HasBindings(ctx context.Context) (bool, error) {
+	var found bool
+	if err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM observation_cues)").Scan(&found); err != nil {
+		return false, fmt.Errorf("storage: detect cue bindings: %w", err)
+	}
+	return found, nil
+}
+
 func writeCuesTx(ctx context.Context, tx *sql.Tx, observationID string, cues []string, now time.Time) error {
 	for _, raw := range cues {
 		parsed, err := cue.Parse(raw)
@@ -89,11 +98,11 @@ func (s *CueStore) ListLive(ctx context.Context, agentID, project string, now ti
 		SELECT c.observation_id, c.cue
 		  FROM observation_cues c JOIN observations o ON o.id = c.observation_id
 		 WHERE o.agent_id = ? AND (o.project = ? OR o.project IS NULL OR o.project = '')
-		   AND o.invalidated_at IS NULL
+		   AND o.valid_from <= ? AND o.invalidated_at IS NULL
 		   AND (o.valid_until IS NULL OR o.valid_until > ?)
 		   AND (o.expires_at IS NULL OR o.expires_at > ?)
 		   AND o.trust_tier != 'raw'
-		 ORDER BY c.observation_id, c.cue`, agentID, project, now.UTC(), now.UTC())
+		 ORDER BY c.observation_id, c.cue`, agentID, project, now.UTC(), now.UTC(), now.UTC())
 	if err != nil {
 		return nil, fmt.Errorf("storage: list live cues: %w", err)
 	}
