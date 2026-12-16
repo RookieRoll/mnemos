@@ -443,3 +443,88 @@ func TestManagedCLIPrewarmOpenAndStorageFailureFailClosed(t *testing.T) {
 		t.Fatal("managed prewarm with storage failure unexpectedly succeeded")
 	}
 }
+
+func TestManagedHookCaptureHintRequiresCaptureAndDesignatedWriter(t *testing.T) {
+	f := newManagedCLIFixture(t, true)
+	ctx := context.Background()
+	db := f.openDB(t)
+	cases := []struct {
+		id      string
+		mode    access.Mode
+		writer  string
+		capture bool
+	}{
+		{"capture-on", access.ReadWrite, f.subject, true},
+		{"capture-off", access.ReadWrite, f.subject, false},
+		{"read-only", access.ReadOnly, f.subject, true},
+		{"non-writer", access.ReadWrite, "other-writer", true},
+	}
+	for _, tc := range cases {
+		if _, err := db.SQL().ExecContext(ctx, `INSERT INTO sessions(id,agent_id,project,goal) VALUES(?,?,?,'capture hint fixture')`, tc.id, f.subject, f.project); err != nil {
+			t.Fatal(err)
+		}
+		policy := f.policy(tc.id)
+		policy.Mode = tc.mode
+		policy.WriterID = tc.writer
+		policy.Capture = tc.capture
+		if err := db.Access().SavePolicy(ctx, policy); err != nil {
+			t.Fatal(err)
+		}
+	}
+	effective, err := access.Resolve(f.policy("capture-on"), access.RequestScope{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem := memory.NewService(memory.Config{Store: db.Observations()})
+	boundCtx := access.WithEffective(ctx, effective)
+	if _, err := mem.Save(boundCtx, memory.SaveInput{
+		Title: "capture hint fixture", Content: "synthetic-project capture hint fixture release checklist correction detail", Type: memory.TypeCorrection, Importance: 8,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, filler := range []string{"react hooks", "docker compose", "css grid", "git rebase", "tls certs"} {
+		if _, err := mem.Save(boundCtx, memory.SaveInput{
+			Title: filler, Content: "unrelated filler corpus entry about " + filler, Type: memory.TypeContext, Importance: 5,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = db.Close()
+	prompt := "we tried the capture hint fixture release checklist correction detail approach"
+	for _, tc := range cases {
+		t.Run(tc.id, func(t *testing.T) {
+			prebound := withTrustedHostBinding(ctx, trustedHostBinding{SessionID: tc.id})
+			payload := fmt.Sprintf(`{"hook_event_name":"UserPromptSubmit","cwd":%q,"prompt":%q,"session_id":%q}`, f.root, prompt, tc.id)
+			var callErr error
+			out := captureStdout(t, func() {
+				callErr = runHook(prebound, []string{"user-prompt", "--format", "json", "--payload", payload})
+			})
+			if callErr != nil {
+				t.Fatalf("managed user-prompt: %v out=%s", callErr, out)
+			}
+			var res struct {
+				SessionID string `json:"session_id"`
+				Context   string `json:"context"`
+			}
+			if err := json.Unmarshal([]byte(out), &res); err != nil || res.SessionID != tc.id {
+				t.Fatalf("managed prompt result=%+v err=%v raw=%s", res, err, out)
+			}
+			if !strings.Contains(res.Context, "capture hint fixture") {
+				t.Fatalf("allowed recall missing for %s: %s", tc.id, res.Context)
+			}
+			wantHint := tc.id == "capture-on"
+			if gotHint := strings.Contains(res.Context, "capture required"); gotHint != wantHint {
+				t.Fatalf("%s capture hint=%v want %v context=%s", tc.id, gotHint, wantHint, res.Context)
+			}
+		})
+	}
+
+	independent := newManagedCLIFixture(t, false)
+	var callErr error
+	out := captureStdout(t, func() {
+		callErr = runHook(context.Background(), []string{"user-prompt", "--format", "json", "--payload", fmt.Sprintf(`{"hook_event_name":"UserPromptSubmit","cwd":%q,"prompt":"we tried the independent capture hint path"}`, independent.root)})
+	})
+	if callErr != nil || !strings.Contains(out, "capture required") {
+		t.Fatalf("independent capture hint changed: err=%v out=%s", callErr, out)
+	}
+}

@@ -22,7 +22,7 @@
 // failure is the guardrail: a refused write is reported as a blocked tool
 // call, because that is the decision the model needs to see.
 
-import type { HookInvoker, HookPayload, PiApi } from "./hook-transport.ts";
+import type { ExecChannel, HookInvoker, HookPayload, PiApi } from "./hook-transport.ts";
 import { EMPTY, createSpawnInvoker } from "./hook-transport.ts";
 import { filePathFromToolInput, isFileEditTool, isMnemosWriteTool } from "./tool-match.ts";
 import { randomUUID } from "node:crypto";
@@ -150,13 +150,16 @@ export default function mnemosPi(pi: PiApi, bootstrapPath?: string): void {
     const generation = state;
     const cwd = ctx?.cwd ?? process.cwd();
     generation.project = projectFromCwd(cwd);
+    // A managed host injects its trusted channel on PiApi. Choose one channel
+    // per generation so a denied host call can never fall back to pi.exec.
+    const channel: ExecChannel = pi.trustedHost ?? pi;
     try {
       const route = readPackageRoute(bootstrapPath);
-      const settings = await readClientSettings(pi, route, TIMEOUTS.prewarm);
+      const settings = await readClientSettings(channel, route, TIMEOUTS.prewarm);
       if (state !== generation) return;
       if (settings.disabled) return;
       generation.route = route;
-      generation.invoker = createSpawnInvoker(pi, route);
+      generation.invoker = createSpawnInvoker(channel, route);
       generation.enabled = true;
       generation.binding = settings.continuity.enabled ? "unbound" : "legacy";
     } catch (error) {
@@ -167,7 +170,7 @@ export default function mnemosPi(pi: PiApi, bootstrapPath?: string): void {
     const route = generation.route!;
 
     if (generation.binding === "unbound") {
-      const support = await continuitySupport(pi, TIMEOUTS.prewarm, route);
+      const support = await continuitySupport(channel, TIMEOUTS.prewarm, route);
       if (state !== generation) return;
       if (support === "unknown") return;
       if (support === "supported") {
@@ -175,7 +178,7 @@ export default function mnemosPi(pi: PiApi, bootstrapPath?: string): void {
         // One exact retry can recover a lost ACK. Never generate another key
         // or open a legacy session when the first attempt may have committed.
         for (let attempt = 0; attempt < 2; attempt++) {
-          const opened = await continuityOpen(pi, payload, TIMEOUTS.prewarm, route);
+          const opened = await continuityOpen(channel, payload, TIMEOUTS.prewarm, route);
           if (state !== generation) return;
           if (opened) {
             generation.mnemosSessionId = opened.session_id;

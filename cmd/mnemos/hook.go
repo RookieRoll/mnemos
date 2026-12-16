@@ -269,10 +269,14 @@ func collectUserPrompt(ctx context.Context, in hookInput, neutral ...bool) userP
 	if retrievalMode == "index" {
 		memoryBlock = ""
 	}
+	directive := ""
+	if !managed || managedCaptureHintAllowed(ctx) {
+		directive = captureDirectiveText(detectCaptureShape(in.Prompt))
+	}
 	result := userPromptResult{
 		SessionID:   sessID,
 		MemoryBlock: memoryBlock,
-		Directive:   captureDirectiveText(detectCaptureShape(in.Prompt)),
+		Directive:   directive,
 	}
 	shown := make([]string, 0, len(m.Hits))
 	if retrievalMode != "index" {
@@ -291,6 +295,17 @@ func collectUserPrompt(ctx context.Context, in hookInput, neutral ...bool) userP
 		Input: optedInput(d.cfg.Experiment, "prompt", in.Prompt),
 	}, result.context())
 	return result
+}
+
+// managedCaptureHintAllowed mirrors memory.Save's managed gates: only a
+// session with Capture and designated-writer eligibility is told to capture.
+// Without it, recall stays intact and the directive is suppressed.
+func managedCaptureHintAllowed(ctx context.Context) bool {
+	if _, _, err := access.Scope(ctx, "", "", access.Capture); err != nil {
+		return false
+	}
+	_, _, err := access.Scope(ctx, "", "", access.Write)
+	return err == nil
 }
 
 // maxAutoGoalChars caps the goal we backfill from a user prompt. Goals are

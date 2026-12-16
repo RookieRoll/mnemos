@@ -1,6 +1,6 @@
 // Versioned continuity transport deliberately does not use the legacy hook
 // parser: an empty/silent hook response cannot prove a transaction committed.
-import type { PiApi } from "./hook-transport.ts";
+import type { ExecChannel } from "./hook-transport.ts";
 import type { MnemosRoute } from "./bootstrap.ts";
 import { isAbsolute } from "node:path";
 
@@ -36,7 +36,7 @@ function object(stdout: string): Record<string, unknown> | undefined {
 }
 
 /** Checks support without opening a session or inferring it from silent output. */
-export async function continuitySupport(pi: PiApi, timeout: number, route: MnemosRoute): Promise<ContinuitySupport> {
+export async function continuitySupport(pi: ExecChannel, timeout: number, route: MnemosRoute): Promise<ContinuitySupport> {
   try {
     const result = await pi.exec(route.command, [...route.configArgs, "continuity", "capabilities"], { timeout });
     if (result.killed) return "unknown";
@@ -53,7 +53,7 @@ export async function continuitySupport(pi: PiApi, timeout: number, route: Mnemo
 }
 
 /** Performs one bounded attempt. Undefined means the commit outcome is unknown. */
-export async function continuityOpen(pi: PiApi, payload: ContinuityStart, timeout: number, route: MnemosRoute): Promise<ContinuityOpened | undefined> {
+export async function continuityOpen(pi: ExecChannel, payload: ContinuityStart, timeout: number, route: MnemosRoute): Promise<ContinuityOpened | undefined> {
   try {
     const result = await pi.exec(route.command, [...route.configArgs, "continuity", "open", "--payload", JSON.stringify(payload)], { timeout });
     if (result.killed || result.code !== 0) return;

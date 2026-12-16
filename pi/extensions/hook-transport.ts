@@ -33,14 +33,36 @@ export interface HookPayload {
   session_id?: string;
 }
 
+export interface ExecResult {
+  stdout: string;
+  stderr: string;
+  code: number;
+  killed: boolean;
+}
+
+export interface ExecOptions {
+  signal?: AbortSignal;
+  timeout?: number;
+  cwd?: string;
+}
+
+/** The command invocation surface shared by pi and a host-injected channel. */
+export interface ExecChannel {
+  exec(command: string, args: string[], options?: ExecOptions): Promise<ExecResult>;
+}
+
+/**
+ * A managed host's trusted invocation channel. When supplied on PiApi the
+ * transports use it exclusively: a denied host call must never fall back to
+ * spawning the standalone CLI.
+ */
+export interface TrustedHostChannel extends ExecChannel {}
+
 /** The subset of the pi ExtensionAPI this extension uses. */
-export interface PiApi {
+export interface PiApi extends ExecChannel {
   on(event: string, handler: (...args: any[]) => any): void;
-  exec(
-    command: string,
-    args: string[],
-    options?: { signal?: AbortSignal; timeout?: number; cwd?: string },
-  ): Promise<{ stdout: string; stderr: string; code: number; killed: boolean }>;
+  /** Optional trusted host channel injected by a managed host. */
+  trustedHost?: TrustedHostChannel;
 }
 
 /** One hook invocation's outcome, normalised for the event mappers. */
@@ -68,14 +90,15 @@ export interface HookInvoker {
 export const EMPTY: HookResult = Object.freeze({ block: false });
 
 /**
- * Spawn-backed invoker: the same shape mnemos already uses with Claude
- * Code — a short-lived process per event.
+ * Channel-backed invoker: the same shape mnemos already uses with Claude
+ * Code — a short-lived process per event in standalone use, or an injected
+ * trusted host channel in managed use.
  *
  * Payloads travel as `--payload` because pi's `exec` has no stdin. That
  * flag is the only reason this transport is expressible at all, and it is
  * why the Go side grew it.
  */
-export function createSpawnInvoker(pi: PiApi, route: MnemosRoute, disabled = false): HookInvoker {
+export function createSpawnInvoker(pi: ExecChannel, route: MnemosRoute, disabled = false): HookInvoker {
   return {
     disabled: () => disabled,
     async prewarm(payload, timeoutMs) {
@@ -101,7 +124,7 @@ export function createSpawnInvoker(pi: PiApi, route: MnemosRoute, disabled = fal
  * on argv order, the `--format` flag, or the degraded-silent contract.
  */
 async function runCapture(
-  pi: PiApi,
+  pi: ExecChannel,
   route: MnemosRoute,
   subcommand: string[],
   payload: HookPayload,

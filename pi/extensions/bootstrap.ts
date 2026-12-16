@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { PiApi } from "./hook-transport.ts";
+import type { ExecChannel } from "./hook-transport.ts";
 
 /** An unambiguous route shared by MCP and automatic integration. */
 export interface MnemosRoute {
@@ -63,7 +63,7 @@ export function readPackageRoute(path = fileURLToPath(new URL("../mcp.json", imp
 }
 
 /** Loads only validated adapter switches, without parsing TOML or opening a DB. */
-export async function readClientSettings(pi: PiApi, route: MnemosRoute, timeout: number): Promise<ClientSettings> {
+export async function readClientSettings(pi: ExecChannel, route: MnemosRoute, timeout: number): Promise<ClientSettings> {
   const result = await pi.exec(route.command, [...route.configArgs, "config", "--client", "pi"], { timeout });
   if (result.killed || result.code !== 0 || Buffer.byteLength(result.stdout, "utf8") > 4096) {
     throw new Error("mnemos config --client pi failed; check the installed executable and selected configuration file");
