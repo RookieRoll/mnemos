@@ -53,6 +53,12 @@ type Reader interface {
 	Stats(ctx context.Context) (Stats, error)
 }
 
+// UntrackedGetter reads one ID without recording access; authorization checks
+// use it before deciding whether a lookup is permitted to create a touch.
+type UntrackedGetter interface {
+	GetUntracked(ctx context.Context, id string) (*Observation, error)
+}
+
 // Writer is the mutating observation surface, excluding housekeeping.
 type Writer interface {
 	Insert(ctx context.Context, o *Observation) error

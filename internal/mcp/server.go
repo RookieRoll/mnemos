@@ -7,11 +7,13 @@ package mcp
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"sync"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/polyxmedia/mnemos/internal/access"
 	"github.com/polyxmedia/mnemos/internal/continuityflow"
 	"github.com/polyxmedia/mnemos/internal/memory"
 	"github.com/polyxmedia/mnemos/internal/native"
@@ -55,6 +57,10 @@ type Config struct {
 	// Flow is the unified task-session/context entry point. Continuity is kept
 	// as a source-compatible alias for existing server constructors.
 	Flow *continuityflow.Service
+	// Access persists grants for exact sessions. HostPolicy is invoked after
+	// session creation and must derive policy from trusted host state.
+	Access     access.Repository
+	HostPolicy func(context.Context, string) (access.Policy, bool, error)
 }
 
 // NewServer constructs an MCP server with all Mnemos tools and resources
@@ -90,6 +96,7 @@ func NewServer(cfg Config) *Server {
 
 	s := &Server{sdk: sdk, cfg: cfg, currentSessions: make(map[*mcpsdk.ServerSession]string)}
 	sdk.AddReceivingMiddleware(continuityValidationMiddleware)
+	sdk.AddReceivingMiddleware(s.accessPolicyMiddleware)
 	s.registerTools()
 	s.registerResources()
 	return s
@@ -129,4 +136,60 @@ func (s *Server) currentSession(connection *mcpsdk.ServerSession) string {
 	s.currentMu.Lock()
 	defer s.currentMu.Unlock()
 	return s.currentSessions[connection]
+}
+
+func (s *Server) clearCurrentSession(connection *mcpsdk.ServerSession, id string) {
+	if connection == nil {
+		return
+	}
+	s.currentMu.Lock()
+	if s.currentSessions[connection] == id {
+		delete(s.currentSessions, connection)
+	}
+	s.currentMu.Unlock()
+}
+
+func (s *Server) accessPolicyMiddleware(next mcpsdk.MethodHandler) mcpsdk.MethodHandler {
+	return func(ctx context.Context, method string, request mcpsdk.Request) (mcpsdk.Result, error) {
+		if method == "tools/call" && s.cfg.Access != nil {
+			if req, ok := request.(*mcpsdk.CallToolRequest); ok && req != nil {
+				sessionID := s.currentSession(req.Session)
+				effective, found, err := access.LoadEffective(ctx, s.cfg.Access, sessionID, "", "")
+				if err != nil {
+					return nil, err
+				}
+				if found {
+					ctx = access.WithEffective(ctx, effective)
+				}
+			}
+		}
+		return next(ctx, method, request)
+	}
+}
+
+func (s *Server) provisionHostPolicy(ctx context.Context, connection *mcpsdk.ServerSession, sessionID string) error {
+	if s.cfg.HostPolicy == nil {
+		return nil
+	}
+	policy, enabled, err := s.cfg.HostPolicy(ctx, sessionID)
+	if err != nil {
+		return fmt.Errorf("mcp: resolve host memory policy: %w", err)
+	}
+	if !enabled {
+		return nil
+	}
+	if s.cfg.Access == nil {
+		return fmt.Errorf("mcp: host memory policy requires an access repository")
+	}
+	if policy.Identity.SessionID != sessionID {
+		return fmt.Errorf("mcp: host policy session identity mismatch")
+	}
+	if _, err := access.Resolve(policy, access.RequestScope{}); err != nil {
+		return fmt.Errorf("mcp: invalid host memory policy: %w", err)
+	}
+	if err := s.cfg.Access.SavePolicy(ctx, policy); err != nil {
+		return fmt.Errorf("mcp: persist host memory policy: %w", err)
+	}
+	s.bindCurrentSession(connection, sessionID)
+	return nil
 }

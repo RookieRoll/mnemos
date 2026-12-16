@@ -23,6 +23,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/polyxmedia/mnemos/internal/access"
 	"unicode/utf8"
 
 	"github.com/polyxmedia/mnemos/internal/safety"
@@ -333,6 +335,13 @@ func noteID(path string) string {
 // same-named notes collapsed. A failed rescan still searches what is indexed:
 // slightly stale results beat none.
 func (s *Service) Search(ctx context.Context, in SearchInput) ([]Hit, error) {
+	if access.Bound(ctx) {
+		_, project, err := access.Scope(ctx, "", in.Project, access.Recall)
+		if err != nil {
+			return nil, fmt.Errorf("native: recall scope denied: %w", err)
+		}
+		in.Project, in.CrossProject = project, false
+	}
 	if !in.CrossProject && strings.TrimSpace(in.Project) == "" {
 		return nil, fmt.Errorf("native: project is required without cross_project")
 	}
@@ -415,6 +424,13 @@ func collapse(hits []Hit, limit int) []Hit {
 
 // Get rereads the source file and refuses a stale, moved or linked path.
 func (s *Service) Get(ctx context.Context, in ReadInput) (*ReadResult, error) {
+	if access.Bound(ctx) {
+		_, project, err := access.Scope(ctx, "", in.Project, access.Recall)
+		if err != nil {
+			return nil, fmt.Errorf("native: read scope denied: %w", err)
+		}
+		in.Project, in.CrossProject = project, false
+	}
 	if !in.CrossProject && strings.TrimSpace(in.Project) == "" {
 		return nil, fmt.Errorf("native: project is required without cross_project")
 	}

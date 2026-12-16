@@ -101,6 +101,18 @@ func (s *obsStore) Get(ctx context.Context, id string) (*memory.Observation, err
 	return o, nil
 }
 
+// GetUntracked reads one observation without changing access metadata.
+func (s *obsStore) GetUntracked(ctx context.Context, id string) (*memory.Observation, error) {
+	o, err := scanObs(s.db.QueryRowContext(ctx, selectObsSQL+` WHERE id = ?`, id))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, memory.ErrNotFound
+		}
+		return nil, fmt.Errorf("get observation without touch: %w", err)
+	}
+	return o, nil
+}
+
 func (s *obsStore) BumpAccess(ctx context.Context, id string) error {
 	_, err := s.db.ExecContext(ctx,
 		`UPDATE observations SET access_count = access_count + 1,

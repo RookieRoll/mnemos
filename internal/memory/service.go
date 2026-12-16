@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/polyxmedia/mnemos/internal/access"
 	"github.com/polyxmedia/mnemos/internal/cue"
 
 	"github.com/oklog/ulid/v2"
@@ -142,6 +143,15 @@ func (s *Service) HybridEnabled() bool {
 // and insert). A plain store without that transaction boundary keeps exact-hash
 // dedup only: near-duplicate folding requires the transactional surface.
 func (s *Service) Save(ctx context.Context, in SaveInput) (*SaveResult, error) {
+	var err error
+	in.AgentID, in.Project, err = access.Scope(ctx, in.AgentID, in.Project, access.Capture)
+	if err != nil {
+		return nil, fmt.Errorf("memory: save scope denied: %w", err)
+	}
+	in.AgentID, in.Project, err = access.Scope(ctx, in.AgentID, in.Project, access.Write)
+	if err != nil {
+		return nil, fmt.Errorf("memory: write scope denied: %w", err)
+	}
 	canonicalCues := make([]string, 0, len(in.Cues))
 	seenCues := make(map[string]bool, len(in.Cues))
 	for _, raw := range in.Cues {
@@ -387,6 +397,9 @@ func (s *Service) SaveDreamJournalFenced(ctx context.Context, fence maintenance.
 // does not quarantine or re-scan. Returns true when a row was written, false
 // when an observation with the same ID was already present and skipped.
 func (s *Service) Restore(ctx context.Context, o *Observation) (bool, error) {
+	if err := access.Enforce(ctx, "", "", access.Write); err != nil {
+		return false, fmt.Errorf("memory: restore scope denied: %w", err)
+	}
 	normalized, err := NormalizeRestoreObservation(*o)
 	if err != nil {
 		return false, err
@@ -443,12 +456,32 @@ func hashContent(t ObsType, parts ...string) string {
 
 // Get returns the full observation (also bumps access count via the store).
 func (s *Service) Get(ctx context.Context, id string) (*Observation, error) {
-	return s.store.Get(ctx, id)
+	if !access.Bound(ctx) {
+		return s.store.Get(ctx, id)
+	}
+	reader, ok := s.store.(UntrackedGetter)
+	if !ok {
+		return nil, fmt.Errorf("memory: scoped ID lookup requires untracked store support")
+	}
+	o, err := reader.GetUntracked(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := access.Enforce(ctx, o.AgentID, o.Project, access.Recall); err != nil {
+		return nil, fmt.Errorf("memory: read scope denied: %w", err)
+	}
+	if err := s.store.BumpAccess(ctx, o.ID); err != nil {
+		return nil, fmt.Errorf("memory: record authorized read: %w", err)
+	}
+	return o, nil
 }
 
 // Delete removes an observation outright. Prefer Supersede for anything that
 // was ever true; delete is for saves that were mistakes.
 func (s *Service) Delete(ctx context.Context, id string) error {
+	if err := s.authorizeIDs(ctx, access.Write, id); err != nil {
+		return err
+	}
 	return s.store.Delete(ctx, id)
 }
 
@@ -457,6 +490,9 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 // X, now we do Y" — preserves provenance, hides the stale fact from default
 // searches.
 func (s *Service) Supersede(ctx context.Context, newID, oldID string) error {
+	if err := s.authorizeIDs(ctx, access.Write, newID, oldID); err != nil {
+		return err
+	}
 	store, ok := s.store.(EvolutionStore)
 	if !ok {
 		return fmt.Errorf("memory: store does not support atomic supersession")
@@ -466,7 +502,30 @@ func (s *Service) Supersede(ctx context.Context, newID, oldID string) error {
 
 // Invalidate marks an observation as no longer true as of now.
 func (s *Service) Invalidate(ctx context.Context, id string) error {
+	if err := s.authorizeIDs(ctx, access.Write, id); err != nil {
+		return err
+	}
 	return s.store.Invalidate(ctx, id, s.clock().UTC())
+}
+
+func (s *Service) authorizeIDs(ctx context.Context, capability access.Capability, ids ...string) error {
+	if !access.Bound(ctx) {
+		return nil
+	}
+	reader, ok := s.store.(UntrackedGetter)
+	if !ok {
+		return fmt.Errorf("memory: scoped ID operation requires untracked store support")
+	}
+	for _, id := range ids {
+		o, err := reader.GetUntracked(ctx, id)
+		if err != nil {
+			return err
+		}
+		if err := access.Enforce(ctx, o.AgentID, o.Project, capability); err != nil {
+			return fmt.Errorf("memory: scoped ID operation denied: %w", err)
+		}
+	}
+	return nil
 }
 
 // PromoteInput carries the arguments for moving an observation between
@@ -496,6 +555,9 @@ func (s *Service) Pin(ctx context.Context, id string, pinned bool) (*Observation
 	if strings.TrimSpace(id) == "" {
 		return nil, fmt.Errorf("pin: observation id is required")
 	}
+	if err := s.authorizeIDs(ctx, access.Write, id); err != nil {
+		return nil, err
+	}
 	if err := s.store.SetPinned(ctx, id, pinned); err != nil {
 		return nil, err
 	}
@@ -505,6 +567,9 @@ func (s *Service) Pin(ctx context.Context, id string, pinned bool) (*Observation
 func (s *Service) Promote(ctx context.Context, in PromoteInput) error {
 	if in.ID == "" {
 		return fmt.Errorf("promote: id is required")
+	}
+	if err := s.authorizeIDs(ctx, access.Write, in.ID); err != nil {
+		return err
 	}
 	if !in.ToTier.Valid() {
 		return fmt.Errorf("promote: invalid to_tier %q", in.ToTier)
@@ -554,6 +619,11 @@ func (s *Service) Search(ctx context.Context, in SearchInput) ([]SearchResult, e
 // to ScoreCeiling; hits with zero relevance are dropped, keeping the bound
 // (0, ScoreCeiling] honest.
 func (s *Service) SearchWithMode(ctx context.Context, in SearchInput) ([]SearchResult, RetrievalMode, error) {
+	var scopeErr error
+	in.AgentID, in.Project, scopeErr = access.Scope(ctx, in.AgentID, in.Project, access.Recall)
+	if scopeErr != nil {
+		return nil, RetrievalFTS, fmt.Errorf("memory: recall scope denied: %w", scopeErr)
+	}
 	topic, err := NormalizeTopic(in.TopicKey)
 	if err != nil {
 		return nil, RetrievalFTS, err
@@ -833,6 +903,15 @@ func snippetFrom(content string) string {
 // per token), and items are included in descending rank until the budget is
 // spent.
 func (s *Service) Context(ctx context.Context, in ContextInput) (*ContextBlock, error) {
+	var err error
+	in.AgentID, in.Project, err = access.Scope(ctx, in.AgentID, in.Project, access.Recall)
+	if err != nil {
+		return nil, fmt.Errorf("memory: recall scope denied: %w", err)
+	}
+	in.AgentID, in.Project, err = access.Scope(ctx, in.AgentID, in.Project, access.Inject)
+	if err != nil {
+		return nil, fmt.Errorf("memory: injection scope denied: %w", err)
+	}
 	maxTokens := in.MaxTokens
 	if maxTokens <= 0 {
 		maxTokens = s.maxContextTokens
@@ -927,6 +1006,12 @@ func (s *Service) Context(ctx context.Context, in ContextInput) (*ContextBlock, 
 // becoming a rich-get-richer loop where a memory ranks high because it was
 // injected often and gets injected often because it ranks high.
 func (s *Service) RecordSurfaced(ctx context.Context, ids []string) error {
+	if err := access.Enforce(ctx, "", "", access.Inject); err != nil {
+		return fmt.Errorf("memory: injection scope denied: %w", err)
+	}
+	if err := s.authorizeIDs(ctx, access.Inject, ids...); err != nil {
+		return err
+	}
 	var firstErr error
 	for _, id := range ids {
 		if id == "" {
@@ -941,6 +1026,9 @@ func (s *Service) RecordSurfaced(ctx context.Context, ids []string) error {
 
 // Stats proxies to the store and tags live/total counts.
 func (s *Service) Stats(ctx context.Context) (Stats, error) {
+	if access.Bound(ctx) {
+		return Stats{}, fmt.Errorf("memory: unscoped statistics unavailable in session scope: %w", access.ErrDenied)
+	}
 	return s.store.Stats(ctx)
 }
 
@@ -951,6 +1039,9 @@ func (s *Service) Prune(ctx context.Context) (int64, error) {
 
 // Link records an arbitrary edge between two observations.
 func (s *Service) Link(ctx context.Context, sourceID, targetID string, linkType LinkType) error {
+	if err := s.authorizeIDs(ctx, access.Write, sourceID, targetID); err != nil {
+		return err
+	}
 	if !linkType.Valid() {
 		return fmt.Errorf("invalid link type %q", linkType)
 	}

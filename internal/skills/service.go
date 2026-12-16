@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/polyxmedia/mnemos/internal/access"
 	"github.com/polyxmedia/mnemos/internal/maintenance"
 )
 
@@ -27,10 +28,45 @@ func NewService(cfg Config) *Service {
 	return &Service{store: cfg.Store}
 }
 
+func skillProject(sk Skill) string {
+	for _, tag := range sk.Tags {
+		if strings.HasPrefix(tag, "project:") {
+			return strings.TrimPrefix(tag, "project:")
+		}
+	}
+	return ""
+}
+
+func scopeSkillRows(ctx context.Context, rows []Skill, capability access.Capability) []Skill {
+	if !access.Bound(ctx) {
+		return rows
+	}
+	subject, project, err := access.Scope(ctx, "", "", capability)
+	if err != nil {
+		return nil
+	}
+	out := make([]Skill, 0, len(rows))
+	for _, row := range rows {
+		if row.AgentID == subject && skillProject(row) == project {
+			out = append(out, row)
+		}
+	}
+	return out
+}
+
 // Save creates or versions-up a skill. A skill is keyed by (agent_id, name);
 // saving the same name again bumps the version and keeps history in the
 // source_sessions provenance field (if the agent includes it).
 func (s *Service) Save(ctx context.Context, in SaveInput) (*Skill, error) {
+	var err error
+	in.AgentID, _, err = access.Scope(ctx, in.AgentID, "", access.Capture)
+	if err != nil {
+		return nil, fmt.Errorf("skill save scope denied: %w", err)
+	}
+	in.AgentID, _, err = access.Scope(ctx, in.AgentID, "", access.Write)
+	if err != nil {
+		return nil, fmt.Errorf("skill write scope denied: %w", err)
+	}
 	if strings.TrimSpace(in.Name) == "" {
 		return nil, fmt.Errorf("skill save: name required")
 	}
@@ -65,10 +101,26 @@ func (s *Service) SaveFenced(ctx context.Context, fence maintenance.Fence, in Sa
 // Match returns skills ranked by FTS relevance, with effectiveness as a
 // tiebreaker nudge (so skills that actually worked rise to the top).
 func (s *Service) Match(ctx context.Context, in MatchInput) ([]Match, error) {
+	var err error
+	in.AgentID, _, err = access.Scope(ctx, in.AgentID, "", access.Recall)
+	if err != nil {
+		return nil, fmt.Errorf("skill recall scope denied: %w", err)
+	}
 	if strings.TrimSpace(in.Query) == "" {
 		return nil, fmt.Errorf("skill match: query required")
 	}
-	return s.store.Match(ctx, in)
+	rows, err := s.store.Match(ctx, in)
+	if err != nil || !access.Bound(ctx) {
+		return rows, err
+	}
+	_, project, _ := access.Scope(ctx, "", "", access.Recall)
+	out := make([]Match, 0, len(rows))
+	for _, row := range rows {
+		if skillProject(row.Skill) == project {
+			out = append(out, row)
+		}
+	}
+	return out, nil
 }
 
 // Restore reinserts an exported skill verbatim, preserving its ID, version,
@@ -77,6 +129,9 @@ func (s *Service) Match(ctx context.Context, in MatchInput) ([]Match, error) {
 // present skill is skipped, not re-versioned. Returns true when a row was
 // written.
 func (s *Service) Restore(ctx context.Context, sk *Skill) (bool, error) {
+	if access.Bound(ctx) {
+		return false, fmt.Errorf("skill restore unavailable in session scope: %w", access.ErrDenied)
+	}
 	if sk.ID == "" {
 		return false, fmt.Errorf("skill restore: id required")
 	}
@@ -85,12 +140,28 @@ func (s *Service) Restore(ctx context.Context, sk *Skill) (bool, error) {
 
 // Get returns a skill by ID.
 func (s *Service) Get(ctx context.Context, id string) (*Skill, error) {
-	return s.store.Get(ctx, id)
+	sk, err := s.store.Get(ctx, id)
+	if err != nil || !access.Bound(ctx) {
+		return sk, err
+	}
+	if _, _, err := access.Scope(ctx, sk.AgentID, skillProject(*sk), access.Recall); err != nil {
+		return nil, fmt.Errorf("skill read scope denied: %w", err)
+	}
+	return sk, nil
 }
 
 // List returns all skills for an agent (or all agents if empty).
 func (s *Service) List(ctx context.Context, agentID string) ([]Skill, error) {
-	return s.store.List(ctx, agentID)
+	var err error
+	agentID, _, err = access.Scope(ctx, agentID, "", access.Recall)
+	if err != nil {
+		return nil, fmt.Errorf("skill list scope denied: %w", err)
+	}
+	rows, err := s.store.List(ctx, agentID)
+	if err != nil || !access.Bound(ctx) {
+		return rows, err
+	}
+	return scopeSkillRows(ctx, rows, access.Recall), nil
 }
 
 // Select returns every skill whose name matches exactly, narrowed by scope.
@@ -105,6 +176,11 @@ func (s *Service) List(ctx context.Context, agentID string) ([]Skill, error) {
 // project. That is the safe direction — a filtered delete must never remove
 // more than it was asked to.
 func (s *Service) Select(ctx context.Context, name string, scope Scope) ([]Skill, error) {
+	var err error
+	scope.AgentID, scope.Project, err = access.Scope(ctx, scope.AgentID, scope.Project, access.Recall)
+	if err != nil {
+		return nil, fmt.Errorf("skill selection scope denied: %w", err)
+	}
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return nil, fmt.Errorf("skill select: name required")
@@ -146,6 +222,11 @@ func (s *Service) Select(ctx context.Context, name string, scope Scope) ([]Skill
 // A name that matches nothing is not an error: the result simply carries zero
 // rows, which is what the CLI reports.
 func (s *Service) Delete(ctx context.Context, in DeleteInput) (*DeleteResult, error) {
+	var err error
+	in.Scope.AgentID, in.Scope.Project, err = access.Scope(ctx, in.Scope.AgentID, in.Scope.Project, access.Write)
+	if err != nil {
+		return nil, fmt.Errorf("skill delete scope denied: %w", err)
+	}
 	rows, err := s.Select(ctx, in.Name, in.Scope)
 	if err != nil {
 		return nil, fmt.Errorf("skill delete: %w", err)
@@ -191,6 +272,11 @@ func (s *Service) Delete(ctx context.Context, in DeleteInput) (*DeleteResult, er
 // caller that asked for a specific version never gets a silent success. DryRun
 // returns the same selection and writes nothing.
 func (s *Service) Merge(ctx context.Context, in MergeInput) (*MergeResult, error) {
+	var err error
+	in.Scope.AgentID, in.Scope.Project, err = access.Scope(ctx, in.Scope.AgentID, in.Scope.Project, access.Write)
+	if err != nil {
+		return nil, fmt.Errorf("skill merge scope denied: %w", err)
+	}
 	if in.KeepVersion < 0 {
 		return nil, fmt.Errorf("skill merge: keep version must be positive, got %d", in.KeepVersion)
 	}
@@ -375,6 +461,11 @@ const stalenessHorizonDays = 90
 // (dashboards, "skills ranked by lift" registries, the MCP tool surface)
 // pick whichever weighting they want without recomputing from scratch.
 func (s *Service) Score(ctx context.Context, id string) (*ScoreReport, error) {
+	if access.Bound(ctx) {
+		if _, err := s.Get(ctx, id); err != nil {
+			return nil, err
+		}
+	}
 	if id == "" {
 		return nil, fmt.Errorf("skill score: id required")
 	}
@@ -419,6 +510,15 @@ func (s *Service) Score(ctx context.Context, id string) (*ScoreReport, error) {
 // RecordUse updates usage and effectiveness based on agent feedback. This is
 // how skills earn their rank position over time.
 func (s *Service) RecordUse(ctx context.Context, in FeedbackInput) error {
+	if access.Bound(ctx) {
+		sk, err := s.Get(ctx, in.ID)
+		if err != nil {
+			return err
+		}
+		if err := access.Enforce(ctx, sk.AgentID, skillProject(*sk), access.Capture); err != nil {
+			return fmt.Errorf("skill feedback scope denied: %w", err)
+		}
+	}
 	if in.ID == "" {
 		return fmt.Errorf("skill feedback: id required")
 	}
@@ -430,6 +530,9 @@ func (s *Service) RecordUse(ctx context.Context, in FeedbackInput) error {
 // lets users publish a focused subset (e.g. "just the go error-handling
 // skills"). Returns ErrNotFound if any requested name is missing.
 func (s *Service) ExportPack(ctx context.Context, agentID string, names []string, source PackSource) (*Pack, error) {
+	if access.Bound(ctx) {
+		return nil, fmt.Errorf("skill export unavailable in session scope: %w", access.ErrDenied)
+	}
 	all, err := s.store.List(ctx, agentID)
 	if err != nil {
 		return nil, fmt.Errorf("list: %w", err)
@@ -468,6 +571,9 @@ type ImportResult struct {
 // Existing skills with the same name are version-bumped via Upsert; new
 // ones are created. Returns a summary of what changed.
 func (s *Service) ImportPack(ctx context.Context, agentID string, pack *Pack) (ImportResult, error) {
+	if access.Bound(ctx) {
+		return ImportResult{}, fmt.Errorf("skill import unavailable in session scope: %w", access.ErrDenied)
+	}
 	result := ImportResult{Source: pack.Source}
 	existing, err := s.store.List(ctx, agentID)
 	if err != nil {

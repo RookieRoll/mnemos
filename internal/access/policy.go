@@ -1,0 +1,152 @@
+// Package access defines the trusted, session-bound authorization envelope
+// used by transports before they call memory services.
+package access
+
+import (
+	"context"
+	"errors"
+	"strings"
+)
+
+type contextKey struct{}
+
+// WithEffective binds a validated host policy to a request context. Only a
+// trusted adapter that loaded the policy may call this function.
+func WithEffective(ctx context.Context, effective Effective) context.Context {
+	return context.WithValue(ctx, contextKey{}, effective)
+}
+
+// Bound reports whether a trusted host policy is attached to the context.
+func Bound(ctx context.Context) bool {
+	_, ok := ctx.Value(contextKey{}).(Effective)
+	return ok
+}
+
+// IdentityFromContext returns the trusted identity carried by an authorized request.
+func IdentityFromContext(ctx context.Context) (Identity, bool) {
+	effective, ok := ctx.Value(contextKey{}).(Effective)
+	return effective.Identity, ok
+}
+
+// Capability selects one independently controlled memory action.
+type Capability uint8
+
+const (
+	Recall Capability = iota + 1
+	Inject
+	Capture
+	Write
+)
+
+// Enforce verifies the optional session grant against requested scope. Contexts
+// without a grant preserve legacy behavior for old clients and default sessions.
+func Enforce(ctx context.Context, subjectID, projectID string, capability Capability) error {
+	_, _, err := Scope(ctx, subjectID, projectID, capability)
+	return err
+}
+
+// Scope applies a validated grant and returns its authoritative subject and
+// project. With no grant it returns the supplied legacy labels unchanged.
+func Scope(ctx context.Context, subjectID, projectID string, capability Capability) (string, string, error) {
+	effective, ok := ctx.Value(contextKey{}).(Effective)
+	if !ok {
+		return subjectID, projectID, nil
+	}
+	if (subjectID != "" && subjectID != effective.Identity.SubjectID) ||
+		(projectID != "" && projectID != effective.Identity.ProjectID) {
+		return "", "", ErrDenied
+	}
+	allowed := false
+	switch capability {
+	case Recall:
+		allowed = effective.Recall
+	case Inject:
+		allowed = effective.Inject
+	case Capture:
+		allowed = effective.Capture
+	case Write:
+		allowed = effective.Write
+	}
+	if !allowed {
+		return "", "", ErrDenied
+	}
+	return effective.Identity.SubjectID, effective.Identity.ProjectID, nil
+}
+
+// Stable identity fields are supplied by a trusted host binding, never by a
+// model-authored memory request.
+type Identity struct {
+	HostID       string
+	SubjectID    string
+	ProjectID    string
+	WorkspaceID  string
+	HostInstance string
+	SessionID    string
+}
+
+// Mode controls the delegated subject's access to long-lived memory.
+type Mode string
+
+const (
+	// Closed disables all delegated knowledge access.
+	Closed Mode = "closed"
+	// ReadOnly permits recall, injection, and capture only as configured.
+	ReadOnly Mode = "read_only"
+	// ReadWrite permits writes only for the host-selected writer subject.
+	ReadWrite Mode = "read_write"
+)
+
+// Policy is the host-authorized grant for one exact bound session.
+type Policy struct {
+	Identity Identity
+	Mode     Mode
+	WriterID string
+	Recall   bool
+	Inject   bool
+	Capture  bool
+}
+
+// RequestScope contains model/transport requested labels. They can narrow a
+// trusted grant but cannot replace its identity.
+type RequestScope struct {
+	SubjectID string
+	ProjectID string
+}
+
+// Effective is the only scope a transport should pass to data services.
+type Effective struct {
+	Identity Identity
+	Recall   bool
+	Inject   bool
+	Capture  bool
+	Write    bool
+}
+
+// ErrDenied marks a scope or capability request rejected by host policy.
+var ErrDenied = errors.New("access: denied by host policy")
+
+// Resolve intersects request labels with a host-authorized session policy.
+// Omitted labels inherit the trusted identity; conflicting labels are denied.
+func Resolve(policy Policy, request RequestScope) (Effective, error) {
+	id := policy.Identity
+	if !complete(id) || (policy.Mode != Closed && policy.Mode != ReadOnly && policy.Mode != ReadWrite) {
+		return Effective{}, ErrDenied
+	}
+	if (request.SubjectID != "" && request.SubjectID != id.SubjectID) ||
+		(request.ProjectID != "" && request.ProjectID != id.ProjectID) {
+		return Effective{}, ErrDenied
+	}
+	e := Effective{Identity: id}
+	if policy.Mode == Closed {
+		return e, nil
+	}
+	e.Recall, e.Inject, e.Capture = policy.Recall, policy.Inject, policy.Capture
+	e.Write = policy.Mode == ReadWrite && policy.WriterID != "" && policy.WriterID == id.SubjectID
+	return e, nil
+}
+
+func complete(id Identity) bool {
+	return strings.TrimSpace(id.HostID) != "" && strings.TrimSpace(id.SubjectID) != "" &&
+		strings.TrimSpace(id.ProjectID) != "" && strings.TrimSpace(id.WorkspaceID) != "" &&
+		strings.TrimSpace(id.HostInstance) != "" && strings.TrimSpace(id.SessionID) != ""
+}

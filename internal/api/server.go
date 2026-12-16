@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/polyxmedia/mnemos/internal/access"
 	"github.com/polyxmedia/mnemos/internal/continuityflow"
 	"github.com/polyxmedia/mnemos/internal/memory"
 	"github.com/polyxmedia/mnemos/internal/prewarm"
@@ -32,6 +33,8 @@ type Server struct {
 	storageSize func() (int64, error)
 	continuity  *continuityflow.Service
 	flow        *continuityflow.Service
+	access      access.Repository
+	hostSession func(*http.Request) (sessionID, subjectID, projectID string, trusted bool, err error)
 }
 
 // Config bundles dependencies. APIKey is optional; when empty, auth is off.
@@ -49,6 +52,10 @@ type Config struct {
 	// Flow is the unified task-session/context entry point. Continuity remains
 	// a compatibility alias for existing server constructors.
 	Flow *continuityflow.Service
+	// HostSession must return identity from authenticated host state, never
+	// from request JSON. It may return trusted=false for legacy callers.
+	Access      access.Repository
+	HostSession func(*http.Request) (sessionID, subjectID, projectID string, trusted bool, err error)
 }
 
 // NewServer wires a Config into an HTTP server.
@@ -76,6 +83,8 @@ func NewServer(cfg Config) *Server {
 		storageSize: cfg.StorageSize,
 		continuity:  cfg.Continuity,
 		flow:        cfg.Flow,
+		access:      cfg.Access,
+		hostSession: cfg.HostSession,
 	}
 }
 
@@ -260,7 +269,32 @@ func (s *Server) Handler() http.Handler {
 			return http.StatusOK, out, nil
 		}))
 
-	return s.withAuth(s.withLogging(mux))
+	return s.withAuth(s.withAccess(s.withLogging(mux)))
+}
+
+func (s *Server) withAccess(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.hostSession == nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		sessionID, subjectID, projectID, trusted, err := s.hostSession(r)
+		if err != nil {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "host session unavailable"})
+			return
+		}
+		if trusted {
+			effective, found, err := access.LoadEffective(r.Context(), s.access, sessionID, subjectID, projectID)
+			if err != nil {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "session scope unavailable"})
+				return
+			}
+			if found {
+				r = r.WithContext(access.WithEffective(r.Context(), effective))
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) healthz(w http.ResponseWriter, _ *http.Request) {

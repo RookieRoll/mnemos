@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/polyxmedia/mnemos/internal/access"
 )
 
 // ErrInvalidReadInput identifies an invalid scoped reading request.
@@ -193,6 +195,11 @@ func readID(id string) error {
 // GetMany returns bounded complete details in first-requested ID order. Only
 // successful returned bodies increment access, in one atomic update after reads.
 func (s *Service) GetMany(ctx context.Context, in GetManyInput) (*GetManyResult, error) {
+	var err error
+	in.AgentID, in.Project, err = access.Scope(ctx, in.AgentID, in.Project, access.Recall)
+	if err != nil {
+		return nil, fmt.Errorf("memory: read scope denied: %w", err)
+	}
 	if len(in.IDs) < 1 || len(in.IDs) > 32 {
 		return nil, fmt.Errorf("memory: batch requires 1..32 IDs: %w", ErrInvalidReadInput)
 	}
@@ -289,6 +296,11 @@ func neighborhoodLimit(n *int) (int, error) {
 // Neighborhood lists bounded visible same-session summaries from one snapshot.
 // It neither increments detail access nor records injection events.
 func (s *Service) Neighborhood(ctx context.Context, in NeighborhoodInput) (*NeighborhoodResult, error) {
+	var err error
+	in.AgentID, in.Project, err = access.Scope(ctx, in.AgentID, in.Project, access.Recall)
+	if err != nil {
+		return nil, fmt.Errorf("memory: read scope denied: %w", err)
+	}
 	if err := readID(in.ID); err != nil {
 		return nil, err
 	}

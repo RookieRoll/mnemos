@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sort"
 	"time"
+
+	"github.com/polyxmedia/mnemos/internal/access"
 )
 
 // retireSampleLimit caps the preview attached to a retirement report. Five
@@ -119,6 +121,11 @@ type GuardedRetirementStore interface {
 // command, and the same read is what makes preview and execution share one code
 // path.
 func (s *Service) SelectRetire(ctx context.Context, in RetireInput) (RetireReport, error) {
+	_, project, err := access.Scope(ctx, "", in.Project, access.Recall)
+	if err != nil {
+		return RetireReport{}, fmt.Errorf("memory: retirement read scope denied: %w", err)
+	}
+	in.Project = project
 	selected, err := s.selectRetire(ctx, in, s.clock().UTC())
 	if err != nil {
 		return RetireReport{}, err
@@ -149,6 +156,11 @@ func (s *Service) SelectRetire(ctx context.Context, in RetireInput) (RetireRepor
 // without either capability returns an error instead of falling back to
 // per-row system-time invalidation.
 func (s *Service) Retire(ctx context.Context, in RetireInput) (RetireReport, error) {
+	project, _, err := access.Scope(ctx, "", in.Project, access.Write)
+	if err != nil {
+		return RetireReport{}, fmt.Errorf("memory: retirement write scope denied: %w", err)
+	}
+	in.Project = project
 	now := s.clock().UTC()
 	selected, err := s.selectRetire(ctx, in, now)
 	if err != nil {

@@ -103,6 +103,7 @@ func runServe(ctx context.Context, args []string) error {
 		}
 		httpSrv := api.NewServer(api.Config{
 			Flow:     continuitySvc,
+			Access:   db.Access(),
 			Memory:   mem,
 			Sessions: sess,
 			Skills:   skl,
@@ -127,6 +128,7 @@ func runServe(ctx context.Context, args []string) error {
 
 	srv := mcp.NewServer(mcp.Config{
 		Flow:           continuitySvc,
+		Access:         db.Access(),
 		Name:           "mnemos",
 		Version:        version.Version,
 		Profile:        cfg.MCP.Profile,

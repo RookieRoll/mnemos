@@ -10,6 +10,7 @@ import (
 	"time"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/polyxmedia/mnemos/internal/access"
 	"github.com/polyxmedia/mnemos/internal/continuity"
 	"github.com/polyxmedia/mnemos/internal/continuityflow"
 	"github.com/polyxmedia/mnemos/internal/memory"
@@ -497,6 +498,12 @@ func (s *Server) handleSessionStart(ctx context.Context, req *mcpsdk.CallToolReq
 		if out.Receipt.Continuity == nil {
 			return continuityError(continuity.ErrUnavailable)
 		}
+		if req != nil {
+			s.bindCurrentSession(req.Session, out.Receipt.Continuity.SessionID)
+			if err := s.provisionHostPolicy(ctx, req.Session, out.Receipt.Continuity.SessionID); err != nil {
+				return nil, nil, err
+			}
+		}
 		return continuityResult(&continuityflow.OpenResult{
 			OpenResult: *out.Receipt.Continuity, ContextStatus: out.ContextStatus,
 			Prewarm: out.Prewarm, ContinuityRefs: out.ContinuityRefs,
@@ -519,6 +526,9 @@ func (s *Server) handleSessionStart(ctx context.Context, req *mcpsdk.CallToolReq
 	}
 	if req != nil {
 		s.bindCurrentSession(req.Session, sess.ID)
+		if err := s.provisionHostPolicy(ctx, req.Session, sess.ID); err != nil {
+			return nil, nil, err
+		}
 	}
 	legacyResponse := map[string]any{"session_id": sess.ID, "started_at": sess.StartedAt}
 	if block := out.LegacyBlock; block != nil && block.Text != "" {
@@ -563,6 +573,9 @@ func (s *Server) handleSessionEnd(ctx context.Context, req *mcpsdk.CallToolReque
 			return sessionNotOwnedResult(rejected)
 		}
 		return nil, nil, err
+	}
+	if req != nil {
+		s.clearCurrentSession(req.Session, a.SessionID)
 	}
 	return textResult("session " + a.SessionID + " closed (" + string(status) + ")")
 }
@@ -906,12 +919,22 @@ type touchArgs struct {
 	Note      string `json:"note,omitempty"`
 }
 
-func (s *Server) handleTouch(ctx context.Context, _ *mcpsdk.CallToolRequest, a touchArgs) (*mcpsdk.CallToolResult, any, error) {
+func (s *Server) handleTouch(ctx context.Context, req *mcpsdk.CallToolRequest, a touchArgs) (*mcpsdk.CallToolResult, any, error) {
 	if s.cfg.Touches == nil {
 		return nil, nil, fmt.Errorf("touch store not wired")
 	}
+	var err error
+	a.AgentID, a.Project, err = access.Scope(ctx, a.AgentID, s.writeProject(a.Project), access.Capture)
+	if err != nil {
+		return nil, nil, fmt.Errorf("mcp: touch scope denied: %w", err)
+	}
+	if id, ok := access.IdentityFromContext(ctx); ok {
+		a.SessionID = id.SessionID
+	} else if req != nil {
+		a.SessionID = s.currentSession(req.Session)
+	}
 	if err := s.cfg.Touches.Record(ctx, memory.TouchInput{
-		Project: s.writeProject(a.Project), AgentID: a.AgentID, Path: a.Path,
+		Project: a.Project, AgentID: a.AgentID, Path: a.Path,
 		SessionID: a.SessionID, Note: a.Note,
 	}); err != nil {
 		return nil, nil, err

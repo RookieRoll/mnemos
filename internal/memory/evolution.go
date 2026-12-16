@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/polyxmedia/mnemos/internal/access"
 	"github.com/polyxmedia/mnemos/internal/safety"
 )
 
@@ -289,6 +290,9 @@ func replacementRequestHash(in SaveInput, source SourceKind, trust TrustTier, ag
 
 // CheckEvidence stores only the latest explicit caller result with service time.
 func (s *Service) CheckEvidence(ctx context.Context, in EvidenceCheckInput) (*EvidenceReference, error) {
+	if err := s.authorizeIDs(ctx, access.Write, in.ObservationID); err != nil {
+		return nil, err
+	}
 	if strings.TrimSpace(in.ObservationID) == "" || len(in.EvidenceKey) != 64 || !validEvidenceStatus(in.Status) {
 		return nil, fmt.Errorf("memory: invalid evidence check input: %w", ErrInvalidEvolutionInput)
 	}
@@ -301,6 +305,9 @@ func (s *Service) CheckEvidence(ctx context.Context, in EvidenceCheckInput) (*Ev
 
 // ValidateRestoreMetadata preflights full-store owners, identity, and link orphans.
 func (s *Service) ValidateRestoreMetadata(ctx context.Context, owners []Observation, links []LinkEdge) error {
+	if access.Bound(ctx) {
+		return fmt.Errorf("memory: restore metadata unavailable in session scope: %w", access.ErrDenied)
+	}
 	store, ok := s.store.(EvolutionStore)
 	if !ok {
 		return fmt.Errorf("memory: store does not support metadata restore")
@@ -310,6 +317,9 @@ func (s *Service) ValidateRestoreMetadata(ctx context.Context, owners []Observat
 
 // RestoreEvolutionSnapshot atomically restores owners, then evidence and links.
 func (s *Service) RestoreEvolutionSnapshot(ctx context.Context, owners []Observation, links []LinkEdge) (int, error) {
+	if access.Bound(ctx) {
+		return 0, fmt.Errorf("memory: snapshot restore unavailable in session scope: %w", access.ErrDenied)
+	}
 	store, ok := s.store.(EvolutionStore)
 	if !ok {
 		return 0, fmt.Errorf("memory: store does not support fidelity restore")
@@ -320,6 +330,9 @@ func (s *Service) RestoreEvolutionSnapshot(ctx context.Context, owners []Observa
 // ExportEvolutionSnapshot exports observations/evidence and historical links in
 // one non-mutating transaction snapshot.
 func (s *Service) ExportEvolutionSnapshot(ctx context.Context) ([]Observation, []LinkEdge, error) {
+	if access.Bound(ctx) {
+		return nil, nil, fmt.Errorf("memory: full export unavailable in session scope: %w", access.ErrDenied)
+	}
 	store, ok := s.store.(EvolutionStore)
 	if !ok {
 		return nil, nil, fmt.Errorf("memory: store does not support fidelity export")
