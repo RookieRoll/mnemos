@@ -239,6 +239,172 @@ func TestSessionPolicyEnforcesMemoryReadsWritesAndTouchSideEffects(t *testing.T)
 	}
 }
 
+func TestAccessPolicyExactRebindRevocationAndClosedSession(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(ctx, filepath.Join(t.TempDir(), "synthetic-policy-lifecycle.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.SQL().ExecContext(ctx, `INSERT INTO sessions(id,agent_id,project,goal) VALUES('session-a','agent-a','project-a','fixture')`); err != nil {
+		t.Fatal(err)
+	}
+	id := access.Identity{HostID: "host-a", SubjectID: "agent-a", ProjectID: "project-a", WorkspaceID: "workspace-a", HostInstance: "instance-a", SessionID: "session-a"}
+	policy := access.Policy{Identity: id, Mode: access.ReadWrite, WriterID: "agent-a", Recall: true, Inject: true, Capture: true, Touch: true}
+	store := db.Access()
+	if err := store.SavePolicy(ctx, policy); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SavePolicy(ctx, policy); err != nil {
+		t.Fatalf("exact rebind must be idempotent: %v", err)
+	}
+	changed := policy
+	changed.Identity.HostInstance = "instance-b"
+	if err := store.SavePolicy(ctx, changed); !errors.Is(err, access.ErrDenied) {
+		t.Fatalf("changed binding error=%v", err)
+	}
+	unknown := policy
+	unknown.Identity.SessionID = "missing-session"
+	if err := store.SavePolicy(ctx, unknown); !errors.Is(err, access.ErrDenied) {
+		t.Fatalf("unknown session save error=%v", err)
+	}
+	if err := store.(access.Revoker).RevokePolicy(ctx, id.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Policy(ctx, id.SessionID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("revoked policy lookup error=%v", err)
+	}
+	if err := store.SavePolicy(ctx, policy); err != nil {
+		t.Fatalf("re-bind after revoke: %v", err)
+	}
+	if _, err := db.SQL().ExecContext(ctx, `UPDATE sessions SET ended_at=CURRENT_TIMESTAMP WHERE id='session-a'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Policy(ctx, id.SessionID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("closed-session policy lookup error=%v", err)
+	}
+	if err := store.SavePolicy(ctx, policy); !errors.Is(err, access.ErrDenied) {
+		t.Fatalf("closed-session save error=%v", err)
+	}
+}
+
+func TestBoundObservationSaveUsesStableSessionAndEventReplay(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "synthetic-bound-save.db")
+	db, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	for _, sessionID := range []string{"session-a", "session-b"} {
+		if _, err := db.SQL().ExecContext(ctx, `INSERT INTO sessions(id,agent_id,project,goal) VALUES(?,'agent-a','project-a','fixture')`, sessionID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bound := func(sessionID string) context.Context {
+		t.Helper()
+		id := access.Identity{HostID: "host-a", SubjectID: "agent-a", ProjectID: "project-a", WorkspaceID: "workspace-a", HostInstance: "instance-a", SessionID: sessionID}
+		policy := access.Policy{Identity: id, Mode: access.ReadWrite, WriterID: "agent-a", Recall: true, Inject: true, Capture: true, Touch: true}
+		if err := db.Access().SavePolicy(ctx, policy); err != nil {
+			t.Fatal(err)
+		}
+		effective, err := access.Resolve(policy, access.RequestScope{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return access.WithEffective(ctx, effective)
+	}
+	boundA, boundB := bound("session-a"), bound("session-b")
+	svc := memory.NewService(memory.Config{Store: db.Observations()})
+	if _, err := svc.Save(boundA, memory.SaveInput{Title: "forged session", Content: "must not bind elsewhere", Type: memory.TypePattern, Importance: 5, SessionID: "session-b"}); !errors.Is(err, access.ErrDenied) {
+		t.Fatalf("forged session save error=%v", err)
+	}
+	if _, err := svc.Save(boundA, memory.SaveInput{Title: "forged project", Content: "must not cross project", Type: memory.TypePattern, Importance: 5, Project: "project-b"}); !errors.Is(err, access.ErrDenied) {
+		t.Fatalf("forged project save error=%v", err)
+	}
+	in := memory.SaveInput{Title: "shared source event", Content: "one event must land once", Type: memory.TypePattern, Importance: 5, EventKey: "source-event-1"}
+	first, err := svc.Save(boundA, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Observation.SessionID != "session-a" {
+		t.Fatalf("bound session not recorded: %q", first.Observation.SessionID)
+	}
+	replayed, err := svc.Save(boundB, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replayed.Observation.ID != first.Observation.ID {
+		t.Fatalf("cross-session replay id=%s want %s", replayed.Observation.ID, first.Observation.ID)
+	}
+	if _, err := svc.Save(boundB, memory.SaveInput{Title: "changed payload", Content: "conflict", Type: memory.TypePattern, Importance: 5, EventKey: "source-event-1"}); !errors.Is(err, ErrScopedEventConflict) {
+		t.Fatalf("changed event payload error=%v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc = memory.NewService(memory.Config{Store: db.Observations()})
+	restarted, err := svc.Save(boundB, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restarted.Observation.ID != first.Observation.ID {
+		t.Fatalf("restart replay id=%s want %s", restarted.Observation.ID, first.Observation.ID)
+	}
+	var rows, receipts int
+	if err := db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM observations`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM scoped_event_receipts`).Scan(&receipts); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 1 || receipts != 1 {
+		t.Fatalf("rows=%d receipts=%d, want 1/1", rows, receipts)
+	}
+}
+
+func TestDesignatedWriterAndClosedCapabilities(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(ctx, filepath.Join(t.TempDir(), "synthetic-writer.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.SQL().ExecContext(ctx, `INSERT INTO sessions(id,agent_id,project,goal) VALUES('writer-check','agent-a','project-a','fixture')`); err != nil {
+		t.Fatal(err)
+	}
+	base := access.Identity{HostID: "host-a", SubjectID: "agent-a", ProjectID: "project-a", WorkspaceID: "workspace-a", HostInstance: "instance-a", SessionID: "writer-check"}
+	otherWriter := access.Policy{Identity: base, Mode: access.ReadWrite, WriterID: "other-agent", Recall: true, Inject: false, Capture: true}
+	effective, err := access.Resolve(otherWriter, access.RequestScope{})
+	if err != nil || effective.Write {
+		t.Fatalf("non-designated writer effective=%+v err=%v", effective, err)
+	}
+	bound := access.WithEffective(ctx, effective)
+	svc := memory.NewService(memory.Config{Store: db.Observations()})
+	if _, err := svc.Save(bound, memory.SaveInput{Title: "blocked", Content: "must not write", Type: memory.TypePattern, Importance: 5}); !errors.Is(err, access.ErrDenied) {
+		t.Fatalf("non-designated writer save error=%v", err)
+	}
+	if _, err := svc.Save(ctx, memory.SaveInput{AgentID: "agent-a", Project: "project-a", Title: "visible", Content: "synthetic visible fact", Type: memory.TypePattern, Importance: 5}); err != nil {
+		t.Fatal(err)
+	}
+	closedPolicy := access.Policy{Identity: base, Mode: access.Closed, WriterID: "agent-a", Recall: true, Inject: true, Capture: true, Touch: true}
+	closedEffective, err := access.Resolve(closedPolicy, access.RequestScope{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := access.WithEffective(ctx, closedEffective)
+	if _, err := svc.Search(closed, memory.SearchInput{Query: "visible"}); !errors.Is(err, access.ErrDenied) {
+		t.Fatalf("closed search error=%v", err)
+	}
+	if _, err := svc.Context(closed, memory.ContextInput{Query: "visible"}); !errors.Is(err, access.ErrDenied) {
+		t.Fatalf("closed context error=%v", err)
+	}
+}
+
 func skillProjectForTest(sk skills.Skill) string {
 	for _, tag := range sk.Tags {
 		if len(tag) > 8 && tag[:8] == "project:" {

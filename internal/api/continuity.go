@@ -60,6 +60,7 @@ func validateBoundContinuity(ctx context.Context, in any) error {
 		return nil
 	}
 	var agentID, sessionID, cwd, workspaceRoot *string
+	needsRecall := false
 	switch value := in.(type) {
 	case *continuity.OpenInput:
 		return access.ErrDenied
@@ -67,6 +68,7 @@ func validateBoundContinuity(ctx context.Context, in any) error {
 		agentID, sessionID, cwd, workspaceRoot = &value.AgentID, &value.SessionID, &value.CWD, &value.WorkspaceRoot
 	case *continuity.ContextInput:
 		agentID, sessionID, cwd, workspaceRoot = &value.AgentID, &value.SessionID, &value.CWD, &value.WorkspaceRoot
+		needsRecall = true
 	default:
 		return access.ErrDenied
 	}
@@ -76,6 +78,11 @@ func validateBoundContinuity(ctx context.Context, in any) error {
 	workspace, err := (continuity.LocalResolver{}).Resolve(ctx, *cwd, *workspaceRoot)
 	if err != nil || workspace.Key != identity.WorkspaceID {
 		return access.ErrDenied
+	}
+	if needsRecall {
+		if err := access.Enforce(ctx, identity.SubjectID, identity.ProjectID, access.Recall); err != nil {
+			return err
+		}
 	}
 	*agentID = identity.SubjectID
 	return nil

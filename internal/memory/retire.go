@@ -156,7 +156,7 @@ func (s *Service) SelectRetire(ctx context.Context, in RetireInput) (RetireRepor
 // without either capability returns an error instead of falling back to
 // per-row system-time invalidation.
 func (s *Service) Retire(ctx context.Context, in RetireInput) (RetireReport, error) {
-	project, _, err := access.Scope(ctx, "", in.Project, access.Write)
+	_, project, err := access.Scope(ctx, "", in.Project, access.Write)
 	if err != nil {
 		return RetireReport{}, fmt.Errorf("memory: retirement write scope denied: %w", err)
 	}

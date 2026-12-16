@@ -75,7 +75,18 @@ func NewServer(cfg Config) *Server {
 		cfg.Flow = cfg.Continuity
 	}
 	if cfg.Flow == nil && (cfg.Sessions != nil || cfg.Prewarm != nil) {
-		cfg.Flow = continuityflow.New(continuityflow.Config{LegacySessions: cfg.Sessions, Composer: cfg.Prewarm})
+		flowCfg := continuityflow.Config{LegacySessions: cfg.Sessions, Composer: cfg.Prewarm}
+		if cfg.Access != nil && cfg.HostPolicy != nil {
+			flowCfg.BindSession = hostPolicyBinder(cfg.Access, cfg.HostPolicy)
+		}
+		cfg.Flow = continuityflow.New(flowCfg)
+	}
+	if cfg.Access != nil && cfg.HostPolicy != nil && cfg.Flow != nil && !cfg.Flow.BindsHostPolicy() {
+		oldFlow := cfg.Flow
+		cfg.Flow = oldFlow.WithBindSession(hostPolicyBinder(cfg.Access, cfg.HostPolicy))
+		if cfg.Continuity == nil || cfg.Continuity == oldFlow {
+			cfg.Continuity = cfg.Flow
+		}
 	}
 	if cfg.Continuity == nil && cfg.Flow != nil && cfg.Flow.SupportsContinuity() {
 		cfg.Continuity = cfg.Flow
@@ -103,6 +114,26 @@ func NewServer(cfg Config) *Server {
 	return s
 }
 
+func hostPolicyBinder(repo access.Repository, provider func(context.Context, string) (access.Policy, bool, error)) func(context.Context, continuityflow.SessionBinding) (context.Context, error) {
+	return func(bindCtx context.Context, binding continuityflow.SessionBinding) (context.Context, error) {
+		policy, enabled, err := provider(bindCtx, binding.SessionID)
+		if err != nil {
+			return bindCtx, fmt.Errorf("mcp: resolve trusted host binding: %w", err)
+		}
+		if !enabled || policy.Identity.SessionID != binding.SessionID || policy.Identity.SubjectID != binding.SubjectID || policy.Identity.ProjectID != binding.ProjectID || policy.Identity.WorkspaceID != binding.WorkspaceID {
+			return bindCtx, access.ErrDenied
+		}
+		effective, err := access.Resolve(policy, access.RequestScope{})
+		if err != nil {
+			return bindCtx, err
+		}
+		if err := repo.SavePolicy(bindCtx, policy); err != nil {
+			return bindCtx, err
+		}
+		return access.WithEffective(bindCtx, effective), nil
+	}
+}
+
 // ServeStdio runs the server over the stdio transport until ctx is
 // cancelled or the peer disconnects.
 func (s *Server) ServeStdio(ctx context.Context) error {
@@ -115,12 +146,16 @@ func (s *Server) SDK() *mcpsdk.Server { return s.sdk }
 
 // bindCurrentSession records only a successful start on this MCP connection.
 // A shared SDK server can serve several connections to the same project.
-func (s *Server) bindCurrentSession(connection *mcpsdk.ServerSession, id string) {
+func (s *Server) bindCurrentSession(connection *mcpsdk.ServerSession, id string) error {
 	if connection == nil {
-		return
+		return fmt.Errorf("mcp: connection unavailable for session binding")
 	}
 	s.currentMu.Lock()
-	_, tracked := s.currentSessions[connection]
+	existing, tracked := s.currentSessions[connection]
+	if tracked && existing != id && s.cfg.Access != nil {
+		s.currentMu.Unlock()
+		return fmt.Errorf("mcp: connection already bound to a different session: %w", access.ErrDenied)
+	}
 	s.currentSessions[connection] = id
 	if s.cfg.Access != nil {
 		s.managedSessions[connection] = true
@@ -135,6 +170,7 @@ func (s *Server) bindCurrentSession(connection *mcpsdk.ServerSession, id string)
 			s.currentMu.Unlock()
 		}()
 	}
+	return nil
 }
 
 func (s *Server) managedSession(connection *mcpsdk.ServerSession) bool {
@@ -226,6 +262,5 @@ func (s *Server) provisionHostPolicy(ctx context.Context, connection *mcpsdk.Ser
 	if err := s.cfg.Access.SavePolicy(ctx, policy); err != nil {
 		return fmt.Errorf("mcp: persist host memory policy: %w", err)
 	}
-	s.bindCurrentSession(connection, sessionID)
-	return nil
+	return s.bindCurrentSession(connection, sessionID)
 }

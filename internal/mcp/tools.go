@@ -491,7 +491,9 @@ func (s *Server) handleSessionStart(ctx context.Context, req *mcpsdk.CallToolReq
 			in.Goal = a.Goal
 		}
 		if s.cfg.Access != nil {
-			return nil, nil, fmt.Errorf("mcp: managed continuity start requires a trusted prebound session adapter")
+			if req == nil || req.Session == nil || s.cfg.HostPolicy == nil || !s.cfg.Flow.BindsHostPolicy() {
+				return continuityError(access.ErrDenied)
+			}
 		}
 		out, err := s.cfg.Flow.Start(ctx, continuityflow.TaskSessionInput{
 			AgentID: a.AgentID, Project: a.Project, Goal: a.Goal, Continuity: &in,
@@ -502,11 +504,20 @@ func (s *Server) handleSessionStart(ctx context.Context, req *mcpsdk.CallToolReq
 		if out.Receipt.Continuity == nil {
 			return continuityError(continuity.ErrUnavailable)
 		}
-		if req != nil {
-			if err := s.provisionHostPolicy(ctx, req.Session, out.Receipt.Continuity.SessionID); err != nil {
-				return nil, nil, err
+		if s.cfg.Access != nil {
+			if _, found, loadErr := access.LoadEffective(ctx, s.cfg.Access, out.Receipt.Continuity.SessionID, out.Receipt.Continuity.AgentID, out.Receipt.Continuity.Project); loadErr != nil || !found {
+				return continuityError(access.ErrDenied)
 			}
-			s.bindCurrentSession(req.Session, out.Receipt.Continuity.SessionID)
+		}
+		if req != nil {
+			if s.cfg.Access == nil {
+				if err := s.provisionHostPolicy(ctx, req.Session, out.Receipt.Continuity.SessionID); err != nil {
+					return nil, nil, err
+				}
+			}
+			if err := s.bindCurrentSession(req.Session, out.Receipt.Continuity.SessionID); err != nil {
+				return continuityError(err)
+			}
 		}
 		return continuityResult(&continuityflow.OpenResult{
 			OpenResult: *out.Receipt.Continuity, ContextStatus: out.ContextStatus,
@@ -554,7 +565,9 @@ func (s *Server) handleSessionStart(ctx context.Context, req *mcpsdk.CallToolReq
 		if out.Receipt.LegacySession == nil {
 			return nil, nil, fmt.Errorf("mcp: legacy session receipt unavailable")
 		}
-		s.bindCurrentSession(req.Session, sess.ID)
+		if err := s.bindCurrentSession(req.Session, sess.ID); err != nil {
+			return nil, nil, err
+		}
 		legacyResponse := map[string]any{"session_id": sess.ID, "started_at": sess.StartedAt}
 		if block := out.LegacyBlock; block != nil && block.Text != "" {
 			legacyResponse["prewarm"] = map[string]any{"text": block.Text, "token_estimate": block.TokenEstimate, "section_count": len(block.Sections), "safety_risk": block.SafetyReport.MaxRisk.String()}
@@ -575,7 +588,9 @@ func (s *Server) handleSessionStart(ctx context.Context, req *mcpsdk.CallToolReq
 		if err := s.provisionHostPolicy(ctx, req.Session, sess.ID); err != nil {
 			return nil, nil, err
 		}
-		s.bindCurrentSession(req.Session, sess.ID)
+		if err := s.bindCurrentSession(req.Session, sess.ID); err != nil {
+			return nil, nil, err
+		}
 	}
 	legacyResponse := map[string]any{"session_id": sess.ID, "started_at": sess.StartedAt}
 	if block := out.LegacyBlock; block != nil && block.Text != "" {
@@ -885,6 +900,7 @@ type correctArgs struct {
 	AgentID        string   `json:"agent_id,omitempty"`
 	Project        string   `json:"project,omitempty" jsonschema:"defaults to the project the server runs in; pass \"*\" for a memory that applies to every project"`
 	SessionID      string   `json:"session_id,omitempty"`
+	EventKey       string   `json:"event_key,omitempty" jsonschema:"stable retry key; retries of the same source event store once"`
 	Importance     int      `json:"importance,omitempty" jsonschema:"defaults to 8 — corrections matter"`
 	Cues           []string `json:"cues,omitempty" jsonschema:"optional command/path action triggers"`
 }
@@ -903,7 +919,7 @@ func (s *Server) handleCorrect(ctx context.Context, _ *mcpsdk.CallToolRequest, a
 	res, err := s.cfg.Memory.Save(ctx, memory.SaveInput{
 		Title: a.Title, Content: content, Type: memory.TypeCorrection,
 		Tags: a.Tags, Importance: importance,
-		AgentID: a.AgentID, Project: s.writeProject(a.Project), SessionID: a.SessionID,
+		AgentID: a.AgentID, Project: s.writeProject(a.Project), SessionID: a.SessionID, EventKey: a.EventKey,
 		Structured: structuredJSON,
 		Cues:       a.Cues,
 	})
@@ -923,6 +939,7 @@ type conventionArgs struct {
 	Project   string   `json:"project,omitempty" jsonschema:"defaults to the project the server runs in; pass \"*\" for a memory that applies to every project"`
 	Tags      []string `json:"tags,omitempty"`
 	AgentID   string   `json:"agent_id,omitempty"`
+	EventKey  string   `json:"event_key,omitempty" jsonschema:"stable retry key; retries of the same source event store once"`
 	Cues      []string `json:"cues,omitempty" jsonschema:"optional command/path action triggers"`
 }
 
@@ -933,7 +950,7 @@ func (s *Server) handleConvention(ctx context.Context, _ *mcpsdk.CallToolRequest
 	}
 	res, err := s.cfg.Memory.Save(ctx, memory.SaveInput{
 		Title: a.Title, Content: content, Type: memory.TypeConvention,
-		Tags: a.Tags, Project: s.writeProject(a.Project), AgentID: a.AgentID,
+		Tags: a.Tags, Project: s.writeProject(a.Project), AgentID: a.AgentID, EventKey: a.EventKey,
 		Importance: 8, Rationale: a.Rationale,
 		Cues: a.Cues,
 	})
@@ -1086,6 +1103,9 @@ type ruminateListArgs struct {
 }
 
 func (s *Server) handleRuminateList(ctx context.Context, _ *mcpsdk.CallToolRequest, a ruminateListArgs) (*mcpsdk.CallToolResult, any, error) {
+	if access.Bound(ctx) {
+		return nil, nil, access.ErrDenied
+	}
 	list, err := s.cfg.Rumination.Pending(ctx, a.Limit)
 	if err != nil {
 		return nil, nil, err
@@ -1119,6 +1139,9 @@ type ruminatePackArgs struct {
 }
 
 func (s *Server) handleRuminatePack(ctx context.Context, _ *mcpsdk.CallToolRequest, a ruminatePackArgs) (*mcpsdk.CallToolResult, any, error) {
+	if access.Bound(ctx) {
+		return nil, nil, access.ErrDenied
+	}
 	if a.ID == "" {
 		return nil, nil, fmt.Errorf("rumination: id required")
 	}
@@ -1149,6 +1172,9 @@ type ruminateResolveArgs struct {
 }
 
 func (s *Server) handleRuminateResolve(ctx context.Context, _ *mcpsdk.CallToolRequest, a ruminateResolveArgs) (*mcpsdk.CallToolResult, any, error) {
+	if access.Bound(ctx) {
+		return nil, nil, access.ErrDenied
+	}
 	if err := s.cfg.Rumination.ResolveDecision(ctx, a.ID, a.ResolvedBy, a.WhyBetter); err != nil {
 		if errors.Is(err, rumination.ErrNotFound) {
 			return nil, nil, fmt.Errorf("rumination candidate not found: %s", a.ID)
@@ -1169,6 +1195,9 @@ type ruminateDismissArgs struct {
 }
 
 func (s *Server) handleRuminateDismiss(ctx context.Context, _ *mcpsdk.CallToolRequest, a ruminateDismissArgs) (*mcpsdk.CallToolResult, any, error) {
+	if access.Bound(ctx) {
+		return nil, nil, access.ErrDenied
+	}
 	if err := s.cfg.Rumination.DismissDecision(ctx, a.ID, a.Reason); err != nil {
 		if errors.Is(err, rumination.ErrNotFound) {
 			return nil, nil, fmt.Errorf("rumination candidate not found: %s", a.ID)

@@ -143,6 +143,9 @@ func (s *Server) handleResumeContext(ctx context.Context, req *mcpsdk.CallToolRe
 		return continuityError(err)
 	}
 	if identity, ok := access.IdentityFromContext(ctx); ok {
+		if err := access.Enforce(ctx, identity.SubjectID, identity.ProjectID, access.Recall); err != nil {
+			return continuityError(err)
+		}
 		in.AgentID = identity.SubjectID
 	}
 	out, err := s.cfg.Continuity.Context(ctx, in)
@@ -178,6 +181,9 @@ func continuityResult(out any) (*mcpsdk.CallToolResult, any, error) {
 
 func continuityError(err error) (*mcpsdk.CallToolResult, any, error) {
 	code := continuity.ErrorCode(err)
+	if errors.Is(err, access.ErrDenied) {
+		code = "denied"
+	}
 	body := map[string]any{"protocol_version": 1, "code": code, "error": "continuity request failed: " + code}
 	var detail *continuity.Error
 	if errors.As(err, &detail) {

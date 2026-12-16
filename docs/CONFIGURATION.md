@@ -128,6 +128,10 @@ Omitting a field uses the default shown above. Boolean `false`, empty strings an
 | `server.http_addr` | `:8080` | HTTP 服务监听地址；仅 HTTP 模式使用。 |
 | `server.api_key` | 空 | HTTP API bearer key；为空时不启用 key 校验。按密钥管理，不要提交到仓库。 |
 | `mcp.profile` | `core` | 启动时固定工具面：`core` 只注册九个常用任务工具；`maintenance` 恢复完整既有 MCP 工具集合。未知值在启动前拒绝。默认值改变是 0.17.0 的 MCP 工具面破坏性变更；需要高级工具的宿主须显式设为 `maintenance` 并重启。 |
+| `access.managed` | `false` | 显式开启受管宿主绑定：`serve` 的 MCP/HTTP 与 CLI hooks/prewarm/continuity 要求注入可信宿主策略或 HostPolicy/HostSession；缺失绑定、撤销或存储失败时拒绝且不回退独立客户端。未开启时保留独立 Agent/旧客户端路径。 |
+| `access.mode` | `read_write` | 新受管会话的长期记忆模式：`closed`、`read_only` 或 `read_write`；其他值加载时拒绝。 |
+| `access.writer_id` | 空（本地 serve 默认 `default`） | 指定允许长期写入的主体；只有 `read_write` 且写入方等于绑定主体时才允许写入。 |
+| `access.recall` / `inject` / `capture` / `touch` | 均为 `true` | 独立控制受管会话的召回、注入、采集和文件 touch 能力；关闭相应能力后对应入口拒绝，不能用其他能力替代。 |
 | `maintenance.enabled` | `true` | 是否在有效任务会话开始时尝试到期维护；也可独立关闭自动维护。显式 `mnemos dream` / `mnemos maintenance` 命令仍可执行。 |
 | `maintenance.interval` | `24h` | 自动维护的到期周期，正 Go duration。未完成且租约过期的周期优先恢复，即使上次成功时间较近。 |
 | `maintenance.max_pass_duration` | `5s` | 每轮维护最长执行时间；正数，严格短于租约，最大 `5m`。 |

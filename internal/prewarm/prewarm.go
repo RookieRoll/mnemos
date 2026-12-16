@@ -175,10 +175,12 @@ type Section struct {
 // we never inject raw content blindly.
 func (s *Service) Build(ctx context.Context, req Request) (*Block, error) {
 	if access.Bound(ctx) {
-		if err := access.Enforce(ctx, req.AgentID, req.Project, access.Inject); err != nil {
+		var err error
+		req.AgentID, req.Project, err = access.Scope(ctx, req.AgentID, req.Project, access.Inject)
+		if err != nil {
 			return nil, fmt.Errorf("prewarm: injection denied: %w", err)
 		}
-		if err := access.Enforce(ctx, req.AgentID, req.Project, access.Recall); err != nil {
+		if _, _, err := access.Scope(ctx, req.AgentID, req.Project, access.Recall); err != nil {
 			return &Block{}, nil
 		}
 	}

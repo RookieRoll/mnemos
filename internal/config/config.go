@@ -112,6 +112,7 @@ type MCPConfig struct {
 
 // AccessConfig sets independent capabilities for newly host-bound sessions.
 type AccessConfig struct {
+	Managed  bool   `toml:"managed"`
 	Mode     string `toml:"mode"` // closed | read_only | read_write
 	WriterID string `toml:"writer_id"`
 	Recall   bool   `toml:"recall"`
@@ -207,7 +208,7 @@ func Default() Config {
 			Transport: "stdio",
 			HTTPAddr:  ":8080",
 		},
-		MCP: MCPConfig{Profile: "core"},
+		MCP:    MCPConfig{Profile: "core"},
 		Access: AccessConfig{Mode: "read_write", Recall: true, Inject: true, Capture: true, Touch: true},
 		Maintenance: MaintenanceConfig{
 			Enabled: true, Interval: 24 * time.Hour,

@@ -94,6 +94,22 @@ func New(cfg Config) *Service {
 // service wired. Legacy-only adapters must not advertise the v1 protocol.
 func (s *Service) SupportsContinuity() bool { return s != nil && s.core != nil }
 
+// BindsHostPolicy reports whether a trusted host binder is wired before
+// startup context composition. Managed transports refuse to open a new
+// session without it because prewarm must run after policy persistence.
+func (s *Service) BindsHostPolicy() bool { return s != nil && s.bindSession != nil }
+
+// WithBindSession returns a copy wired with a trusted host binder. It is used
+// by transports that inject host policy before composing startup context.
+func (s *Service) WithBindSession(bind func(context.Context, SessionBinding) (context.Context, error)) *Service {
+	if s == nil {
+		return nil
+	}
+	clone := *s
+	clone.bindSession = bind
+	return &clone
+}
+
 // TaskSessionInput is the normalized application input for one effective
 // task-session start. Continuity selects the v1 receipt path; otherwise the
 // existing legacy lifecycle is used. Knowledge labels stay independent from
@@ -201,7 +217,7 @@ func (s *Service) Start(ctx context.Context, in TaskSessionInput) (*TaskSessionR
 		return nil, fmt.Errorf("continuityflow: legacy session receipt unavailable")
 	}
 	composeCtx := ctx
-	if s.bindSession != nil && in.HostID != "" {
+	if s.bindSession != nil {
 		composeCtx, err = s.bindSession(ctx, SessionBinding{
 			HostID: in.HostID, HostInstance: in.HostInstance, SubjectID: sess.AgentID,
 			ProjectID: sess.Project, WorkspaceID: in.WorkspaceID, SessionID: sess.ID,
@@ -266,7 +282,7 @@ func (s *Service) openContinuity(ctx context.Context, in continuity.OpenInput, h
 		return nil, err
 	}
 	composeCtx := ctx
-	if s.bindSession != nil && hostID != "" {
+	if s.bindSession != nil {
 		composeCtx, err = s.bindSession(ctx, SessionBinding{
 			HostID: hostID, HostInstance: hostInstance, SubjectID: receipt.AgentID,
 			ProjectID: receipt.Project, WorkspaceID: receipt.WorkspaceKey, SessionID: receipt.SessionID,

@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 
+	"github.com/polyxmedia/mnemos/internal/access"
 	"github.com/polyxmedia/mnemos/internal/config"
 	"github.com/polyxmedia/mnemos/internal/continuity"
 	"github.com/polyxmedia/mnemos/internal/continuityflow"
@@ -75,6 +77,10 @@ func runContinuity(ctx context.Context, args []string) error {
 	if err != nil {
 		return continuityCLIError(err)
 	}
+	binding, managed, bindErr := managedHostBinding(ctx, cfg)
+	if managed && bindErr != nil {
+		return continuityCLIError(bindErr)
+	}
 	db, err := storage.Open(ctx, cfg.Storage.Path)
 	if err != nil {
 		return continuityCLIError(err)
@@ -94,6 +100,12 @@ func runContinuity(ctx context.Context, args []string) error {
 		PrewarmMaxTokens: cfg.Search.PrewarmMaxTokens,
 		ContinuityIndex:  cfg.Retrieval.Mode == "index",
 	}
+	if managed && args[0] == "open" {
+		if binding.Policy == nil {
+			return continuityCLIError(fmt.Errorf("trusted host policy provider unavailable: %w", access.ErrDenied))
+		}
+		flowConfig.BindSession = newHostPolicyBinder(db.Access(), binding.Policy)
+	}
 	if args[0] == "open" {
 		skl := skills.NewService(skills.Config{Store: db.Skills()})
 		mem := memory.NewService(memoryServiceConfig(cfg.Search, db.Observations(), embedding.NewNoop(), injections))
@@ -107,10 +119,39 @@ func runContinuity(ctx context.Context, args []string) error {
 	switch args[0] {
 	case "open":
 		out, err = flow.Open(ctx, open)
+		if err == nil && managed {
+			result := out.(*continuityflow.OpenResult)
+			effective, found, loadErr := access.LoadEffective(ctx, db.Access(), result.SessionID, result.AgentID, result.Project)
+			if loadErr != nil || !found || effective.Identity.WorkspaceID != result.WorkspaceKey {
+				return continuityCLIError(access.ErrDenied)
+			}
+		}
 	case "checkpoint":
-		out, err = flow.Checkpoint(ctx, checkpoint)
+		if managed {
+			var identity access.Identity
+			ctx, identity, err = bindManagedContinuity(ctx, db, legacySessions, binding, checkpoint.AgentID, checkpoint.SessionID, checkpoint.CWD, checkpoint.WorkspaceRoot)
+			if err == nil {
+				checkpoint.AgentID = identity.SubjectID
+				out, err = flow.Checkpoint(ctx, checkpoint)
+			}
+		} else {
+			out, err = flow.Checkpoint(ctx, checkpoint)
+		}
 	case "context":
-		out, err = flow.Context(ctx, read)
+		if managed {
+			var identity access.Identity
+			ctx, identity, err = bindManagedContinuity(ctx, db, legacySessions, binding, read.AgentID, read.SessionID, read.CWD, read.WorkspaceRoot)
+			if err == nil {
+				if _, _, capErr := access.Scope(ctx, "", "", access.Recall); capErr != nil {
+					err = capErr
+				} else {
+					read.AgentID = identity.SubjectID
+					out, err = flow.Context(ctx, read)
+				}
+			}
+		} else {
+			out, err = flow.Context(ctx, read)
+		}
 	}
 	if err != nil {
 		return continuityCLIError(err)
@@ -139,13 +180,37 @@ func continuityUsage(err error) error {
 }
 
 func continuityCLIError(err error) error {
-	body := map[string]any{"protocol_version": 1, "code": continuity.ErrorCode(err), "error": continuityPublicError(err)}
+	code := continuity.ErrorCode(err)
+	if errors.Is(err, access.ErrDenied) {
+		code = "denied"
+	}
+	body := map[string]any{"protocol_version": 1, "code": code, "error": continuityPublicError(err)}
 	var detail *continuity.Error
 	if errors.As(err, &detail) && detail.CurrentRevision != nil {
 		body["current_revision"] = *detail.CurrentRevision
 	}
 	_ = writeContinuityJSON(body)
-	return fmt.Errorf("continuity: %s", continuity.ErrorCode(err))
+	return fmt.Errorf("continuity: %s", code)
+}
+
+func bindManagedContinuity(ctx context.Context, db *storage.DB, sessions *session.Service, binding trustedHostBinding, agentID, sessionID, cwd, workspaceRoot string) (context.Context, access.Identity, error) {
+	if strings.TrimSpace(cwd) == "" {
+		return ctx, access.Identity{}, access.ErrDenied
+	}
+	boundCtx, scope, err := loadBoundCLIScope(ctx, db, sessions, binding, sessionID, "", cwd)
+	if err != nil {
+		return ctx, access.Identity{}, err
+	}
+	if workspaceRoot != "" {
+		workspace, err := (continuity.LocalResolver{}).Resolve(ctx, cwd, workspaceRoot)
+		if err != nil || workspace.Key != scope.Effective.Identity.WorkspaceID {
+			return ctx, access.Identity{}, access.ErrDenied
+		}
+	}
+	if agentID != "" && agentID != scope.Effective.Identity.SubjectID {
+		return ctx, access.Identity{}, access.ErrDenied
+	}
+	return boundCtx, scope.Effective.Identity, nil
 }
 
 func continuityPublicError(err error) string {

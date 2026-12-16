@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/polyxmedia/mnemos/internal/access"
+	"github.com/polyxmedia/mnemos/internal/continuity"
 	"github.com/polyxmedia/mnemos/internal/memory"
 	"github.com/polyxmedia/mnemos/internal/session"
 	"github.com/polyxmedia/mnemos/internal/storage"
@@ -26,6 +27,7 @@ func (r accessRepoFixture) Policy(_ context.Context, id string) (access.Policy, 
 	return r.policy, nil
 }
 func (r accessRepoFixture) SavePolicy(context.Context, access.Policy) error { return nil }
+func (r accessRepoFixture) RevokePolicy(context.Context, string) error      { return nil }
 
 func trustedFixture(policy access.Policy) func(*http.Request) (access.Identity, bool, error) {
 	return func(*http.Request) (access.Identity, bool, error) { return policy.Identity, true, nil }
@@ -168,6 +170,82 @@ func TestHTTPTouchDoesNotReuseCaptureCapability(t *testing.T) {
 	}
 	if count != 0 {
 		t.Fatalf("denied touch wrote %d rows", count)
+	}
+}
+
+func TestHTTPRevokedPolicyAndStorageFailureFailClosed(t *testing.T) {
+	ctx := context.Background()
+	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "revoked-policy.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.SQL().ExecContext(ctx, `INSERT INTO sessions(id,agent_id,project,goal) VALUES('s','writer','p','synthetic')`); err != nil {
+		t.Fatal(err)
+	}
+	policy := access.Policy{Identity: access.Identity{HostID: "h", SubjectID: "writer", ProjectID: "p", WorkspaceID: "w", HostInstance: "i", SessionID: "s"}, Mode: access.ReadWrite, WriterID: "writer", Recall: true, Capture: true, Touch: true}
+	if err := db.Access().SavePolicy(ctx, policy); err != nil {
+		t.Fatal(err)
+	}
+	h := NewServer(Config{Memory: memory.NewService(memory.Config{Store: db.Observations()}), Access: db.Access(), HostSession: trustedFixture(policy)}).Handler()
+	post := func(handler http.Handler) int {
+		body, _ := json.Marshal(map[string]any{"Title": "bound note", "Content": "content", "Type": "pattern"})
+		r := httptest.NewRequest(http.MethodPost, "/v1/observations", bytes.NewReader(body))
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w.Code
+	}
+	if code := post(h); code != http.StatusCreated {
+		t.Fatalf("bound save status=%d", code)
+	}
+	if err := db.Access().(access.Revoker).RevokePolicy(ctx, "s"); err != nil {
+		t.Fatal(err)
+	}
+	if code := post(h); code != http.StatusForbidden {
+		t.Fatalf("revoked save status=%d", code)
+	}
+	rows, err := db.Observations().Export(ctx)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("revoked save persisted rows=%d err=%v", len(rows), err)
+	}
+	failing := NewServer(Config{Memory: memory.NewService(memory.Config{Store: db.Observations()}), Access: failingAccessRepo{err: errors.New("synthetic storage outage")}, HostSession: trustedFixture(policy)}).Handler()
+	if code := post(failing); code != http.StatusForbidden {
+		t.Fatalf("storage failure status=%d", code)
+	}
+}
+
+type failingAccessRepo struct{ err error }
+
+func (f failingAccessRepo) Policy(context.Context, string) (access.Policy, error) {
+	return access.Policy{}, f.err
+}
+func (f failingAccessRepo) SavePolicy(context.Context, access.Policy) error { return f.err }
+func (f failingAccessRepo) RevokePolicy(context.Context, string) error      { return f.err }
+
+func TestHTTPBoundContinuityContextRequiresRecall(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	workspace, err := (continuity.LocalResolver{}).Resolve(ctx, root, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := access.Identity{HostID: "h", SubjectID: "agent", ProjectID: "p", WorkspaceID: workspace.Key, HostInstance: "i", SessionID: "s"}
+	effective, err := access.Resolve(access.Policy{Identity: identity, Mode: access.ReadOnly, Recall: false}, access.RequestScope{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound := access.WithEffective(ctx, effective)
+	read := &continuity.ContextInput{ProtocolVersion: 1, SessionID: "s", CWD: root, WorkspaceRoot: root}
+	if err := validateBoundContinuity(bound, read); !errors.Is(err, access.ErrDenied) {
+		t.Fatalf("context without recall error=%v", err)
+	}
+	checkpoint := &continuity.CheckpointInput{ProtocolVersion: 1, SessionID: "s", CWD: root, WorkspaceRoot: root}
+	if err := validateBoundContinuity(bound, checkpoint); err != nil {
+		t.Fatalf("own checkpoint denied: %v", err)
+	}
+	open := &continuity.OpenInput{ProtocolVersion: 1, CWD: root, WorkspaceRoot: root, StartKey: "k", HarnessKind: "test"}
+	if err := validateBoundContinuity(bound, open); !errors.Is(err, access.ErrDenied) {
+		t.Fatalf("bound open error=%v", err)
 	}
 }
 

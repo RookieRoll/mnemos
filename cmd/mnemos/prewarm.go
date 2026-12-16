@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/oklog/ulid/v2"
+	"github.com/polyxmedia/mnemos/internal/access"
 	"github.com/polyxmedia/mnemos/internal/continuityflow"
 	"github.com/polyxmedia/mnemos/internal/delivery"
 	"github.com/polyxmedia/mnemos/internal/injection"
@@ -105,10 +106,13 @@ func runPrewarm(ctx context.Context, args []string) error {
 	// while an explicit value wins in either direction. Visit walks only the
 	// flags actually given on the command line, which is exactly the difference
 	// between "unset" and "explicitly false" that a bool flag cannot express.
-	openSessionSet := false
+	openSessionSet, projectSet := false, false
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "open-session" {
+		switch f.Name {
+		case "open-session":
 			openSessionSet = true
+		case "project":
+			projectSet = true
 		}
 	})
 
@@ -119,6 +123,10 @@ func runPrewarm(ctx context.Context, args []string) error {
 	}
 	if cfg.Integration.Disabled {
 		return nil
+	}
+	binding, managed, bindErr := managedHostBinding(ctx, cfg)
+	if managed && bindErr != nil {
+		return fmt.Errorf("mnemos prewarm: %w", bindErr)
 	}
 
 	// A payload is what marks an invocation as hook-driven: argv on pi, stdin
@@ -153,11 +161,41 @@ func runPrewarm(ctx context.Context, args []string) error {
 
 	d, err := loadDeps(ctx)
 	if err != nil {
+		if managed {
+			return fmt.Errorf("mnemos prewarm: %w", err)
+		}
 		// Degraded silent: hook must not fail loudly.
 		fmt.Fprintln(os.Stderr, "mnemos prewarm:", err)
 		return nil
 	}
 	defer d.close()
+	var bindSession func(context.Context, continuityflow.SessionBinding) (context.Context, error)
+	var workspaceKey, managedSessionID, managedHostID string
+	if managed {
+		if openSession && pwMode == prewarm.ModeSessionStart {
+			if binding.Policy == nil {
+				return fmt.Errorf("mnemos prewarm: trusted host policy provider unavailable: %w", access.ErrDenied)
+			}
+			workspaceKey, err = canonicalWorkspaceKey(ctx, cwd)
+			if err != nil {
+				return fmt.Errorf("mnemos prewarm: %w", access.ErrDenied)
+			}
+			bindSession = newHostPolicyBinder(d.db.Access(), binding.Policy)
+		} else {
+			requestedProject := ""
+			if projectSet {
+				requestedProject = proj
+			}
+			boundCtx, scope, scopeErr := loadBoundCLIScope(ctx, d.db, d.sess, binding, "", requestedProject, cwd)
+			if scopeErr != nil {
+				return fmt.Errorf("mnemos prewarm: %w", scopeErr)
+			}
+			ctx = boundCtx
+			proj = scope.Effective.Identity.ProjectID
+			managedSessionID = scope.Session.ID
+			managedHostID = scope.Session.HostSessionID
+		}
+	}
 	harness := "claude"
 	if *format == "json" {
 		harness = "pi"
@@ -187,6 +225,7 @@ func runPrewarm(ctx context.Context, args []string) error {
 	pw := prewarm.NewService(pwConfig)
 	flowConfig := continuityflow.Config{
 		LegacySessions: d.sess, Composer: pw, PrewarmMaxTokens: d.cfg.Search.PrewarmMaxTokens,
+		BindSession: bindSession,
 	}
 	if openSession && pwMode == prewarm.ModeSessionStart {
 		if maintenance, buildErr := newMaintenanceRuntime(d.cfg, d.db, d.mem, d.skl, d.rum, d.db.Sessions(), d.db.Injections(), slog.Default()); buildErr == nil {
@@ -205,25 +244,49 @@ func runPrewarm(ctx context.Context, args []string) error {
 			// label cannot tell which terminal's session is safe to adopt.
 			host = "prewarm:" + ulid.Make().String()
 		}
-		started, startErr := flow.Start(ctx, continuityflow.TaskSessionInput{
+		input := continuityflow.TaskSessionInput{
 			Project: proj, Goal: *goal, HostSessionID: host, AdoptLegacy: true,
 			Index: retrievalMode == "index", PolicyVersion: policyVersion,
-		})
+		}
+		if managed {
+			input.WorkspaceID = workspaceKey
+		}
+		started, startErr := flow.Start(ctx, input)
+		if startErr != nil && managed {
+			return fmt.Errorf("mnemos prewarm: %w", startErr)
+		}
 		if startErr == nil && started.Receipt.LegacySession != nil {
+			if managed {
+				sess := started.Receipt.LegacySession
+				effective, found, loadErr := access.LoadEffective(ctx, d.db.Access(), sess.ID, "", "")
+				if loadErr != nil || !found || sess.Project != proj || effective.Identity.SubjectID != sess.AgentID || effective.Identity.ProjectID != proj || effective.Identity.WorkspaceID != workspaceKey {
+					return fmt.Errorf("mnemos prewarm: %w", access.ErrDenied)
+				}
+				if _, _, capErr := access.Scope(access.WithEffective(ctx, effective), "", "", access.Inject); capErr != nil {
+					return fmt.Errorf("mnemos prewarm: %w", capErr)
+				}
+			}
 			startedSession = true
 			sessID = started.Receipt.LegacySession.ID
 			hostID = started.Receipt.LegacySession.HostSessionID
 			block = started.LegacyBlock
+		} else if managed {
+			return fmt.Errorf("mnemos prewarm: %w", access.ErrDenied)
 		}
 	} else if pwMode == prewarm.ModeCompactionRecovery {
 		// Recovery restores the state of the session that was compacted:
 		// the one SessionStart opened for this host conversation.
-		if sess, err := flow.ResolveLegacy(ctx, in.SessionID, proj); err == nil && sess != nil {
+		if managed {
+			sessID, hostID = managedSessionID, managedHostID
+		} else if sess, err := flow.ResolveLegacy(ctx, in.SessionID, proj); err == nil && sess != nil {
 			sessID = sess.ID
 			hostID = sess.HostSessionID
 		}
 	}
 
+	if managed && !startedSession && managedSessionID != "" {
+		sessID, hostID = managedSessionID, managedHostID
+	}
 	if !startedSession {
 		block, err = flow.Compose(ctx, prewarm.Request{
 			Mode: pwMode, Project: proj, Goal: *goal, SessionID: sessID,
@@ -231,6 +294,9 @@ func runPrewarm(ctx context.Context, args []string) error {
 		})
 	}
 	if err != nil || block == nil {
+		if managed && err != nil {
+			return fmt.Errorf("mnemos prewarm: %w", err)
+		}
 		return nil
 	}
 

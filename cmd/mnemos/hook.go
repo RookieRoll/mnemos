@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/polyxmedia/mnemos/internal/access"
 	"github.com/polyxmedia/mnemos/internal/continuityflow"
 	"github.com/polyxmedia/mnemos/internal/delivery"
 	"github.com/polyxmedia/mnemos/internal/injection"
@@ -129,6 +130,18 @@ func runHookUserPrompt(ctx context.Context, args []string) error {
 		return err
 	}
 	in := flags.resolve()
+	ctx, _, managed, err := prepareManagedHook(ctx, in, flags.neutral())
+	if err != nil {
+		return err
+	}
+	if managed {
+		if _, _, err := access.Scope(ctx, "", "", access.Recall); err != nil {
+			return err
+		}
+		if _, _, err := access.Scope(ctx, "", "", access.Inject); err != nil {
+			return err
+		}
+	}
 	result := collectUserPrompt(ctx, in, flags.neutral())
 	flags.write(hookResult{
 		SessionID: result.SessionID,
@@ -183,8 +196,52 @@ func collectUserPrompt(ctx context.Context, in hookInput, neutral ...bool) userP
 	}
 	defer d.close()
 
-	project := projectFromHook(in)
-	sess, err := resolveHookSession(ctx, d, in, len(neutral) > 0 && neutral[0])
+	managed := access.Bound(ctx)
+	var project string
+	var sess *session.Session
+	if managed {
+		if _, _, err := access.Scope(ctx, "", "", access.Recall); err != nil {
+			return userPromptResult{}
+		}
+		if _, _, err := access.Scope(ctx, "", "", access.Inject); err != nil {
+			return userPromptResult{}
+		}
+		identity, ok := access.IdentityFromContext(ctx)
+		if !ok {
+			return userPromptResult{}
+		}
+		project = identity.ProjectID
+		sess, err = d.sess.Get(ctx, identity.SessionID)
+		if err != nil || sess == nil || sess.EndedAt != nil || sess.AgentID != identity.SubjectID || sess.Project != identity.ProjectID {
+			return userPromptResult{}
+		}
+	} else {
+		var prepErr error
+		ctx, _, managed, prepErr = prepareManagedHook(ctx, in, len(neutral) > 0 && neutral[0])
+		if prepErr != nil {
+			return userPromptResult{}
+		}
+		if managed {
+			if _, _, err := access.Scope(ctx, "", "", access.Recall); err != nil {
+				return userPromptResult{}
+			}
+			if _, _, err := access.Scope(ctx, "", "", access.Inject); err != nil {
+				return userPromptResult{}
+			}
+			identity, ok := access.IdentityFromContext(ctx)
+			if !ok {
+				return userPromptResult{}
+			}
+			project = identity.ProjectID
+			sess, err = d.sess.Get(ctx, identity.SessionID)
+			if err != nil || sess == nil || sess.EndedAt != nil || sess.AgentID != identity.SubjectID || sess.Project != identity.ProjectID {
+				return userPromptResult{}
+			}
+		} else {
+			project = projectFromHook(in)
+			sess, err = resolveHookSession(ctx, d, in, len(neutral) > 0 && neutral[0])
+		}
+	}
 	switch {
 	case err != nil && !errors.Is(err, session.ErrNotFound):
 		fmt.Fprintln(os.Stderr, "mnemos hook user-prompt:", err)
@@ -202,6 +259,9 @@ func collectUserPrompt(ctx context.Context, in hookInput, neutral ...bool) userP
 	hostIdentity := in.SessionID
 	if len(neutral) > 0 && neutral[0] {
 		harness, hostIdentity = "pi", ""
+	}
+	if managed {
+		hostIdentity = sessID
 	}
 	retrievalMode, assigned := retrievalFor(ctx, d, harness, hostIdentity)
 	m := collectPromptMemoryAt(ctx, d, in.Prompt, agentID, project, sessID, time.Now(), retrievalMode != "index")
@@ -500,6 +560,10 @@ func runHookPostTool(ctx context.Context, args []string) error {
 		return err
 	}
 	in := flags.resolve()
+	ctx, _, managed, err := prepareManagedHook(ctx, in, flags.neutral())
+	if err != nil {
+		return err
+	}
 	// Side-effect only: the envelope is emitted for transport symmetry so a
 	// harness can parse one shape for every hook, and always reports "no
 	// context, no block".
@@ -523,8 +587,18 @@ func runHookPostTool(ctx context.Context, args []string) error {
 
 	// Best-effort session stamp. If nothing is open we still record the
 	// touch so the heat map does not lose data; SessionID just stays empty.
-	var sessID string
-	if sess, err := resolveHookSession(ctx, d, in, flags.neutral()); err == nil && sess != nil {
+	var sessID, agentID string
+	if managed {
+		agentID, proj, err = access.Scope(ctx, "", "", access.Touch)
+		if err != nil {
+			return err
+		}
+		identity, ok := access.IdentityFromContext(ctx)
+		if !ok {
+			return access.ErrDenied
+		}
+		sessID = identity.SessionID
+	} else if sess, err := resolveHookSession(ctx, d, in, flags.neutral()); err == nil && sess != nil {
 		sessID = sess.ID
 	} else if err != nil && !errors.Is(err, session.ErrNotFound) {
 		fmt.Fprintln(os.Stderr, "mnemos hook post-tool:", err)
@@ -532,6 +606,7 @@ func runHookPostTool(ctx context.Context, args []string) error {
 
 	if err := d.db.Touches().Record(ctx, memory.TouchInput{
 		Project:   proj,
+		AgentID:   agentID,
 		Path:      path,
 		SessionID: sessID,
 		Note:      "auto:" + in.ToolName,
@@ -618,6 +693,10 @@ func runHookSessionEnd(ctx context.Context, args []string) error {
 		return err
 	}
 	in := flags.resolve()
+	ctx, _, managed, err := prepareManagedHook(ctx, in, flags.neutral())
+	if err != nil {
+		return err
+	}
 	flags.write(hookResult{}, func() {})
 
 	d, err := loadDeps(ctx)
@@ -631,6 +710,18 @@ func runHookSessionEnd(ctx context.Context, args []string) error {
 	closeIn := session.CloseInput{
 		Status:      sessionStatusFromReason(in.Reason),
 		OutcomeTags: []string{"auto-closed:" + sanitizeReason(in.Reason)},
+	}
+	if managed {
+		identity, ok := access.IdentityFromContext(ctx)
+		if !ok {
+			return access.ErrDenied
+		}
+		closeIn.ID = identity.SessionID
+		closeIn.Summary = deriveSessionSummary(ctx, d, closeIn.ID)
+		if err := legacyLifecycle(d).End(ctx, closeIn); err != nil {
+			return fmt.Errorf("mnemos hook session-end: %w", err)
+		}
+		return nil
 	}
 	// The summary is per session, so it has to be derived before the
 	// close; the resolved session is the one CloseForHost will pick.
@@ -759,6 +850,18 @@ func runHookPreTool(ctx context.Context, args []string) error {
 		return err
 	}
 	in := flags.resolve()
+	ctx, _, managed, err := prepareManagedHook(ctx, in, flags.neutral())
+	if err != nil {
+		return err
+	}
+	if managed && !*guardrailOnly {
+		if _, _, err := access.Scope(ctx, "", "", access.Recall); err != nil {
+			return err
+		}
+		if _, _, err := access.Scope(ctx, "", "", access.Inject); err != nil {
+			return err
+		}
+	}
 	// The prefixed match is enabled only for the neutral format: that
 	// caller has no dispatch matcher narrowing the call, so the tool name
 	// is the only signal it can offer. The default path keeps the strict
@@ -834,9 +937,33 @@ func collectPreToolMemory(ctx context.Context, in hookInput, neutral ...bool) pr
 	}
 	defer d.close()
 
+	managed := access.Bound(ctx)
+	if !managed {
+		var prepErr error
+		ctx, _, managed, prepErr = prepareManagedHook(ctx, in, len(neutral) > 0 && neutral[0])
+		if prepErr != nil {
+			return preToolMemory{}
+		}
+	}
 	proj := projectFromHook(in)
 	var sessID, agentID string
-	if sess, err := resolveHookSession(ctx, d, in, len(neutral) > 0 && neutral[0]); err == nil && sess != nil {
+	if managed {
+		if _, _, err := access.Scope(ctx, "", "", access.Recall); err != nil {
+			return preToolMemory{}
+		}
+		if _, _, err := access.Scope(ctx, "", "", access.Inject); err != nil {
+			return preToolMemory{}
+		}
+		identity, ok := access.IdentityFromContext(ctx)
+		if !ok {
+			return preToolMemory{}
+		}
+		sess, err := d.sess.Get(ctx, identity.SessionID)
+		if err != nil || sess == nil || sess.EndedAt != nil || sess.AgentID != identity.SubjectID || sess.Project != identity.ProjectID {
+			return preToolMemory{}
+		}
+		proj, sessID, agentID = identity.ProjectID, sess.ID, sess.AgentID
+	} else if sess, err := resolveHookSession(ctx, d, in, len(neutral) > 0 && neutral[0]); err == nil && sess != nil {
 		sessID, agentID = sess.ID, sess.AgentID
 	}
 	if agentID == "" {
@@ -1166,6 +1293,18 @@ func runHookPreCompact(ctx context.Context, args []string) error {
 		return nil
 	}
 	in := flags.resolve()
+	ctx, _, managed, err := prepareManagedHook(ctx, in, true)
+	if err != nil {
+		return err
+	}
+	if managed {
+		if _, _, err := access.Scope(ctx, "", "", access.Recall); err != nil {
+			return err
+		}
+		if _, _, err := access.Scope(ctx, "", "", access.Inject); err != nil {
+			return err
+		}
+	}
 	block := compactionRecoveryBlock(ctx, in, "PreCompact", true)
 	flags.write(hookResult{Context: block}, func() {
 		if block != "" {
@@ -1185,6 +1324,18 @@ func runHookPostCompact(ctx context.Context, args []string) error {
 		return nil
 	}
 	in := flags.resolve()
+	ctx, _, managed, err := prepareManagedHook(ctx, in, true)
+	if err != nil {
+		return err
+	}
+	if managed {
+		if _, _, err := access.Scope(ctx, "", "", access.Recall); err != nil {
+			return err
+		}
+		if _, _, err := access.Scope(ctx, "", "", access.Inject); err != nil {
+			return err
+		}
+	}
 	block := compactionRecoveryBlock(ctx, in, "PostCompact", true)
 	flags.write(hookResult{Context: block}, func() {
 		if block != "" {
@@ -1213,7 +1364,23 @@ func compactionRecoveryBlock(ctx context.Context, in hookInput, event string, ne
 	proj := projectFromHook(in)
 
 	var sessID string
-	if sess, err := resolveHookSession(ctx, d, in, len(neutral) > 0 && neutral[0]); err == nil && sess != nil {
+	if access.Bound(ctx) {
+		if _, _, err := access.Scope(ctx, "", "", access.Recall); err != nil {
+			return ""
+		}
+		if _, _, err := access.Scope(ctx, "", "", access.Inject); err != nil {
+			return ""
+		}
+		identity, ok := access.IdentityFromContext(ctx)
+		if !ok {
+			return ""
+		}
+		sess, err := d.sess.Get(ctx, identity.SessionID)
+		if err != nil || sess == nil || sess.EndedAt != nil || sess.AgentID != identity.SubjectID || sess.Project != identity.ProjectID {
+			return ""
+		}
+		proj, sessID = identity.ProjectID, sess.ID
+	} else if sess, err := resolveHookSession(ctx, d, in, len(neutral) > 0 && neutral[0]); err == nil && sess != nil {
 		sessID = sess.ID
 	} else if err != nil && !errors.Is(err, session.ErrNotFound) {
 		fmt.Fprintln(os.Stderr, "mnemos hook "+strings.ToLower(event)+":", err)

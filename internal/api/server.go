@@ -230,7 +230,7 @@ func (s *Server) Handler() http.Handler {
 			res, err := s.mem.Save(r.Context(), memory.SaveInput{
 				Title: in.Title, Content: content, Type: memory.TypeCorrection,
 				Tags: in.Tags, Project: in.Project, AgentID: in.AgentID,
-				SessionID: in.SessionID, Importance: 8, Pinned: in.Pinned,
+				SessionID: in.SessionID, EventKey: in.EventKey, Importance: 8, Pinned: in.Pinned,
 			})
 			return http.StatusCreated, res, err
 		}))
@@ -244,7 +244,7 @@ func (s *Server) Handler() http.Handler {
 			res, err := s.mem.Save(r.Context(), memory.SaveInput{
 				Title: in.Title, Content: content, Type: memory.TypeConvention,
 				Tags: in.Tags, Project: in.Project, AgentID: in.AgentID,
-				Importance: 8, Rationale: in.Rationale, Pinned: in.Pinned,
+				EventKey: in.EventKey, Importance: 8, Rationale: in.Rationale, Pinned: in.Pinned,
 			})
 			return http.StatusCreated, res, err
 		}))
@@ -406,6 +406,7 @@ type correctRequest struct {
 	Project        string   `json:"project"`
 	AgentID        string   `json:"agent_id"`
 	SessionID      string   `json:"session_id"`
+	EventKey       string   `json:"event_key,omitempty"`
 	Pinned         bool     `json:"pinned"`
 }
 
@@ -417,5 +418,6 @@ type conventionRequest struct {
 	Project   string   `json:"project"`
 	Tags      []string `json:"tags"`
 	AgentID   string   `json:"agent_id"`
+	EventKey  string   `json:"event_key,omitempty"`
 	Pinned    bool     `json:"pinned"`
 }

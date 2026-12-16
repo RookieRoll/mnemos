@@ -14,6 +14,13 @@ type Repository interface {
 	SavePolicy(ctx context.Context, policy Policy) error
 }
 
+// Revoker is optionally implemented by a repository that can withdraw a
+// persisted grant immediately. Transports that do not support revocation
+// still fail closed when a session ends because Policy joins active sessions.
+type Revoker interface {
+	RevokePolicy(ctx context.Context, sessionID string) error
+}
+
 // LoadEffective loads policy only for a transport-established current session.
 // Callers must not pass a model-authored session ID here.
 func LoadEffective(ctx context.Context, repo Repository, sessionID, subjectID, projectID string) (Effective, bool, error) {

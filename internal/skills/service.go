@@ -67,6 +67,22 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (*Skill, error) {
 	if err != nil {
 		return nil, fmt.Errorf("skill write scope denied: %w", err)
 	}
+	if access.Bound(ctx) {
+		_, project, _ := access.Scope(ctx, "", "", access.Write)
+		tag := projectTag(project)
+		found := false
+		for _, existing := range in.Tags {
+			if strings.HasPrefix(existing, "project:") {
+				if existing != tag {
+					return nil, fmt.Errorf("skill write scope denied: %w", access.ErrDenied)
+				}
+				found = true
+			}
+		}
+		if !found {
+			in.Tags = append(append([]string(nil), in.Tags...), tag)
+		}
+	}
 	if strings.TrimSpace(in.Name) == "" {
 		return nil, fmt.Errorf("skill save: name required")
 	}

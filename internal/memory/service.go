@@ -153,6 +153,12 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (*SaveResult, error) {
 	if err != nil {
 		return nil, fmt.Errorf("memory: write scope denied: %w", err)
 	}
+	if identity, bound := access.IdentityFromContext(ctx); bound {
+		if in.SessionID != "" && in.SessionID != identity.SessionID {
+			return nil, fmt.Errorf("memory: save scope denied: %w", access.ErrDenied)
+		}
+		in.SessionID = identity.SessionID
+	}
 	canonicalCues := make([]string, 0, len(in.Cues))
 	seenCues := make(map[string]bool, len(in.Cues))
 	for _, raw := range in.Cues {
@@ -239,6 +245,7 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (*SaveResult, error) {
 		}
 		payload := in
 		payload.EventKey = ""
+		payload.SessionID = ""
 		encoded, err := json.Marshal(payload)
 		if err != nil {
 			return nil, fmt.Errorf("memory: encode save event payload: %w", err)

@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 
 	"github.com/oklog/ulid/v2"
@@ -33,6 +34,10 @@ import (
 // --http is passed. Logs go to stderr so they don't pollute the stdio
 // JSON-RPC stream on stdout.
 func runServe(ctx context.Context, args []string) error {
+	return runServeWithHost(ctx, args, nil)
+}
+
+func runServeWithHost(ctx context.Context, args []string, hostSession func(*http.Request) (access.Identity, bool, error)) error {
 	fs := newCommandFlagSet("serve")
 	httpAddr := fs.String("http", "", "start HTTP server on ADDR instead of stdio (e.g. :8080)")
 	cfgPath := fs.String("config", "", "path to config file")
@@ -103,43 +108,27 @@ func runServe(ctx context.Context, args []string) error {
 		if addr == "" {
 			addr = cfg.Server.HTTPAddr
 		}
-		httpSrv := api.NewServer(api.Config{
-			Flow:     continuitySvc,
-			Access:   db.Access(),
-			Memory:   mem,
-			Sessions: sess,
-			Skills:   skl,
-			Touches:  db.Touches(),
-			Prewarm:  pw,
-			APIKey:   cfg.Server.APIKey,
-			Logger:   logger,
-			// The HTTP transport still renders storage_bytes from this callback;
-			// the MCP surfaces no longer take one (they read memory.Stats.StorageBytes
-			// instead), and that dead field is gone from mcp.Config.
-			StorageSize: func() (int64, error) {
-				fi, err := os.Stat(cfg.Storage.Path)
-				if err != nil {
-					return 0, err
-				}
-				return fi.Size(), nil
-			},
-		})
+		httpSrv := buildAPIServer(cfg, db, mem, sess, skl, pw, continuitySvc, hostSession, logger)
 		logger.Info("mnemos serve (http)", "version", version.Version, "addr", addr)
 		return httpSrv.Serve(ctx, addr)
 	}
-	hostInstance := ulid.Make().String()
-	hostPolicy := localHostPolicy(ctx, serverProject(), hostInstance, cfg.Access)
+	var hostPolicy func(context.Context, string) (access.Policy, bool, error)
+	var bindSession func(context.Context, continuityflow.SessionBinding) (context.Context, error)
+	if cfg.Access.Managed {
+		hostInstance := ulid.Make().String()
+		hostPolicy = localHostPolicy(ctx, serverProject(), hostInstance, cfg.Access)
+		bindSession = func(bindCtx context.Context, binding continuityflow.SessionBinding) (context.Context, error) {
+			return bindProvidedHostPolicy(bindCtx, db.Access(), hostPolicy, binding)
+		}
+	}
 	stdioFlow := continuityflow.New(continuityflow.Config{
 		Core: continuity.New(continuity.Config{Store: db.Continuity()}), LegacySessions: sess,
 		Composer: pw, Maintenance: maintenance, PrewarmMaxTokens: cfg.Search.PrewarmMaxTokens,
-		BindSession: func(bindCtx context.Context, binding continuityflow.SessionBinding) (context.Context, error) {
-			return bindProvidedHostPolicy(bindCtx, db.Access(), hostPolicy, binding)
-		},
+		BindSession: bindSession,
 	})
 
-	srv := mcp.NewServer(mcp.Config{
+	srvCfg := mcp.Config{
 		Flow:           stdioFlow,
-		Access:         db.Access(),
 		Name:           "mnemos",
 		Version:        version.Version,
 		Profile:        cfg.MCP.Profile,
@@ -153,13 +142,47 @@ func runServe(ctx context.Context, args []string) error {
 		Logger:         logger,
 		DefaultProject: serverProject(),
 		HostPolicy:     hostPolicy,
-	})
+	}
+	if cfg.Access.Managed {
+		srvCfg.Access = db.Access()
+	}
+	srv := mcp.NewServer(srvCfg)
 
 	logger.Info("mnemos serve (stdio)", "version", version.Version, "db", cfg.Storage.Path)
 	if err := srv.ServeStdio(ctx); err != nil {
 		return fmt.Errorf("serve: %w", err)
 	}
 	return nil
+}
+
+func buildAPIServer(cfg config.Config, db *storage.DB, mem *memory.Service, sess *session.Service, skl *skills.Service, pw *prewarm.Service, flow *continuityflow.Service, hostSession func(*http.Request) (access.Identity, bool, error), logger *slog.Logger) *api.Server {
+	apiCfg := api.Config{
+		Flow:     flow,
+		Memory:   mem,
+		Sessions: sess,
+		Skills:   skl,
+		Touches:  db.Touches(),
+		Prewarm:  pw,
+		APIKey:   cfg.Server.APIKey,
+		Logger:   logger,
+		// The HTTP transport still renders storage_bytes from this callback;
+		// the MCP surfaces no longer take one (they read memory.Stats.StorageBytes
+		// instead), and that dead field is gone from mcp.Config.
+		StorageSize: func() (int64, error) {
+			fi, err := os.Stat(cfg.Storage.Path)
+			if err != nil {
+				return 0, err
+			}
+			return fi.Size(), nil
+		},
+	}
+	// A configured host resolver or explicit managed mode opts into host-bound
+	// authorization; an unconfigured independent client keeps the legacy API.
+	if cfg.Access.Managed || hostSession != nil {
+		apiCfg.Access = db.Access()
+		apiCfg.HostSession = hostSession
+	}
+	return api.NewServer(apiCfg)
 }
 
 func localHostPolicy(ctx context.Context, project, hostInstance string, settings config.AccessConfig) func(context.Context, string) (access.Policy, bool, error) {
@@ -186,7 +209,7 @@ func localHostPolicy(ctx context.Context, project, hostInstance string, settings
 		}
 		return access.Policy{
 			Identity: access.Identity{HostID: "mnemos-local", SubjectID: "default", ProjectID: project, WorkspaceID: root, HostInstance: hostInstance, SessionID: sessionID},
-			Mode: access.Mode(settings.Mode), WriterID: writer,
+			Mode:     access.Mode(settings.Mode), WriterID: writer,
 			Recall: settings.Recall, Inject: settings.Inject, Capture: settings.Capture, Touch: settings.Touch,
 		}, true, nil
 	}

@@ -232,7 +232,7 @@ func (o Observation) Live(t time.Time) bool {
 type SaveInput struct {
 	// EventKey is an optional stable host retry key. It is scoped to the
 	// authorized subject and project and has no effect on authorization.
-	EventKey string
+	EventKey string `json:"event_key,omitempty"`
 	// Cues are canonical command/path triggers attached transactionally to
 	// the resulting observation, including a deduplicated survivor.
 	Cues []string
