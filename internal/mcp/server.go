@@ -30,6 +30,7 @@ type Server struct {
 	cfg             Config
 	currentMu       sync.Mutex
 	currentSessions map[*mcpsdk.ServerSession]string
+	managedSessions map[*mcpsdk.ServerSession]bool
 }
 
 // Config bundles the dependencies a Server needs. Every field except
@@ -94,7 +95,7 @@ func NewServer(cfg Config) *Server {
 		Version: cfg.Version,
 	}, nil)
 
-	s := &Server{sdk: sdk, cfg: cfg, currentSessions: make(map[*mcpsdk.ServerSession]string)}
+	s := &Server{sdk: sdk, cfg: cfg, currentSessions: make(map[*mcpsdk.ServerSession]string), managedSessions: make(map[*mcpsdk.ServerSession]bool)}
 	sdk.AddReceivingMiddleware(continuityValidationMiddleware)
 	sdk.AddReceivingMiddleware(s.accessPolicyMiddleware)
 	s.registerTools()
@@ -121,15 +122,25 @@ func (s *Server) bindCurrentSession(connection *mcpsdk.ServerSession, id string)
 	s.currentMu.Lock()
 	_, tracked := s.currentSessions[connection]
 	s.currentSessions[connection] = id
+	if s.cfg.Access != nil {
+		s.managedSessions[connection] = true
+	}
 	s.currentMu.Unlock()
 	if !tracked {
 		go func() {
 			_ = connection.Wait()
 			s.currentMu.Lock()
 			delete(s.currentSessions, connection)
+			delete(s.managedSessions, connection)
 			s.currentMu.Unlock()
 		}()
 	}
+}
+
+func (s *Server) managedSession(connection *mcpsdk.ServerSession) bool {
+	s.currentMu.Lock()
+	defer s.currentMu.Unlock()
+	return s.managedSessions[connection]
 }
 
 func (s *Server) currentSession(connection *mcpsdk.ServerSession) string {
@@ -151,16 +162,31 @@ func (s *Server) clearCurrentSession(connection *mcpsdk.ServerSession, id string
 
 func (s *Server) accessPolicyMiddleware(next mcpsdk.MethodHandler) mcpsdk.MethodHandler {
 	return func(ctx context.Context, method string, request mcpsdk.Request) (mcpsdk.Result, error) {
-		if method == "tools/call" && s.cfg.Access != nil {
-			if req, ok := request.(*mcpsdk.CallToolRequest); ok && req != nil {
+		if s.cfg.Access != nil && (method == "tools/call" || method == "resources/read") {
+			switch req := request.(type) {
+			case *mcpsdk.CallToolRequest:
 				sessionID := s.currentSession(req.Session)
-				effective, found, err := access.LoadEffective(ctx, s.cfg.Access, sessionID, "", "")
-				if err != nil {
-					return nil, err
-				}
-				if found {
+				if sessionID == "" {
+					if s.managedSession(req.Session) || req.Params == nil || req.Params.Name != "mnemos_session_start" || s.cfg.HostPolicy == nil {
+						return nil, fmt.Errorf("mcp: trusted bound session required")
+					}
+				} else {
+					if req.Params != nil && req.Params.Name == "mnemos_session_start" {
+						return nil, fmt.Errorf("mcp: connection already owns a session")
+					}
+					effective, found, err := access.LoadEffective(ctx, s.cfg.Access, sessionID, "", "")
+					if err != nil || !found {
+						return nil, fmt.Errorf("mcp: trusted bound session unavailable")
+					}
 					ctx = access.WithEffective(ctx, effective)
 				}
+			case *mcpsdk.ReadResourceRequest:
+				sessionID := s.currentSession(req.Session)
+				effective, found, err := access.LoadEffective(ctx, s.cfg.Access, sessionID, "", "")
+				if err != nil || !found {
+					return nil, fmt.Errorf("mcp: trusted bound session required for resources")
+				}
+				ctx = access.WithEffective(ctx, effective)
 			}
 		}
 		return next(ctx, method, request)
@@ -176,6 +202,9 @@ func (s *Server) provisionHostPolicy(ctx context.Context, connection *mcpsdk.Ser
 		return fmt.Errorf("mcp: resolve host memory policy: %w", err)
 	}
 	if !enabled {
+		if s.cfg.Access != nil {
+			return fmt.Errorf("mcp: managed connection policy is unavailable")
+		}
 		return nil
 	}
 	if s.cfg.Access == nil {
@@ -183,6 +212,13 @@ func (s *Server) provisionHostPolicy(ctx context.Context, connection *mcpsdk.Ser
 	}
 	if policy.Identity.SessionID != sessionID {
 		return fmt.Errorf("mcp: host policy session identity mismatch")
+	}
+	if s.cfg.Sessions == nil {
+		return fmt.Errorf("mcp: session store unavailable for host binding")
+	}
+	sess, err := s.cfg.Sessions.Get(ctx, sessionID)
+	if err != nil || sess.AgentID != policy.Identity.SubjectID || sess.Project != policy.Identity.ProjectID {
+		return fmt.Errorf("mcp: host policy does not match the opened session")
 	}
 	if _, err := access.Resolve(policy, access.RequestScope{}); err != nil {
 		return fmt.Errorf("mcp: invalid host memory policy: %w", err)

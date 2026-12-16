@@ -23,6 +23,7 @@ type Config struct {
 	NativeMemory NativeMemoryConfig `toml:"native_memory"`
 	Server       ServerConfig       `toml:"server"`
 	MCP          MCPConfig          `toml:"mcp"`
+	Access       AccessConfig       `toml:"access"`
 	Maintenance  MaintenanceConfig  `toml:"maintenance"`
 	Embedding    EmbeddingConfig    `toml:"embedding"`
 	Vault        VaultConfig        `toml:"vault"`
@@ -107,6 +108,16 @@ type WorkspaceDiagnosticsConfig struct {
 // MCPConfig selects the fixed MCP tool profile at server startup.
 type MCPConfig struct {
 	Profile string `toml:"profile"`
+}
+
+// AccessConfig sets independent capabilities for newly host-bound sessions.
+type AccessConfig struct {
+	Mode     string `toml:"mode"` // closed | read_only | read_write
+	WriterID string `toml:"writer_id"`
+	Recall   bool   `toml:"recall"`
+	Inject   bool   `toml:"inject"`
+	Capture  bool   `toml:"capture"`
+	Touch    bool   `toml:"touch"`
 }
 
 // MaintenanceConfig controls opportunity and explicit dream maintenance.
@@ -197,6 +208,7 @@ func Default() Config {
 			HTTPAddr:  ":8080",
 		},
 		MCP: MCPConfig{Profile: "core"},
+		Access: AccessConfig{Mode: "read_write", Recall: true, Inject: true, Capture: true, Touch: true},
 		Maintenance: MaintenanceConfig{
 			Enabled: true, Interval: 24 * time.Hour,
 			MaxPassDuration: 5 * time.Second, LeaseDuration: 15 * time.Second,
@@ -393,6 +405,9 @@ func applyDefaults(cfg *Config) {
 	if cfg.Server.HTTPAddr == "" {
 		cfg.Server.HTTPAddr = d.Server.HTTPAddr
 	}
+	if cfg.Access.Mode == "" {
+		cfg.Access.Mode = d.Access.Mode
+	}
 	if cfg.Embedding.Provider == "" {
 		cfg.Embedding.Provider = d.Embedding.Provider
 	}
@@ -450,6 +465,11 @@ func applyDefaults(cfg *Config) {
 }
 
 func validate(cfg Config) error {
+	switch cfg.Access.Mode {
+	case "closed", "read_only", "read_write":
+	default:
+		return fmt.Errorf("config: access.mode must be 'closed', 'read_only', or 'read_write', got %q", cfg.Access.Mode)
+	}
 	switch cfg.Retrieval.Mode {
 	case "push", "index":
 	default:

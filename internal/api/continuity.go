@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/polyxmedia/mnemos/internal/access"
 	"github.com/polyxmedia/mnemos/internal/continuity"
 )
 
@@ -40,6 +41,10 @@ func continuityHandler[In any](s *Server, call func(context.Context, In) (any, e
 			writeContinuityError(w, err)
 			return
 		}
+		if err := validateBoundContinuity(r.Context(), &in); err != nil {
+			writeContinuityError(w, err)
+			return
+		}
 		out, err := call(r.Context(), in)
 		if err != nil {
 			writeContinuityError(w, err)
@@ -47,6 +52,33 @@ func continuityHandler[In any](s *Server, call func(context.Context, In) (any, e
 		}
 		writeContinuity(w, http.StatusOK, out)
 	}
+}
+
+func validateBoundContinuity(ctx context.Context, in any) error {
+	identity, bound := access.IdentityFromContext(ctx)
+	if !bound {
+		return nil
+	}
+	var agentID, sessionID, cwd, workspaceRoot *string
+	switch value := in.(type) {
+	case *continuity.OpenInput:
+		return access.ErrDenied
+	case *continuity.CheckpointInput:
+		agentID, sessionID, cwd, workspaceRoot = &value.AgentID, &value.SessionID, &value.CWD, &value.WorkspaceRoot
+	case *continuity.ContextInput:
+		agentID, sessionID, cwd, workspaceRoot = &value.AgentID, &value.SessionID, &value.CWD, &value.WorkspaceRoot
+	default:
+		return access.ErrDenied
+	}
+	if *sessionID != identity.SessionID || (*agentID != "" && *agentID != identity.SubjectID) || *cwd == "" {
+		return access.ErrDenied
+	}
+	workspace, err := (continuity.LocalResolver{}).Resolve(ctx, *cwd, *workspaceRoot)
+	if err != nil || workspace.Key != identity.WorkspaceID {
+		return access.ErrDenied
+	}
+	*agentID = identity.SubjectID
+	return nil
 }
 
 func writeContinuity(w http.ResponseWriter, status int, out any) {
@@ -63,6 +95,10 @@ func writeContinuity(w http.ResponseWriter, status int, out any) {
 func writeContinuityError(w http.ResponseWriter, err error) {
 	code := continuity.ErrorCode(err)
 	status := http.StatusInternalServerError
+	if errors.Is(err, access.ErrDenied) {
+		code = "denied"
+		status = http.StatusForbidden
+	}
 	switch code {
 	case "validation":
 		status = http.StatusBadRequest

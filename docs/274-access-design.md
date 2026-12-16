@@ -1,64 +1,15 @@
-# Matter 274 scoped access foundation
+# Matter 274 scoped access implementation notes
 
-This first implementation slice gives host adapters one small authorization
-contract rather than treating model-authored `agent_id` or `project` as proof
-of authority.
+An authorized session uses `(host_id, subject_id, project_id, workspace_id, host_instance, session_id)`. All fields are required. Only an injected trusted host callback can provide this tuple; tool/request arguments, environment, paths, IDs, and shared API keys are not authorization proof. A request may omit subject/project labels or repeat the bound values; conflicting labels are denied.
 
-## Identity and policy
+Policies attach to exact sessions. `closed` denies knowledge capabilities; `read_only` independently enables recall, injection, capture, and touch; `read_write` additionally permits long-term writes only for the designated `writer_id`. Touch is separate because it records file activity. Legacy contexts without a managed binding keep their prior independent-client behavior.
 
-An authorized session is identified by the tuple `(host_id, subject_id,
-project_id, workspace_id, host_instance, session_id)`. All six values are
-required. A transport may omit requested subject/project labels to inherit the
-host binding, or repeat the same labels; a conflicting label is denied. It
-cannot select a different writer or capability.
+Migration 0017 adds session policy rows and source-event receipts keyed by `(domain, subject_id, project_id, event_key)`; migration 0018 adds the touch bit. `DB.ApplyScopedEvent` commits receipt plus mutation atomically, returns the stored result for same-key/same-payload replays, conflicts on changed payload, and rolls both back on failure. The actual stock MCP `mnemos_save` startup-chain test covers replay, conflict, rollback, and retry.
 
-The persisted policy is attached to the exact session. `closed` denies all
-delegated knowledge capabilities; `read_only` can independently enable recall,
-injection, and capture; `read_write` additionally permits writes only when the
-bound subject equals the host-selected `writer_id`. This does not change legacy
-sessions with no policy row. Checkpoint ownership and session close remain
-separate continuity operations.
+## Bound entry points and limits
 
-## Persistence
+Stock stdio serve creates a server-owned policy for each generated session. It persists that policy before prewarm, and publishes the connection-to-session mapping only afterward. An MCP connection is one-shot for managed use: after its session ends, that connection is retired and future work needs a new connection with a fresh policy. Tool and resource requests require the mapped session. The current-session resource returns only that session, skills use service scoping, global stats are denied, and cross-session close is rejected. A configured policy resolver returning missing, invalid, or mismatched identity fails closed. Managed continuity session start is currently refused because its new session/workspace must be prebound before composition.
 
-Migration 0017 adds session policy rows and a durable source-event receipt key
-space `(domain, subject_id, project_id, event_key)`. Receipt payload hashes are
-kept separate from results. `DB.ApplyScopedEvent` executes mutation and receipt
-in one immediate SQLite transaction, replays the stored result for an identical
-event, and rejects a reused key with a different payload. Failed mutations roll
-back both data and receipt.
+HTTP has an injectable `HostSession` callback that must return the full identity and is checked against the persisted policy. Missing resolver/policy or mismatch fails closed when managed access is configured; no resolver and no access repository preserves the independent legacy HTTP API. The stock HTTP serve branch does not yet install a production resolver. Synthetic resolver tests cover valid scope, forged body labels, missing credentials/policy, touch denial, and foreign-session close.
 
-## Boundary of this slice
-
-The policy types, SQLite persistence, generic atomic event primitive, and
-memory-service checks for recall, context injection, capture, ID detail, and
-ID-based write operations are implemented. The stock stdio `serve` entry now
-provisions a fixed local policy after creating each exact MCP session: subject
-`default`, project from the server workspace, canonical worktree identity, a
-process-scoped host instance, and the generated session ID. The MCP connection
-map applies that policy only to its current session. HTTP remains unbound in
-the stateless stock server because an HTTP-supplied session ID cannot prove the
-current concurrent host session. Skills and native recall inherit service
-checks. Legacy contexts with no bound grant retain old behavior. Denied ID
-reads use an untracked lookup so they cannot increment access counts. CLI hook
-lifecycle and Pi capability policy remain unbound. `mnemos_save` accepts an
-optional stable `event_key`; its subject/project-scoped receipt and the
-observation/evolution write share the SQLite transaction, and replay returns
-the saved result without rerunning mutation. This closes the observation save
-event path only: skill/native writes and graph edge side effects do not yet use
-the receipt transaction, so full R01–R10 is incomplete.
-
-## R01–R10 evidence matrix
-
-| Requirement | Evidence in this slice | Status / remaining verification |
-|---|---|---|
-| R01 Stable memory identity | Stock stdio serve binds host, default subject, worktree, process host instance, exact generated MCP session | Partial: CLI/HTTP/Pi host identities remain separate/unbound |
-| R02 Explicit project | Stock policy fixes `serverProject`; `Scope` rejects caller project/subject changes | Partial: host project overrides are not modeled |
-| R03 Session read/write mode | Per-session policy persists; readonly/closed gates tested | Partial: delegated policy issuance/config is absent |
-| R04 Single designated writer | Local stock policy chooses `default`; actual MCP save denies alternate subject | Covered for local stock session, not delegated host issuance |
-| R05 Independent recall/inject/capture | Separate checks in memory, skill, native and touch paths | Partial: hooks/Pi switches and all side effects are not bound |
-| R06 Stable event idempotency | `mnemos_save.event_key` is hashed after service normalization; receipt and observation/evolution result commit atomically; default MCP serve verifies replay result, conflict, and write-failure rollback | Observation save path covered; restart on the integrated save path and multi-handle concurrent `mnemos_save` retries remain unverified |
-| R07 Scope isolation | Memory, skill, native recall, MCP policy middleware and HTTP resolver context | Partial: indirect graph mutations, sync, and every route need proof |
-| R08 Session recovery isolation | MCP session map keys exact connection; existing continuity remains owner/workspace scoped | Policy is not applied to CLI hook/Pi recovery selection |
-| R09 Legacy/default compatibility | No-policy contexts preserve legacy; migration additive; stock MCP receives fixed policy | Old-default/empty-session transport matrix not run in this slice |
-| R10 Pi lifecycle | Candidate Pi suite passed 68/68, including late startup/prompt/shutdown | Policy projection/binding/capability lifecycle not implemented |
+No production host credential/attestation API exists. CLI hooks do not treat `HarnessKind`, `StartKey`, `session_id`, paths, or other payload as authorization; managed CLI hook continuity and Pi host lifecycle are not implemented. Pi's prior independent-client suite passed 68/68 on the earlier candidate, but was not rerun for this slice. Native/skills, indirect graph/maintenance writes, and all touch side effects need broader per-path tests. Therefore R01–R10 is partial, not complete, and production host integration remains unverified.

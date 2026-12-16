@@ -209,7 +209,7 @@ func TestAdoptedMigrationsUpgradeExistingForkConcurrently(t *testing.T) {
 			t.Fatalf("repeat startup: %v", err)
 		}
 		var count, latest int
-		if err := db.SQL().QueryRow(`SELECT count(*),max(version) FROM schema_migrations`).Scan(&count, &latest); err != nil || count != 16 || latest != 16 {
+		if err := db.SQL().QueryRow(`SELECT count(*),max(version) FROM schema_migrations`).Scan(&count, &latest); err != nil || count != 18 || latest != 18 {
 			t.Errorf("ledger count=%d latest=%d err=%v", count, latest, err)
 		}
 		var content string

@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/polyxmedia/mnemos/internal/access"
 	"github.com/polyxmedia/mnemos/internal/session"
 )
 
@@ -55,7 +56,12 @@ func (s *Server) readCurrentSession(ctx context.Context, req *mcpsdk.ReadResourc
 		sess *session.Session
 		err  error
 	)
-	if s.cfg.DefaultProject != "" {
+	if identity, ok := access.IdentityFromContext(ctx); ok {
+		sess, err = s.cfg.Sessions.Get(ctx, identity.SessionID)
+		if err == nil && (sess.AgentID != identity.SubjectID || sess.Project != identity.ProjectID) {
+			return nil, access.ErrDenied
+		}
+	} else if s.cfg.DefaultProject != "" {
 		sess, err = s.cfg.Sessions.Resolve(ctx, "", s.cfg.DefaultProject)
 	} else {
 		sess, err = s.cfg.Sessions.Current(ctx, "")
@@ -93,6 +99,9 @@ func (s *Server) readSkillsIndex(ctx context.Context, req *mcpsdk.ReadResourceRe
 // formatter the mnemos_stats tool uses, so neither surface can derive a
 // statistic the other disagrees with.
 func (s *Server) readStats(ctx context.Context, req *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
+	if access.Bound(ctx) {
+		return nil, access.ErrDenied
+	}
 	st, err := s.cfg.Memory.Stats(ctx)
 	if err != nil {
 		return nil, err

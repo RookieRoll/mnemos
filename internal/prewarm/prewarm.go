@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/polyxmedia/mnemos/internal/access"
 	"github.com/polyxmedia/mnemos/internal/contextfmt"
 	"github.com/polyxmedia/mnemos/internal/continuity"
 	"github.com/polyxmedia/mnemos/internal/delivery"
@@ -173,6 +174,14 @@ type Section struct {
 // sanitised before inclusion — memory stores are an attack surface and
 // we never inject raw content blindly.
 func (s *Service) Build(ctx context.Context, req Request) (*Block, error) {
+	if access.Bound(ctx) {
+		if err := access.Enforce(ctx, req.AgentID, req.Project, access.Inject); err != nil {
+			return nil, fmt.Errorf("prewarm: injection denied: %w", err)
+		}
+		if err := access.Enforce(ctx, req.AgentID, req.Project, access.Recall); err != nil {
+			return &Block{}, nil
+		}
+	}
 	if req.Continuity != nil {
 		if req.Mode != ModeSessionStart || strings.TrimSpace(req.AgentID) == "" || req.SessionID == "" {
 			return nil, fmt.Errorf("prewarm: continuity requires session-start with an explicit owner and session")

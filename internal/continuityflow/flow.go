@@ -56,6 +56,9 @@ type Config struct {
 	PrewarmMaxTokens int
 	// ContinuityIndex includes the scoped title index in v1 startup context.
 	ContinuityIndex bool
+	// BindSession persists and returns the host scope after a receipt commits
+	// but before context is read or composed.
+	BindSession func(context.Context, SessionBinding) (context.Context, error)
 }
 
 // Service coordinates legacy or v1 receipts, context composition, and
@@ -67,6 +70,12 @@ type Service struct {
 	maintenance      Maintenance
 	prewarmMaxTokens int
 	continuityIndex  bool
+	bindSession      func(context.Context, SessionBinding) (context.Context, error)
+}
+
+// SessionBinding is the verified host identity for one committed session.
+type SessionBinding struct {
+	HostID, HostInstance, SubjectID, ProjectID, WorkspaceID, SessionID string
 }
 
 // New constructs an explicitly wired task-session facade.
@@ -77,7 +86,7 @@ func New(cfg Config) *Service {
 	return &Service{
 		core: cfg.Core, legacySessions: cfg.LegacySessions, composer: cfg.Composer,
 		maintenance: cfg.Maintenance, prewarmMaxTokens: cfg.PrewarmMaxTokens,
-		continuityIndex: cfg.ContinuityIndex,
+		continuityIndex: cfg.ContinuityIndex, bindSession: cfg.BindSession,
 	}
 }
 
@@ -98,6 +107,11 @@ type TaskSessionInput struct {
 	PolicyVersion string
 	// Continuity selects the validated v1 owner/workspace/session protocol.
 	Continuity *continuity.OpenInput
+	// HostID, HostInstance and WorkspaceID are supplied only by a trusted
+	// adapter, never by model request fields.
+	HostID       string
+	HostInstance string
+	WorkspaceID  string
 	// AdoptLegacy preserves the host-hook's existing legacy session adoption
 	// policy. It is ignored for v1 and never infers a continuity workspace.
 	AdoptLegacy bool
@@ -140,7 +154,7 @@ func (s *Service) Start(ctx context.Context, in TaskSessionInput) (*TaskSessionR
 		if in.Goal != "" {
 			v1.Goal = in.Goal
 		}
-		out, err := s.openContinuity(ctx, v1)
+		out, err := s.openContinuity(ctx, v1, in.HostID, in.HostInstance)
 		if err != nil {
 			return nil, err
 		}
@@ -186,13 +200,23 @@ func (s *Service) Start(ctx context.Context, in TaskSessionInput) (*TaskSessionR
 	if sess == nil {
 		return nil, fmt.Errorf("continuityflow: legacy session receipt unavailable")
 	}
+	composeCtx := ctx
+	if s.bindSession != nil && in.HostID != "" {
+		composeCtx, err = s.bindSession(ctx, SessionBinding{
+			HostID: in.HostID, HostInstance: in.HostInstance, SubjectID: sess.AgentID,
+			ProjectID: sess.Project, WorkspaceID: in.WorkspaceID, SessionID: sess.ID,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("continuityflow: bind legacy session: %w", err)
+		}
+	}
 
 	out := &TaskSessionResult{
 		Receipt:       TaskSessionReceipt{LegacySession: sess},
 		ContextStatus: "unavailable",
 	}
 	if s.composer != nil {
-		block, buildErr := s.composer.Build(ctx, prewarm.Request{
+		block, buildErr := s.composer.Build(composeCtx, prewarm.Request{
 			Mode: prewarm.ModeSessionStart, AgentID: in.AgentID, Project: in.Project,
 			Goal: in.Goal, SessionID: sess.ID, HostSessionID: in.HostSessionID,
 			Index: in.Index, PolicyVersion: in.PolicyVersion,
@@ -233,7 +257,7 @@ type OpenResult struct {
 
 // openContinuity commits identity first, then composes for precisely that
 // session and owner. Maintenance runs only after this effective task start.
-func (s *Service) openContinuity(ctx context.Context, in continuity.OpenInput) (*OpenResult, error) {
+func (s *Service) openContinuity(ctx context.Context, in continuity.OpenInput, hostID, hostInstance string) (*OpenResult, error) {
 	if s.core == nil {
 		return nil, continuity.ErrUnsupported
 	}
@@ -241,20 +265,30 @@ func (s *Service) openContinuity(ctx context.Context, in continuity.OpenInput) (
 	if err != nil {
 		return nil, err
 	}
+	composeCtx := ctx
+	if s.bindSession != nil && hostID != "" {
+		composeCtx, err = s.bindSession(ctx, SessionBinding{
+			HostID: hostID, HostInstance: hostInstance, SubjectID: receipt.AgentID,
+			ProjectID: receipt.Project, WorkspaceID: receipt.WorkspaceKey, SessionID: receipt.SessionID,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("continuityflow: bind continuity session: %w", err)
+		}
+	}
 	// Startup hooks deliver only the context string, so make the current write
 	// target explicit and distinct from a recovery source. Account for this
 	// framing before asking the composer to spend the remaining configured budget.
 	identity := fmt.Sprintf("Current Mnemos session (checkpoint target, distinct from recovery source):\nmnemos_session_id: %s", receipt.SessionID)
 	out := &OpenResult{OpenResult: *receipt, ContextStatus: "unavailable", Prewarm: identity}
 	if s.composer != nil {
-		progress, readErr := s.core.Context(ctx, continuity.ContextInput{
+		progress, readErr := s.core.Context(composeCtx, continuity.ContextInput{
 			ProtocolVersion: continuity.ProtocolVersion, AgentID: receipt.AgentID,
 			CWD: receipt.WorkspaceRoot, WorkspaceRoot: receipt.WorkspaceRoot,
 			SessionID: receipt.SessionID, SourceSessionID: in.SourceSessionID,
 			Task: in.Task, ResumeIntent: in.ResumeIntent, Limit: in.Limit, MaxBytes: in.MaxBytes,
 		})
 		if readErr == nil {
-			block, buildErr := s.composer.Build(ctx, prewarm.Request{
+			block, buildErr := s.composer.Build(composeCtx, prewarm.Request{
 				Mode: prewarm.ModeSessionStart, AgentID: receipt.AgentID, Project: receipt.Project,
 				Goal: in.Goal, SessionID: receipt.SessionID, Continuity: progress,
 				Index:     s.continuityIndex,

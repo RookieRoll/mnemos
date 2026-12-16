@@ -490,6 +490,9 @@ func (s *Server) handleSessionStart(ctx context.Context, req *mcpsdk.CallToolReq
 		if a.Goal != "" {
 			in.Goal = a.Goal
 		}
+		if s.cfg.Access != nil {
+			return nil, nil, fmt.Errorf("mcp: managed continuity start requires a trusted prebound session adapter")
+		}
 		out, err := s.cfg.Flow.Start(ctx, continuityflow.TaskSessionInput{
 			AgentID: a.AgentID, Project: a.Project, Goal: a.Goal, Continuity: &in,
 		})
@@ -500,10 +503,10 @@ func (s *Server) handleSessionStart(ctx context.Context, req *mcpsdk.CallToolReq
 			return continuityError(continuity.ErrUnavailable)
 		}
 		if req != nil {
-			s.bindCurrentSession(req.Session, out.Receipt.Continuity.SessionID)
 			if err := s.provisionHostPolicy(ctx, req.Session, out.Receipt.Continuity.SessionID); err != nil {
 				return nil, nil, err
 			}
+			s.bindCurrentSession(req.Session, out.Receipt.Continuity.SessionID)
 		}
 		return continuityResult(&continuityflow.OpenResult{
 			OpenResult: *out.Receipt.Continuity, ContextStatus: out.ContextStatus,
@@ -514,6 +517,49 @@ func (s *Server) handleSessionStart(ctx context.Context, req *mcpsdk.CallToolReq
 	flow := s.cfg.Flow
 	if flow == nil {
 		return nil, nil, fmt.Errorf("mcp: task-session flow unavailable")
+	}
+	if s.cfg.Access != nil {
+		if req == nil || req.Session == nil || s.cfg.Sessions == nil || s.cfg.HostPolicy == nil {
+			return nil, nil, fmt.Errorf("mcp: managed session start requires a trusted host binding")
+		}
+		sess, err := s.cfg.Sessions.Open(ctx, session.OpenInput{AgentID: a.AgentID, Project: project, Goal: a.Goal})
+		if err != nil {
+			return nil, nil, err
+		}
+		policy, enabled, err := s.cfg.HostPolicy(ctx, sess.ID)
+		if err != nil || !enabled || policy.Identity.SessionID != sess.ID || policy.Identity.SubjectID != sess.AgentID || policy.Identity.ProjectID != sess.Project {
+			_ = s.cfg.Sessions.Close(ctx, session.CloseInput{ID: sess.ID, Summary: "managed host binding rejected", Status: session.StatusAbandoned})
+			if err != nil {
+				return nil, nil, fmt.Errorf("mcp: resolve trusted host binding: %w", err)
+			}
+			return nil, nil, access.ErrDenied
+		}
+		effective, err := access.Resolve(policy, access.RequestScope{SubjectID: sess.AgentID, ProjectID: sess.Project})
+		if err != nil || s.cfg.Access.SavePolicy(ctx, policy) != nil {
+			_ = s.cfg.Sessions.Close(ctx, session.CloseInput{ID: sess.ID, Summary: "managed host binding rejected", Status: session.StatusAbandoned})
+			if err != nil {
+				return nil, nil, err
+			}
+			return nil, nil, fmt.Errorf("mcp: persist trusted host binding")
+		}
+		ctx = access.WithEffective(ctx, effective)
+		out, err := flow.Start(ctx, continuityflow.TaskSessionInput{
+			AgentID: sess.AgentID, Project: sess.Project, Goal: sess.Goal,
+			ExistingLegacySessionID: sess.ID, HostID: policy.Identity.HostID,
+			HostInstance: policy.Identity.HostInstance, WorkspaceID: policy.Identity.WorkspaceID,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		if out.Receipt.LegacySession == nil {
+			return nil, nil, fmt.Errorf("mcp: legacy session receipt unavailable")
+		}
+		s.bindCurrentSession(req.Session, sess.ID)
+		legacyResponse := map[string]any{"session_id": sess.ID, "started_at": sess.StartedAt}
+		if block := out.LegacyBlock; block != nil && block.Text != "" {
+			legacyResponse["prewarm"] = map[string]any{"text": block.Text, "token_estimate": block.TokenEstimate, "section_count": len(block.Sections), "safety_risk": block.SafetyReport.MaxRisk.String()}
+		}
+		return jsonResult(legacyResponse)
 	}
 	out, err := flow.Start(ctx, continuityflow.TaskSessionInput{
 		AgentID: a.AgentID, Project: project, Goal: a.Goal,
@@ -526,10 +572,10 @@ func (s *Server) handleSessionStart(ctx context.Context, req *mcpsdk.CallToolReq
 		return nil, nil, fmt.Errorf("mcp: legacy session receipt unavailable")
 	}
 	if req != nil {
-		s.bindCurrentSession(req.Session, sess.ID)
 		if err := s.provisionHostPolicy(ctx, req.Session, sess.ID); err != nil {
 			return nil, nil, err
 		}
+		s.bindCurrentSession(req.Session, sess.ID)
 	}
 	legacyResponse := map[string]any{"session_id": sess.ID, "started_at": sess.StartedAt}
 	if block := out.LegacyBlock; block != nil && block.Text != "" {
@@ -925,7 +971,7 @@ func (s *Server) handleTouch(ctx context.Context, req *mcpsdk.CallToolRequest, a
 		return nil, nil, fmt.Errorf("touch store not wired")
 	}
 	var err error
-	a.AgentID, a.Project, err = access.Scope(ctx, a.AgentID, s.writeProject(a.Project), access.Capture)
+	a.AgentID, a.Project, err = access.Scope(ctx, a.AgentID, s.writeProject(a.Project), access.Touch)
 	if err != nil {
 		return nil, nil, fmt.Errorf("mcp: touch scope denied: %w", err)
 	}
@@ -1023,6 +1069,9 @@ type statsArgs struct{}
 // handleStats renders the typed statistics value through statsView, the same
 // formatter the mnemos://stats resource uses: one derivation, two surfaces.
 func (s *Server) handleStats(ctx context.Context, _ *mcpsdk.CallToolRequest, _ statsArgs) (*mcpsdk.CallToolResult, any, error) {
+	if access.Bound(ctx) {
+		return nil, nil, access.ErrDenied
+	}
 	st, err := s.cfg.Memory.Stats(ctx)
 	if err != nil {
 		return nil, nil, err

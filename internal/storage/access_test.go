@@ -177,9 +177,22 @@ func TestSessionPolicyEnforcesMemoryReadsWritesAndTouchSideEffects(t *testing.T)
 	if _, err := db.SQL().ExecContext(ctx, `INSERT INTO sessions(id,agent_id,project,goal) VALUES('session-a','agent-a','project-a','fixture')`); err != nil {
 		t.Fatal(err)
 	}
-	policy := access.Policy{Identity: id, Mode: access.ReadOnly, WriterID: "agent-a", Recall: true, Inject: false, Capture: true}
+	policy := access.Policy{Identity: id, Mode: access.ReadOnly, WriterID: "agent-a", Recall: true, Inject: false, Capture: true, Touch: true}
 	if err := db.Access().SavePolicy(ctx, policy); err != nil {
 		t.Fatal(err)
+	}
+	loaded, err := db.Access().Policy(ctx, id.SessionID)
+	if err != nil || !loaded.Touch {
+		t.Fatalf("touch capability did not round-trip: policy=%+v err=%v", loaded, err)
+	}
+	changed := policy
+	changed.Mode, changed.WriterID = access.ReadWrite, "other-agent"
+	if err := db.Access().SavePolicy(ctx, changed); !errors.Is(err, access.ErrDenied) {
+		t.Fatalf("same-session policy replacement error=%v", err)
+	}
+	loaded, err = db.Access().Policy(ctx, id.SessionID)
+	if err != nil || loaded.Mode != access.ReadOnly || loaded.WriterID != "agent-a" {
+		t.Fatalf("same-session policy changed after rejected replacement: policy=%+v err=%v", loaded, err)
 	}
 	effective, err := access.Resolve(policy, access.RequestScope{})
 	if err != nil {

@@ -185,7 +185,6 @@ func runPrewarm(ctx context.Context, args []string) error {
 		pwConfig.Injections = injection.NewLogger(d.db.Injections(), nil)
 	}
 	pw := prewarm.NewService(pwConfig)
-
 	flowConfig := continuityflow.Config{
 		LegacySessions: d.sess, Composer: pw, PrewarmMaxTokens: d.cfg.Search.PrewarmMaxTokens,
 	}

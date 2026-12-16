@@ -7,6 +7,7 @@ import (
 	"errors"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/polyxmedia/mnemos/internal/access"
 	"github.com/polyxmedia/mnemos/internal/continuity"
 )
 
@@ -116,6 +117,12 @@ func (s *Server) handleCheckpoint(ctx context.Context, req *mcpsdk.CallToolReque
 			return continuityError(err)
 		}
 	}
+	if err := validateBoundContinuity(ctx, in.AgentID, in.SessionID, in.CWD, in.WorkspaceRoot); err != nil {
+		return continuityError(err)
+	}
+	if identity, ok := access.IdentityFromContext(ctx); ok {
+		in.AgentID = identity.SubjectID
+	}
 	out, err := s.cfg.Continuity.Checkpoint(ctx, in.input())
 	if err != nil {
 		return continuityError(err)
@@ -132,11 +139,32 @@ func (s *Server) handleResumeContext(ctx context.Context, req *mcpsdk.CallToolRe
 			return continuityError(err)
 		}
 	}
+	if err := validateBoundContinuity(ctx, in.AgentID, in.SessionID, in.CWD, in.WorkspaceRoot); err != nil {
+		return continuityError(err)
+	}
+	if identity, ok := access.IdentityFromContext(ctx); ok {
+		in.AgentID = identity.SubjectID
+	}
 	out, err := s.cfg.Continuity.Context(ctx, in)
 	if err != nil {
 		return continuityError(err)
 	}
 	return continuityResult(out)
+}
+
+func validateBoundContinuity(ctx context.Context, subjectID, sessionID, cwd, workspaceRoot string) error {
+	identity, bound := access.IdentityFromContext(ctx)
+	if !bound {
+		return nil
+	}
+	if sessionID != identity.SessionID || (subjectID != "" && subjectID != identity.SubjectID) || cwd == "" {
+		return access.ErrDenied
+	}
+	workspace, err := (continuity.LocalResolver{}).Resolve(ctx, cwd, workspaceRoot)
+	if err != nil || workspace.Key != identity.WorkspaceID {
+		return access.ErrDenied
+	}
+	return nil
 }
 
 func continuityResult(out any) (*mcpsdk.CallToolResult, any, error) {

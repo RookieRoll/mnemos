@@ -36,6 +36,7 @@ const (
 	Inject
 	Capture
 	Write
+	Touch
 )
 
 // Enforce verifies the optional session grant against requested scope. Contexts
@@ -66,6 +67,8 @@ func Scope(ctx context.Context, subjectID, projectID string, capability Capabili
 		allowed = effective.Capture
 	case Write:
 		allowed = effective.Write
+	case Touch:
+		allowed = effective.Touch
 	}
 	if !allowed {
 		return "", "", ErrDenied
@@ -104,6 +107,7 @@ type Policy struct {
 	Recall   bool
 	Inject   bool
 	Capture  bool
+	Touch    bool
 }
 
 // RequestScope contains model/transport requested labels. They can narrow a
@@ -119,6 +123,7 @@ type Effective struct {
 	Recall   bool
 	Inject   bool
 	Capture  bool
+	Touch    bool
 	Write    bool
 }
 
@@ -140,7 +145,7 @@ func Resolve(policy Policy, request RequestScope) (Effective, error) {
 	if policy.Mode == Closed {
 		return e, nil
 	}
-	e.Recall, e.Inject, e.Capture = policy.Recall, policy.Inject, policy.Capture
+	e.Recall, e.Inject, e.Capture, e.Touch = policy.Recall, policy.Inject, policy.Capture, policy.Touch
 	e.Write = policy.Mode == ReadWrite && policy.WriterID != "" && policy.WriterID == id.SubjectID
 	return e, nil
 }

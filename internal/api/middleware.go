@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/polyxmedia/mnemos/internal/access"
 	"github.com/polyxmedia/mnemos/internal/memory"
 )
 
@@ -96,6 +97,10 @@ func jsonIn[In any, Out any](
 		}
 		status, out, err := fn(r, in)
 		if err != nil {
+			if errors.Is(err, access.ErrDenied) {
+				writeErr(w, http.StatusForbidden, err.Error())
+				return
+			}
 			if errors.Is(err, memory.ErrConflict) {
 				writeJSON(w, http.StatusConflict, map[string]string{"code": "conflict", "error": err.Error()})
 				return
@@ -125,6 +130,10 @@ func pathOnly[Out any](
 	return func(w http.ResponseWriter, r *http.Request) {
 		status, out, err := fn(r)
 		if err != nil {
+			if errors.Is(err, access.ErrDenied) {
+				writeErr(w, http.StatusForbidden, err.Error())
+				return
+			}
 			if errors.Is(err, memory.ErrConflict) {
 				writeJSON(w, http.StatusConflict, map[string]string{"code": "conflict", "error": err.Error()})
 				return

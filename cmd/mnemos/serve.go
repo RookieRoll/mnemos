@@ -127,9 +127,18 @@ func runServe(ctx context.Context, args []string) error {
 		logger.Info("mnemos serve (http)", "version", version.Version, "addr", addr)
 		return httpSrv.Serve(ctx, addr)
 	}
+	hostInstance := ulid.Make().String()
+	hostPolicy := localHostPolicy(ctx, serverProject(), hostInstance, cfg.Access)
+	stdioFlow := continuityflow.New(continuityflow.Config{
+		Core: continuity.New(continuity.Config{Store: db.Continuity()}), LegacySessions: sess,
+		Composer: pw, Maintenance: maintenance, PrewarmMaxTokens: cfg.Search.PrewarmMaxTokens,
+		BindSession: func(bindCtx context.Context, binding continuityflow.SessionBinding) (context.Context, error) {
+			return bindProvidedHostPolicy(bindCtx, db.Access(), hostPolicy, binding)
+		},
+	})
 
 	srv := mcp.NewServer(mcp.Config{
-		Flow:           continuitySvc,
+		Flow:           stdioFlow,
 		Access:         db.Access(),
 		Name:           "mnemos",
 		Version:        version.Version,
@@ -143,7 +152,7 @@ func runServe(ctx context.Context, args []string) error {
 		Rumination:     rum,
 		Logger:         logger,
 		DefaultProject: serverProject(),
-		HostPolicy:     localHostPolicy(ctx, serverProject(), ulid.Make().String()),
+		HostPolicy:     hostPolicy,
 	})
 
 	logger.Info("mnemos serve (stdio)", "version", version.Version, "db", cfg.Storage.Path)
@@ -153,7 +162,7 @@ func runServe(ctx context.Context, args []string) error {
 	return nil
 }
 
-func localHostPolicy(ctx context.Context, project, hostInstance string) func(context.Context, string) (access.Policy, bool, error) {
+func localHostPolicy(ctx context.Context, project, hostInstance string, settings config.AccessConfig) func(context.Context, string) (access.Policy, bool, error) {
 	root, err := os.Getwd()
 	if err == nil {
 		var workspace continuity.Workspace
@@ -171,9 +180,14 @@ func localHostPolicy(ctx context.Context, project, hostInstance string) func(con
 		if project == "" || root == "" || hostInstance == "" || sessionID == "" {
 			return access.Policy{}, false, fmt.Errorf("mcp: local host scope unavailable")
 		}
+		writer := settings.WriterID
+		if writer == "" {
+			writer = "default"
+		}
 		return access.Policy{
 			Identity: access.Identity{HostID: "mnemos-local", SubjectID: "default", ProjectID: project, WorkspaceID: root, HostInstance: hostInstance, SessionID: sessionID},
-			Mode:     access.ReadWrite, WriterID: "default", Recall: true, Inject: true, Capture: true,
+			Mode: access.Mode(settings.Mode), WriterID: writer,
+			Recall: settings.Recall, Inject: settings.Inject, Capture: settings.Capture, Touch: settings.Touch,
 		}, true, nil
 	}
 }

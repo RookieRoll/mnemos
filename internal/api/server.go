@@ -34,7 +34,7 @@ type Server struct {
 	continuity  *continuityflow.Service
 	flow        *continuityflow.Service
 	access      access.Repository
-	hostSession func(*http.Request) (sessionID, subjectID, projectID string, trusted bool, err error)
+	hostSession func(*http.Request) (identity access.Identity, trusted bool, err error)
 }
 
 // Config bundles dependencies. APIKey is optional; when empty, auth is off.
@@ -52,10 +52,11 @@ type Config struct {
 	// Flow is the unified task-session/context entry point. Continuity remains
 	// a compatibility alias for existing server constructors.
 	Flow *continuityflow.Service
-	// HostSession must return identity from authenticated host state, never
-	// from request JSON. It may return trusted=false for legacy callers.
+	// HostSession must return the complete identity from authenticated host
+	// state, never request fields. A configured resolver fails closed when it
+	// cannot prove an exact session binding.
 	Access      access.Repository
-	HostSession func(*http.Request) (sessionID, subjectID, projectID string, trusted bool, err error)
+	HostSession func(*http.Request) (identity access.Identity, trusted bool, err error)
 }
 
 // NewServer wires a Config into an HTTP server.
@@ -149,6 +150,16 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /v1/sessions", jsonIn(
 		http.StatusBadRequest, nil,
 		func(r *http.Request, in session.OpenInput) (int, map[string]any, error) {
+			if identity, bound := access.IdentityFromContext(r.Context()); bound {
+				if (in.AgentID != "" && in.AgentID != identity.SubjectID) || (in.Project != "" && in.Project != identity.ProjectID) {
+					return 0, nil, access.ErrDenied
+				}
+				sess, err := s.sess.Get(r.Context(), identity.SessionID)
+				if err != nil || sess.AgentID != identity.SubjectID || sess.Project != identity.ProjectID {
+					return 0, nil, access.ErrDenied
+				}
+				return http.StatusOK, map[string]any{"session_id": sess.ID, "started_at": sess.StartedAt}, nil
+			}
 			var sessID string
 			var startedAt time.Time
 			var block *prewarm.Block
@@ -176,6 +187,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /v1/sessions/{id}/close", jsonIn(
 		http.StatusBadRequest, nil,
 		func(r *http.Request, in sessionCloseRequest) (int, map[string]any, error) {
+			if identity, bound := access.IdentityFromContext(r.Context()); bound && r.PathValue("id") != identity.SessionID {
+				return 0, nil, access.ErrDenied
+			}
 			status := session.Status(in.Status)
 			if status == "" {
 				status = session.StatusOK
@@ -240,7 +254,15 @@ func (s *Server) Handler() http.Handler {
 			if s.touches == nil {
 				return 0, nil, errors.New("touch store not wired")
 			}
-			err := s.touches.Record(r.Context(), in)
+			var err error
+			in.AgentID, in.Project, err = access.Scope(r.Context(), in.AgentID, in.Project, access.Touch)
+			if err != nil {
+				return 0, nil, err
+			}
+			if id, ok := access.IdentityFromContext(r.Context()); ok {
+				in.SessionID = id.SessionID
+			}
+			err = s.touches.Record(r.Context(), in)
 			return http.StatusCreated, map[string]any{"ok": err == nil}, err
 		}))
 
@@ -248,6 +270,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /v1/stats", pathOnly(
 		http.StatusInternalServerError, nil,
 		func(r *http.Request) (int, map[string]any, error) {
+			if access.Bound(r.Context()) {
+				return 0, nil, access.ErrDenied
+			}
 			st, err := s.mem.Stats(r.Context())
 			if err != nil {
 				return 0, nil, err
@@ -274,25 +299,42 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) withAccess(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.hostSession == nil {
+		if r.URL.Path == "/healthz" || r.URL.Path == "/v1/capabilities" || r.URL.Path == "/v1/continuity/capabilities" {
 			next.ServeHTTP(w, r)
 			return
 		}
-		sessionID, subjectID, projectID, trusted, err := s.hostSession(r)
+		if s.hostSession == nil {
+			if s.access != nil {
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "trusted host session required"})
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
+		identity, trusted, err := s.hostSession(r)
 		if err != nil {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "host session unavailable"})
 			return
 		}
-		if trusted {
-			effective, found, err := access.LoadEffective(r.Context(), s.access, sessionID, subjectID, projectID)
-			if err != nil {
-				writeJSON(w, http.StatusForbidden, map[string]string{"error": "session scope unavailable"})
-				return
-			}
-			if found {
-				r = r.WithContext(access.WithEffective(r.Context(), effective))
-			}
+		if !trusted || identity.SessionID == "" {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "trusted host session required"})
+			return
 		}
+		if s.access == nil {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "session scope unavailable"})
+			return
+		}
+		policy, err := s.access.Policy(r.Context(), identity.SessionID)
+		if err != nil || policy.Identity != identity {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "session scope unavailable"})
+			return
+		}
+		effective, err := access.Resolve(policy, access.RequestScope{SubjectID: identity.SubjectID, ProjectID: identity.ProjectID})
+		if err != nil {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "session scope unavailable"})
+			return
+		}
+		r = r.WithContext(access.WithEffective(r.Context(), effective))
 		next.ServeHTTP(w, r)
 	})
 }
