@@ -227,8 +227,12 @@ type Mutation struct {
 
 // ReadScope selects one owned bound session and visible source records atomically.
 type ReadScope struct {
-	AgentID         string
-	WorkspaceKey    string
+	AgentID      string
+	WorkspaceKey string
+	// BoundProjectID restricts visibility for managed trusted bindings: same
+	// project/workspace, owner-private sources only for the exact current
+	// session, and workspace-published checkpoints as explicit shares.
+	BoundProjectID  string
 	SessionID       string
 	SourceSessionID string
 	// Task filters the full candidate set exactly; explicit source reads ignore it.

@@ -137,13 +137,28 @@ func (s *continuityStore) Read(ctx context.Context, in continuity.ReadScope) (*c
 	// visible set preserves conservative ambiguity without retaining history in
 	// Go. Time values are compared in Go, rather than rounded SQL date functions
 	// or textual ORDER BY that can reorder equivalent/nearby timestamps.
-	query := `SELECT s.id,s.ended_at,c.revision,c.updated_at FROM sessions s JOIN session_continuity_bindings b ON b.session_id=s.id LEFT JOIN session_checkpoints c ON c.session_id=s.id WHERE b.workspace_key=? AND ((c.payload IS NOT NULL AND (s.agent_id=? OR c.visibility='workspace')) OR (c.session_id IS NULL AND s.agent_id=? AND s.ended_at IS NOT NULL AND s.summary IS NOT NULL AND s.summary!='')`
-	args := []any{in.WorkspaceKey, in.AgentID, in.AgentID}
-	if in.SourceSessionID != "" {
-		query += ` OR (c.session_id IS NOT NULL AND c.payload IS NULL AND s.agent_id=?)`
-		args = append(args, in.AgentID)
+	var query string
+	var args []any
+	if in.BoundProjectID != "" {
+		// Managed bindings keep owner-private progress to the exact bound
+		// session while explicit workspace publication shares only within the
+		// same project and workspace.
+		query = `SELECT s.id,s.ended_at,c.revision,c.updated_at FROM sessions s JOIN session_continuity_bindings b ON b.session_id=s.id LEFT JOIN session_checkpoints c ON c.session_id=s.id WHERE b.workspace_key=? AND s.project=? AND ((c.payload IS NOT NULL AND (c.visibility='workspace' OR (s.id=? AND s.agent_id=?))) OR (c.session_id IS NULL AND s.id=? AND s.agent_id=? AND s.ended_at IS NOT NULL AND s.summary IS NOT NULL AND s.summary!='')`
+		args = []any{in.WorkspaceKey, in.BoundProjectID, in.SessionID, in.AgentID, in.SessionID, in.AgentID}
+		if in.SourceSessionID != "" {
+			query += ` OR (c.session_id IS NOT NULL AND c.payload IS NULL AND s.id=? AND s.agent_id=?)`
+			args = append(args, in.SessionID, in.AgentID)
+		}
+		query += `)`
+	} else {
+		query = `SELECT s.id,s.ended_at,c.revision,c.updated_at FROM sessions s JOIN session_continuity_bindings b ON b.session_id=s.id LEFT JOIN session_checkpoints c ON c.session_id=s.id WHERE b.workspace_key=? AND ((c.payload IS NOT NULL AND (s.agent_id=? OR c.visibility='workspace')) OR (c.session_id IS NULL AND s.agent_id=? AND s.ended_at IS NOT NULL AND s.summary IS NOT NULL AND s.summary!='')`
+		args = []any{in.WorkspaceKey, in.AgentID, in.AgentID}
+		if in.SourceSessionID != "" {
+			query += ` OR (c.session_id IS NOT NULL AND c.payload IS NULL AND s.agent_id=?)`
+			args = append(args, in.AgentID)
+		}
+		query += `)`
 	}
-	query += `)`
 	if in.SourceSessionID != "" {
 		query += ` AND s.id=?`
 		args = append(args, in.SourceSessionID)

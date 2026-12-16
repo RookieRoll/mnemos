@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/oklog/ulid/v2"
+	"github.com/polyxmedia/mnemos/internal/access"
 	"github.com/polyxmedia/mnemos/internal/project"
 	"github.com/polyxmedia/mnemos/internal/safety"
 )
@@ -89,9 +90,20 @@ func (s *Service) Open(ctx context.Context, in OpenInput) (*OpenResult, error) {
 
 // Checkpoint replaces or clears one exact owned checkpoint with optimistic concurrency.
 func (s *Service) Checkpoint(ctx context.Context, in CheckpointInput) (*CheckpointResult, error) {
+	identity, bound := access.IdentityFromContext(ctx)
+	requestedAgent := in.AgentID
 	agent, err := normalizeScope(in.ProtocolVersion, in.AgentID, in.CWD, in.WorkspaceRoot)
 	if err != nil {
 		return nil, err
+	}
+	if bound {
+		if identity.SubjectID == "" || identity.ProjectID == "" || identity.WorkspaceID == "" || identity.SessionID == "" {
+			return nil, access.ErrDenied
+		}
+		if in.SessionID != identity.SessionID || (requestedAgent != "" && requestedAgent != identity.SubjectID) {
+			return nil, access.ErrDenied
+		}
+		agent = identity.SubjectID
 	}
 	in.AgentID = agent
 	if in.SessionID == "" || !bounded(in.SessionID, 256) || in.RequestID == "" || !bounded(in.RequestID, 128) || in.ExpectedRevision == nil || *in.ExpectedRevision < 0 || *in.ExpectedRevision == math.MaxInt64 {
@@ -130,6 +142,9 @@ func (s *Service) Checkpoint(ctx context.Context, in CheckpointInput) (*Checkpoi
 	w, err := s.resolver.Resolve(ctx, in.CWD, in.WorkspaceRoot)
 	if err != nil {
 		return nil, err
+	}
+	if bound && w.Key != identity.WorkspaceID {
+		return nil, access.ErrDenied
 	}
 	hashInput := in
 	hashInput.CWD = ""
@@ -189,12 +204,23 @@ func (s *Service) sample(ctx context.Context, w Workspace) WorkspaceState {
 
 // Context reads visible candidates from one SQLite snapshot; it never consumes or executes them.
 func (s *Service) Context(ctx context.Context, in ContextInput) (*ContextResult, error) {
+	identity, bound := access.IdentityFromContext(ctx)
+	requestedAgent := in.AgentID
 	agent, err := normalizeScope(in.ProtocolVersion, in.AgentID, in.CWD, in.WorkspaceRoot)
 	if err != nil {
 		return nil, err
 	}
 	if in.SessionID == "" || !bounded(in.SessionID, 256) {
 		return nil, invalid("exact current session required")
+	}
+	if bound {
+		if identity.SubjectID == "" || identity.ProjectID == "" || identity.WorkspaceID == "" || identity.SessionID == "" {
+			return nil, access.ErrDenied
+		}
+		if in.SessionID != identity.SessionID || (requestedAgent != "" && requestedAgent != identity.SubjectID) {
+			return nil, access.ErrDenied
+		}
+		agent = identity.SubjectID
 	}
 	if err := validateContextOptions(in.SourceSessionID, in.Task, in.Limit, in.MaxBytes); err != nil {
 		return nil, err
@@ -209,7 +235,14 @@ func (s *Service) Context(ctx context.Context, in ContextInput) (*ContextResult,
 	if err != nil {
 		return nil, err
 	}
-	snap, err := s.store.Read(ctx, ReadScope{AgentID: agent, WorkspaceKey: w.Key, SessionID: in.SessionID, SourceSessionID: in.SourceSessionID, Task: in.Task, Limit: in.Limit})
+	if bound && w.Key != identity.WorkspaceID {
+		return nil, access.ErrDenied
+	}
+	scope := ReadScope{AgentID: agent, WorkspaceKey: w.Key, SessionID: in.SessionID, SourceSessionID: in.SourceSessionID, Task: in.Task, Limit: in.Limit}
+	if bound {
+		scope.BoundProjectID = identity.ProjectID
+	}
+	snap, err := s.store.Read(ctx, scope)
 	if err != nil {
 		return nil, err
 	}
