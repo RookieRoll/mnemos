@@ -526,6 +526,11 @@ const recentSessionsShown = 3
 // any with neither a goal nor a summary are skipped; they carry nothing to
 // continue from.
 func stepRecentSessions(ctx context.Context, s *Service, req Request) (sectionDraft, error) {
+	if access.Bound(ctx) {
+		// Managed bindings scope private session goals and summaries to the
+		// exact bound session; continuity context supplies shared sources.
+		return sectionDraft{title: "recent sessions"}, nil
+	}
 	// Over-fetch so skipped rows do not starve the section.
 	fetch := recentSessionsShown * 4
 	var (
@@ -714,6 +719,9 @@ func stepPremortemCorrections(ctx context.Context, s *Service, req Request) (sec
 // somewhere" but "this exact kind of attempt has died before".
 func stepFailedSessions(ctx context.Context, s *Service, req Request) (sectionDraft, error) {
 	draft := sectionDraft{title: "similar sessions that failed"}
+	if access.Bound(ctx) {
+		return draft, nil
+	}
 	if req.Goal == "" {
 		return draft, nil
 	}

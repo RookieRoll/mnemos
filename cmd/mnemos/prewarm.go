@@ -16,6 +16,7 @@ import (
 
 	"github.com/oklog/ulid/v2"
 	"github.com/polyxmedia/mnemos/internal/access"
+	"github.com/polyxmedia/mnemos/internal/continuity"
 	"github.com/polyxmedia/mnemos/internal/continuityflow"
 	"github.com/polyxmedia/mnemos/internal/delivery"
 	"github.com/polyxmedia/mnemos/internal/injection"
@@ -224,6 +225,7 @@ func runPrewarm(ctx context.Context, args []string) error {
 	}
 	pw := prewarm.NewService(pwConfig)
 	flowConfig := continuityflow.Config{
+		Core:           continuity.New(continuity.Config{Store: d.db.Continuity()}),
 		LegacySessions: d.sess, Composer: pw, PrewarmMaxTokens: d.cfg.Search.PrewarmMaxTokens,
 		BindSession: bindSession,
 	}
@@ -287,10 +289,34 @@ func runPrewarm(ctx context.Context, args []string) error {
 	if managed && !startedSession && managedSessionID != "" {
 		sessID, hostID = managedSessionID, managedHostID
 	}
+	// Managed read-only prewarm reuses continuity's exact-session scope so
+	// explicit shared sources stay visible without legacy private metadata.
+	var continuityResult *continuity.ContextResult
+	if managed && !startedSession && pwMode == prewarm.ModeSessionStart && sessID != "" {
+		workspace, resolveErr := (continuity.LocalResolver{}).Resolve(ctx, cwd, "")
+		if resolveErr != nil {
+			workspace, resolveErr = (continuity.LocalResolver{}).Resolve(ctx, cwd, cwd)
+		}
+		if resolveErr != nil {
+			return fmt.Errorf("mnemos prewarm: %w", access.ErrDenied)
+		}
+		progress, readErr := flow.Context(ctx, continuity.ContextInput{
+			ProtocolVersion: continuity.ProtocolVersion, SessionID: sessID,
+			CWD: workspace.Root, WorkspaceRoot: workspace.Root,
+		})
+		if readErr != nil {
+			if !errors.Is(readErr, continuity.ErrUnavailable) {
+				return fmt.Errorf("mnemos prewarm: %w", readErr)
+			}
+			progress = &continuity.ContextResult{ProtocolVersion: continuity.ProtocolVersion, Status: "none", MaxBytes: continuity.DefaultResponseBytes}
+		}
+		continuityResult = progress
+	}
 	if !startedSession {
 		block, err = flow.Compose(ctx, prewarm.Request{
 			Mode: pwMode, Project: proj, Goal: *goal, SessionID: sessID,
 			Index: retrievalMode == "index", HostSessionID: in.SessionID, PolicyVersion: policyVersion,
+			Continuity: continuityResult,
 		})
 	}
 	if err != nil || block == nil {
