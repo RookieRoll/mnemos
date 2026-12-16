@@ -290,6 +290,7 @@ type saveArgs struct {
 	AgentID          string             `json:"agent_id,omitempty"`
 	Project          string             `json:"project,omitempty" jsonschema:"defaults to the project the server runs in; pass \"*\" for a memory that applies to every project"`
 	SessionID        string             `json:"session_id,omitempty"`
+	EventKey         string             `json:"event_key,omitempty" jsonschema:"stable retry key; reuse only for retries of the same save payload; scoped to the authorized subject and project"`
 	ValidFrom        string             `json:"valid_from,omitempty" jsonschema:"RFC3339 fact-time lower bound"`
 	ValidUntil       string             `json:"valid_until,omitempty" jsonschema:"RFC3339 fact-time upper bound"`
 	Rationale        string             `json:"rationale,omitempty" jsonschema:"the WHY — surfaced in prewarm"`
@@ -309,7 +310,7 @@ func (s *Server) handleSave(ctx context.Context, _ *mcpsdk.CallToolRequest, a sa
 		Title: a.Title, Content: a.Content, Type: memory.ObsType(a.Type),
 		TopicKey: a.TopicKey, ReplacesID: a.ReplacesID, UnpinReplacement: a.UnpinReplacement, Evidence: toEvidence(a.Evidence),
 		Tags: a.Tags, Importance: a.Importance, TTLDays: a.TTLDays,
-		AgentID: a.AgentID, Project: s.writeProject(a.Project), SessionID: a.SessionID,
+		AgentID: a.AgentID, Project: s.writeProject(a.Project), SessionID: a.SessionID, EventKey: a.EventKey,
 		Rationale:   a.Rationale,
 		SourceKind:  memory.SourceKind(a.SourceKind),
 		TrustTier:   memory.TrustTier(a.TrustTier),

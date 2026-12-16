@@ -44,7 +44,10 @@ type EvidenceCheckInput struct {
 
 // EvolutionSave carries a normalized request and original retry identity.
 type EvolutionSave struct {
-	Observation      *Observation
+	Observation *Observation
+	// Event carries a stable source retry identity to the same transaction as
+	// the observation write. Nil preserves legacy save behavior.
+	Event            *SaveEvent
 	Cues             []string
 	ReplacesID       string
 	UnpinReplacement bool
@@ -60,6 +63,11 @@ type EvolutionSave struct {
 	// transaction as the insert, so the lookup and the fold cannot straddle
 	// another writer.
 	NearDupWindow time.Duration
+}
+
+// SaveEvent identifies one observation save retried by a host adapter.
+type SaveEvent struct {
+	Domain, SubjectID, ProjectID, Key, PayloadHash string
 }
 
 // SameSaveFactTime reports whether deduplication preserves the requested fact

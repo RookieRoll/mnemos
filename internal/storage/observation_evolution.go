@@ -175,6 +175,26 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if in.Event != nil {
+		if in.Event.Domain == "" || in.Event.SubjectID == "" || in.Event.ProjectID == "" || in.Event.Key == "" || in.Event.PayloadHash == "" {
+			return nil, fmt.Errorf("storage: invalid observation save event")
+		}
+		var priorHash, resultJSON string
+		err := tx.QueryRowContext(ctx, `SELECT payload_hash,result_json FROM scoped_event_receipts WHERE domain=? AND subject_id=? AND project_id=? AND event_key=?`, in.Event.Domain, in.Event.SubjectID, in.Event.ProjectID, in.Event.Key).Scan(&priorHash, &resultJSON)
+		if err == nil {
+			if priorHash != in.Event.PayloadHash {
+				return nil, ErrScopedEventConflict
+			}
+			var result memory.SaveResult
+			if err := json.Unmarshal([]byte(resultJSON), &result); err != nil {
+				return nil, fmt.Errorf("storage: decode observation save replay: %w", err)
+			}
+			return &result, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("storage: read observation save receipt: %w", err)
+		}
+	}
 	o := in.Observation
 	// nearDupHint is set when a normalized-identical observation exists outside
 	// the merge window: the save still inserts, and the result names the
@@ -207,10 +227,7 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 			if err != nil {
 				return nil, fmt.Errorf("storage: read replay result: %w", err)
 			}
-			if err := tx.Commit(); err != nil {
-				return nil, fmt.Errorf("storage: commit replacement replay: %w", err)
-			}
-			return &memory.SaveResult{Observation: existing, Deduped: true}, nil
+			return commitEvolutionSave(ctx, tx, in, &memory.SaveResult{Observation: existing, Deduped: true})
 		}
 		old, err := scanObs(tx.QueryRowContext(ctx, selectObsSQL+" WHERE id=?", in.ReplacesID))
 		if errors.Is(err, sql.ErrNoRows) {
@@ -244,10 +261,7 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 				if err := writeCuesTx(ctx, tx, existing.ID, in.Cues, in.Now); err != nil {
 					return nil, err
 				}
-				if err := tx.Commit(); err != nil {
-					return nil, fmt.Errorf("storage: commit dedup: %w", err)
-				}
-				return &memory.SaveResult{Observation: &existing, Deduped: true}, nil
+				return commitEvolutionSave(ctx, tx, in, &memory.SaveResult{Observation: &existing, Deduped: true})
 			}
 		}
 		// Near-duplicate layers, in design order and only after the exact hash
@@ -263,10 +277,7 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 			if err := writeCuesTx(ctx, tx, hit.survivor.ID, in.Cues, in.Now); err != nil {
 				return nil, err
 			}
-			if err := tx.Commit(); err != nil {
-				return nil, fmt.Errorf("storage: commit near-duplicate merge: %w", err)
-			}
-			return &memory.SaveResult{Observation: hit.survivor, Deduped: true, NearDup: merge}, nil
+			return commitEvolutionSave(ctx, tx, in, &memory.SaveResult{Observation: hit.survivor, Deduped: true, NearDup: merge})
 		}
 		// Miss path only: report a normalized-identical row outside the window
 		// as a hint. The save below still inserts; nothing is merged.
@@ -289,10 +300,23 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 			return nil, err
 		}
 	}
+	return commitEvolutionSave(ctx, tx, in, &memory.SaveResult{Observation: o, NearDupHint: nearDupHint})
+}
+
+func commitEvolutionSave(ctx context.Context, tx *sql.Tx, in memory.EvolutionSave, result *memory.SaveResult) (*memory.SaveResult, error) {
+	if in.Event != nil {
+		encoded, err := json.Marshal(result)
+		if err != nil {
+			return nil, fmt.Errorf("storage: encode observation save result: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO scoped_event_receipts(domain,subject_id,project_id,event_key,payload_hash,result_json,created_at) VALUES(?,?,?,?,?,?,?)`, in.Event.Domain, in.Event.SubjectID, in.Event.ProjectID, in.Event.Key, in.Event.PayloadHash, string(encoded), in.Now.UTC()); err != nil {
+			return nil, fmt.Errorf("storage: save observation event receipt: %w", err)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("storage: commit evolution save: %w", err)
 	}
-	return &memory.SaveResult{Observation: o, NearDupHint: nearDupHint}, nil
+	return result, nil
 }
 
 func linkAndInvalidateTx(ctx context.Context, tx *sql.Tx, newID, oldID string, now, effective time.Time, hash string) error {

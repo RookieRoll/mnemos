@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"os"
 
+	"github.com/oklog/ulid/v2"
+	"github.com/polyxmedia/mnemos/internal/access"
 	"github.com/polyxmedia/mnemos/internal/api"
 	"github.com/polyxmedia/mnemos/internal/config"
 	"github.com/polyxmedia/mnemos/internal/continuity"
@@ -141,6 +143,7 @@ func runServe(ctx context.Context, args []string) error {
 		Rumination:     rum,
 		Logger:         logger,
 		DefaultProject: serverProject(),
+		HostPolicy:     localHostPolicy(ctx, serverProject(), ulid.Make().String()),
 	})
 
 	logger.Info("mnemos serve (stdio)", "version", version.Version, "db", cfg.Storage.Path)
@@ -148,6 +151,31 @@ func runServe(ctx context.Context, args []string) error {
 		return fmt.Errorf("serve: %w", err)
 	}
 	return nil
+}
+
+func localHostPolicy(ctx context.Context, project, hostInstance string) func(context.Context, string) (access.Policy, bool, error) {
+	root, err := os.Getwd()
+	if err == nil {
+		var workspace continuity.Workspace
+		workspace, err = (continuity.LocalResolver{}).Resolve(ctx, root, "")
+		if err != nil {
+			workspace, err = (continuity.LocalResolver{}).Resolve(ctx, root, root)
+		}
+		if err == nil {
+			root = workspace.Key
+		} else {
+			root = ""
+		}
+	}
+	return func(_ context.Context, sessionID string) (access.Policy, bool, error) {
+		if project == "" || root == "" || hostInstance == "" || sessionID == "" {
+			return access.Policy{}, false, fmt.Errorf("mcp: local host scope unavailable")
+		}
+		return access.Policy{
+			Identity: access.Identity{HostID: "mnemos-local", SubjectID: "default", ProjectID: project, WorkspaceID: root, HostInstance: hostInstance, SessionID: sessionID},
+			Mode:     access.ReadWrite, WriterID: "default", Recall: true, Inject: true, Capture: true,
+		}, true, nil
+	}
 }
 
 // serverProject names the repository knowledge project writes default to.

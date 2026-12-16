@@ -32,30 +32,33 @@ back both data and receipt.
 
 The policy types, SQLite persistence, generic atomic event primitive, and
 memory-service checks for recall, context injection, capture, ID detail, and
-ID-based write operations are implemented. MCP can provision a policy through
-an injected trusted `HostPolicy` callback and applies it to the connection's
-current session; HTTP can bind policy through an injected authenticated
-`HostSession` resolver. The stock CLI server does not install either provider,
-so legacy deployments remain unbound until a host supplies trusted state.
-Skills and native recall now inherit the same service-context checks. Legacy
-contexts with no bound grant retain old behavior. Denied ID reads use an
-untracked lookup so they cannot increment access counts. CLI hook payloads,
-Pi policy projection/lifecycle, native synchronization side effects, and full
-related graph/native/skill route coverage still need integration before the
-full R01–R10 contract can be claimed. No Bot role or new product dependency is
-introduced.
+ID-based write operations are implemented. The stock stdio `serve` entry now
+provisions a fixed local policy after creating each exact MCP session: subject
+`default`, project from the server workspace, canonical worktree identity, a
+process-scoped host instance, and the generated session ID. The MCP connection
+map applies that policy only to its current session. HTTP remains unbound in
+the stateless stock server because an HTTP-supplied session ID cannot prove the
+current concurrent host session. Skills and native recall inherit service
+checks. Legacy contexts with no bound grant retain old behavior. Denied ID
+reads use an untracked lookup so they cannot increment access counts. CLI hook
+lifecycle and Pi capability policy remain unbound. `mnemos_save` accepts an
+optional stable `event_key`; its subject/project-scoped receipt and the
+observation/evolution write share the SQLite transaction, and replay returns
+the saved result without rerunning mutation. This closes the observation save
+event path only: skill/native writes and graph edge side effects do not yet use
+the receipt transaction, so full R01–R10 is incomplete.
 
 ## R01–R10 evidence matrix
 
 | Requirement | Evidence in this slice | Status / remaining verification |
 |---|---|---|
-| R01 Stable memory identity | Six-field `access.Identity`; exact session policy key | Partial: no host adapter mints/binds it yet |
-| R02 Explicit project | `Scope` rejects conflicting project and inherits the bound project | Partial: host project resolution is not integrated |
-| R03 Session read/write mode | Migration 0017 and memory-service capability gates | Partial: grant provisioning routes are not wired |
-| R04 Single designated writer | `WriterID` comparison; read-only and wrong-writer unit cases | Implemented in policy primitive; host binding unverified |
-| R05 Independent recall/inject/capture | Separate policy bits enforced in search/context/save | Partial: automatic hooks and all capture routes are not wired |
-| R06 Stable event idempotency | `ApplyScopedEvent`; persisted replay after reopen, conflict, rollback, two DB handles | Tested for generic transactional primitive; domain write callers must adopt it |
-| R07 Scope isolation | Memory search/context/details/direct ID writes, skill list/match/write, native recall, and HTTP/MCP middleware enforce scope when bound | Partial: native synchronization, all tool handlers/routes, and indirect graph mutations need wider tests |
-| R08 Session recovery isolation | Existing continuity implementation remains unchanged | Not extended to policy binding or cross-host source selection |
-| R09 Legacy/default compatibility | No-policy contexts preserve legacy behavior; migration is additive | Tested for absent policy; full old-default/empty-session transport suite not run |
-| R10 Pi lifecycle | Existing Pi suite still verifies session generations and late-result discard | Policy projection/binding and capability toggles not implemented |
+| R01 Stable memory identity | Stock stdio serve binds host, default subject, worktree, process host instance, exact generated MCP session | Partial: CLI/HTTP/Pi host identities remain separate/unbound |
+| R02 Explicit project | Stock policy fixes `serverProject`; `Scope` rejects caller project/subject changes | Partial: host project overrides are not modeled |
+| R03 Session read/write mode | Per-session policy persists; readonly/closed gates tested | Partial: delegated policy issuance/config is absent |
+| R04 Single designated writer | Local stock policy chooses `default`; actual MCP save denies alternate subject | Covered for local stock session, not delegated host issuance |
+| R05 Independent recall/inject/capture | Separate checks in memory, skill, native and touch paths | Partial: hooks/Pi switches and all side effects are not bound |
+| R06 Stable event idempotency | `mnemos_save.event_key` is hashed after service normalization; receipt and observation/evolution result commit atomically; default MCP serve verifies replay result, conflict, and write-failure rollback | Observation save path covered; restart on the integrated save path and multi-handle concurrent `mnemos_save` retries remain unverified |
+| R07 Scope isolation | Memory, skill, native recall, MCP policy middleware and HTTP resolver context | Partial: indirect graph mutations, sync, and every route need proof |
+| R08 Session recovery isolation | MCP session map keys exact connection; existing continuity remains owner/workspace scoped | Policy is not applied to CLI hook/Pi recovery selection |
+| R09 Legacy/default compatibility | No-policy contexts preserve legacy; migration additive; stock MCP receives fixed policy | Old-default/empty-session transport matrix not run in this slice |
+| R10 Pi lifecycle | Candidate Pi suite passed 68/68, including late startup/prompt/shutdown | Policy projection/binding/capability lifecycle not implemented |

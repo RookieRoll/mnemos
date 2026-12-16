@@ -230,6 +230,9 @@ func (o Observation) Live(t time.Time) bool {
 // SaveInput is the narrow set of fields an agent provides when calling save.
 // The service fills ID, timestamps, defaults, and session binding.
 type SaveInput struct {
+	// EventKey is an optional stable host retry key. It is scoped to the
+	// authorized subject and project and has no effect on authorization.
+	EventKey string
 	// Cues are canonical command/path triggers attached transactionally to
 	// the resulting observation, including a deduplicated survivor.
 	Cues []string

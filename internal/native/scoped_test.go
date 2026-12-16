@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/polyxmedia/mnemos/internal/access"
 	"github.com/polyxmedia/mnemos/internal/native"
 	"github.com/polyxmedia/mnemos/internal/storage"
 )
@@ -72,5 +73,38 @@ func TestNativeSearchReadScopeSafetyAndBudget(t *testing.T) {
 	}
 	if _, err := a.Get(ctx, native.ReadInput{ID: id, Project: "app"}); !errors.Is(err, native.ErrStale) {
 		t.Fatalf("stale read: %v", err)
+	}
+}
+
+func TestNativeBoundPolicyAllowsOnlyCurrentProject(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	dir := filepath.Join(root, "projects", "app", "memory")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "rule.md"), []byte("synthetic migration procedure"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "native-policy.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	svc := native.NewService(native.Config{Store: db.Native(), Roots: []string{root}})
+	if _, err := svc.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	effective, err := access.Resolve(access.Policy{Identity: access.Identity{HostID: "h", SubjectID: "default", ProjectID: "app", WorkspaceID: "w", HostInstance: "i", SessionID: "s"}, Mode: access.ReadOnly, Recall: true}, access.RequestScope{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound := access.WithEffective(ctx, effective)
+	hits, err := svc.Search(bound, native.SearchInput{Query: "migration", Project: "app", CrossProject: true})
+	if err != nil || len(hits) != 1 || hits[0].Project != "app" {
+		t.Fatalf("in-scope search=%+v err=%v", hits, err)
+	}
+	if _, err := svc.Search(bound, native.SearchInput{Query: "migration", Project: "other"}); !errors.Is(err, access.ErrDenied) {
+		t.Fatalf("cross-project search err=%v", err)
 	}
 }

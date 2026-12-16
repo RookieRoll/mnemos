@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -227,6 +228,24 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (*SaveResult, error) {
 		return nil, err
 	}
 	evolution, atomic := s.store.(EvolutionStore)
+	var event *SaveEvent
+	if in.EventKey != "" {
+		in.EventKey = strings.TrimSpace(in.EventKey)
+		if len(in.EventKey) > 256 || in.EventKey == "" {
+			return nil, fmt.Errorf("save: event_key must be 1..256 bytes")
+		}
+		if !atomic {
+			return nil, fmt.Errorf("memory: store does not support transactional event receipts")
+		}
+		payload := in
+		payload.EventKey = ""
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			return nil, fmt.Errorf("memory: encode save event payload: %w", err)
+		}
+		payloadHash := sha256.Sum256(encoded)
+		event = &SaveEvent{Domain: "observation.save", SubjectID: agent, ProjectID: in.Project, Key: in.EventKey, PayloadHash: hex.EncodeToString(payloadHash[:])}
+	}
 	if !atomic {
 		if topic != "" || len(evidence) > 0 || in.ReplacesID != "" || len(in.Cues) > 0 {
 			return nil, fmt.Errorf("memory: store does not support transactional metadata")
@@ -294,7 +313,7 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (*SaveResult, error) {
 				return nil, err
 			}
 		}
-		return evolution.SaveEvolution(ctx, EvolutionSave{Observation: o, Cues: in.Cues, ReplacesID: in.ReplacesID, UnpinReplacement: in.UnpinReplacement, TopicExplicit: topic != "", ValidFromExplicit: in.ValidFrom != nil, RequestHash: requestHash, Now: now, NearDupWindow: s.nearDupWindow})
+		return evolution.SaveEvolution(ctx, EvolutionSave{Observation: o, Event: event, Cues: in.Cues, ReplacesID: in.ReplacesID, UnpinReplacement: in.UnpinReplacement, TopicExplicit: topic != "", ValidFromExplicit: in.ValidFrom != nil, RequestHash: requestHash, Now: now, NearDupWindow: s.nearDupWindow})
 	}
 	if err := s.store.Insert(ctx, o); err != nil {
 		return nil, err
