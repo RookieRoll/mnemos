@@ -174,7 +174,7 @@ type Section struct {
 // sanitised before inclusion — memory stores are an attack surface and
 // we never inject raw content blindly.
 func (s *Service) Build(ctx context.Context, req Request) (*Block, error) {
-	if access.Bound(ctx) {
+	if access.Bound(ctx) || access.HasFixedScope(ctx) {
 		var err error
 		req.AgentID, req.Project, err = access.Scope(ctx, req.AgentID, req.Project, access.Inject)
 		if err != nil {
@@ -475,7 +475,7 @@ func stepPinnedCore(ctx context.Context, s *Service, req Request) (sectionDraft,
 
 func stepPendingRumination(ctx context.Context, s *Service, req Request) (sectionDraft, error) {
 	draft := sectionDraft{title: "pending reviews"}
-	if s.rumination == nil {
+	if s.rumination == nil || access.HasFixedScope(ctx) {
 		return draft, nil
 	}
 	cands, err := s.rumination.Pending(ctx, 3)
@@ -741,7 +741,11 @@ func stepFailedSessions(ctx context.Context, s *Service, req Request) (sectionDr
 		default:
 			continue
 		}
-		if req.Project != "" && r.Project != "" && r.Project != req.Project {
+		if access.HasFixedScope(ctx) {
+			if req.Project == "" || r.Project != req.Project || r.AgentID != req.AgentID {
+				continue
+			}
+		} else if req.Project != "" && r.Project != "" && r.Project != req.Project {
 			continue
 		}
 		n := countOverlap(planTokens, overlapTokens(r.Goal+" "+r.Summary))

@@ -40,15 +40,18 @@ type Config struct {
 	Name    string
 	Version string
 	// Profile is fixed before construction and selects the startup tool set.
-	Profile    string
-	Memory     *memory.Service
-	Native     *native.Service // optional, from an explicitly configured Claude root
-	Sessions   *session.Service
-	Skills     *skills.Service
-	Touches    memory.TouchStore
-	Prewarm    *prewarm.Service
-	Rumination *rumination.Service // optional; enables the mnemos_ruminate_* tools
-	Logger     *slog.Logger
+	Profile string
+	// FixedAgentID supplies the standalone stdio default subject ownership.
+	// Empty preserves the legacy independent-client behavior.
+	FixedAgentID string
+	Memory       *memory.Service
+	Native       *native.Service // optional, from an explicitly configured Claude root
+	Sessions     *session.Service
+	Skills       *skills.Service
+	Touches      memory.TouchStore
+	Prewarm      *prewarm.Service
+	Rumination   *rumination.Service // optional; enables the mnemos_ruminate_* tools
+	Logger       *slog.Logger
 	// DefaultProject is the project a write lands in when the tool call
 	// names none. serve sets it to the basename of the directory it was
 	// started in, which Claude Code and Codex both set to the project
@@ -110,6 +113,7 @@ func NewServer(cfg Config) *Server {
 	s := &Server{sdk: sdk, cfg: cfg, currentSessions: make(map[*mcpsdk.ServerSession]string), managedSessions: make(map[*mcpsdk.ServerSession]bool), startLocks: make(map[*mcpsdk.ServerSession]*sync.Mutex)}
 	sdk.AddReceivingMiddleware(continuityValidationMiddleware)
 	sdk.AddReceivingMiddleware(s.accessPolicyMiddleware)
+	sdk.AddReceivingMiddleware(s.fixedAgentRequestMiddleware)
 	s.registerTools()
 	s.registerResources()
 	return s

@@ -226,7 +226,7 @@ func (s *continuityStore) Read(ctx context.Context, in continuity.ReadScope) (*c
 	}
 	defer tx.Rollback()
 	out := &continuity.Snapshot{}
-	err = tx.QueryRowContext(ctx, `SELECT b.workspace_root FROM sessions s JOIN session_continuity_bindings b ON b.session_id=s.id WHERE s.id=? AND s.agent_id=? AND b.agent_id=? AND b.workspace_key=?`, in.SessionID, in.AgentID, in.AgentID, in.WorkspaceKey).Scan(&out.Root)
+	err = tx.QueryRowContext(ctx, `SELECT b.workspace_root FROM sessions s JOIN session_continuity_bindings b ON b.session_id=s.id WHERE s.id=? AND s.agent_id=? AND b.agent_id=? AND b.workspace_key=? AND (?='' OR s.project=?)`, in.SessionID, in.AgentID, in.AgentID, in.WorkspaceKey, in.FixedProjectID, in.FixedProjectID).Scan(&out.Root)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, continuity.ErrUnavailable
 	}
@@ -245,6 +245,14 @@ func (s *continuityStore) Read(ctx context.Context, in continuity.ReadScope) (*c
 		// same project and workspace.
 		query = `SELECT s.id,s.ended_at,c.revision,c.updated_at FROM sessions s JOIN session_continuity_bindings b ON b.session_id=s.id LEFT JOIN session_checkpoints c ON c.session_id=s.id WHERE b.workspace_key=? AND s.project=? AND ((c.payload IS NOT NULL AND (c.visibility='workspace' OR (s.id=? AND s.agent_id=?))) OR (c.session_id IS NULL AND s.id=? AND s.agent_id=? AND s.ended_at IS NOT NULL AND s.summary IS NOT NULL AND s.summary!='')`
 		args = []any{in.WorkspaceKey, in.BoundProjectID, in.SessionID, in.AgentID, in.SessionID, in.AgentID}
+		if in.SourceSessionID != "" {
+			query += ` OR (c.session_id IS NOT NULL AND c.payload IS NULL AND s.id=? AND s.agent_id=?)`
+			args = append(args, in.SessionID, in.AgentID)
+		}
+		query += `)`
+	} else if in.FixedProjectID != "" {
+		query = `SELECT s.id,s.ended_at,c.revision,c.updated_at FROM sessions s JOIN session_continuity_bindings b ON b.session_id=s.id LEFT JOIN session_checkpoints c ON c.session_id=s.id WHERE b.workspace_key=? AND s.agent_id=? AND s.project=? AND ((c.payload IS NOT NULL AND (c.visibility='workspace' OR (s.id=? AND s.agent_id=?))) OR (c.session_id IS NULL AND s.id=? AND s.agent_id=? AND s.ended_at IS NOT NULL AND s.summary IS NOT NULL AND s.summary!='')`
+		args = []any{in.WorkspaceKey, in.AgentID, in.FixedProjectID, in.SessionID, in.AgentID, in.SessionID, in.AgentID}
 		if in.SourceSessionID != "" {
 			query += ` OR (c.session_id IS NOT NULL AND c.payload IS NULL AND s.id=? AND s.agent_id=?)`
 			args = append(args, in.SessionID, in.AgentID)

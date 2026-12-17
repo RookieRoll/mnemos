@@ -482,7 +482,7 @@ func hashContent(t ObsType, parts ...string) string {
 
 // Get returns the full observation (also bumps access count via the store).
 func (s *Service) Get(ctx context.Context, id string) (*Observation, error) {
-	if !access.Bound(ctx) {
+	if !access.Bound(ctx) && !access.HasFixedScope(ctx) {
 		return s.store.Get(ctx, id)
 	}
 	reader, ok := s.store.(UntrackedGetter)
@@ -494,6 +494,9 @@ func (s *Service) Get(ctx context.Context, id string) (*Observation, error) {
 		return nil, err
 	}
 	if err := access.Enforce(ctx, o.AgentID, o.Project, access.Recall); err != nil {
+		if access.HasFixedScope(ctx) {
+			return nil, ErrNotFound
+		}
 		return nil, fmt.Errorf("memory: read scope denied: %w", err)
 	}
 	if err := s.store.BumpAccess(ctx, o.ID); err != nil {
@@ -535,7 +538,7 @@ func (s *Service) Invalidate(ctx context.Context, id string) error {
 }
 
 func (s *Service) authorizeIDs(ctx context.Context, capability access.Capability, ids ...string) error {
-	if !access.Bound(ctx) {
+	if !access.Bound(ctx) && !access.HasFixedScope(ctx) {
 		return nil
 	}
 	reader, ok := s.store.(UntrackedGetter)
@@ -548,6 +551,9 @@ func (s *Service) authorizeIDs(ctx context.Context, capability access.Capability
 			return err
 		}
 		if err := access.Enforce(ctx, o.AgentID, o.Project, capability); err != nil {
+			if access.HasFixedScope(ctx) {
+				return ErrNotFound
+			}
 			return fmt.Errorf("memory: scoped ID operation denied: %w", err)
 		}
 	}

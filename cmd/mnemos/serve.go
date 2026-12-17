@@ -132,6 +132,7 @@ func runServeWithHost(ctx context.Context, args []string, hostSession func(*http
 		Name:           "mnemos",
 		Version:        version.Version,
 		Profile:        cfg.MCP.Profile,
+		FixedAgentID:   cfg.MCP.FixedAgentID,
 		Memory:         mem,
 		Native:         nativeIndex,
 		Sessions:       sess,

@@ -38,7 +38,7 @@ func skillProject(sk Skill) string {
 }
 
 func scopeSkillRows(ctx context.Context, rows []Skill, capability access.Capability) []Skill {
-	if !access.Bound(ctx) {
+	if !access.Bound(ctx) && !access.HasFixedScope(ctx) {
 		return rows
 	}
 	subject, project, err := access.Scope(ctx, "", "", capability)
@@ -67,7 +67,7 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (*Skill, error) {
 	if err != nil {
 		return nil, fmt.Errorf("skill write scope denied: %w", err)
 	}
-	if access.Bound(ctx) {
+	if access.Bound(ctx) || access.HasFixedScope(ctx) {
 		_, project, _ := access.Scope(ctx, "", "", access.Write)
 		tag := projectTag(project)
 		found := false
@@ -126,7 +126,7 @@ func (s *Service) Match(ctx context.Context, in MatchInput) ([]Match, error) {
 		return nil, fmt.Errorf("skill match: query required")
 	}
 	rows, err := s.store.Match(ctx, in)
-	if err != nil || !access.Bound(ctx) {
+	if err != nil || (!access.Bound(ctx) && !access.HasFixedScope(ctx)) {
 		return rows, err
 	}
 	_, project, _ := access.Scope(ctx, "", "", access.Recall)
@@ -157,10 +157,13 @@ func (s *Service) Restore(ctx context.Context, sk *Skill) (bool, error) {
 // Get returns a skill by ID.
 func (s *Service) Get(ctx context.Context, id string) (*Skill, error) {
 	sk, err := s.store.Get(ctx, id)
-	if err != nil || !access.Bound(ctx) {
+	if err != nil || (!access.Bound(ctx) && !access.HasFixedScope(ctx)) {
 		return sk, err
 	}
 	if _, _, err := access.Scope(ctx, sk.AgentID, skillProject(*sk), access.Recall); err != nil {
+		if access.HasFixedScope(ctx) {
+			return nil, ErrNotFound
+		}
 		return nil, fmt.Errorf("skill read scope denied: %w", err)
 	}
 	return sk, nil
@@ -174,7 +177,7 @@ func (s *Service) List(ctx context.Context, agentID string) ([]Skill, error) {
 		return nil, fmt.Errorf("skill list scope denied: %w", err)
 	}
 	rows, err := s.store.List(ctx, agentID)
-	if err != nil || !access.Bound(ctx) {
+	if err != nil || (!access.Bound(ctx) && !access.HasFixedScope(ctx)) {
 		return rows, err
 	}
 	return scopeSkillRows(ctx, rows, access.Recall), nil
@@ -477,7 +480,7 @@ const stalenessHorizonDays = 90
 // (dashboards, "skills ranked by lift" registries, the MCP tool surface)
 // pick whichever weighting they want without recomputing from scratch.
 func (s *Service) Score(ctx context.Context, id string) (*ScoreReport, error) {
-	if access.Bound(ctx) {
+	if access.Bound(ctx) || access.HasFixedScope(ctx) {
 		if _, err := s.Get(ctx, id); err != nil {
 			return nil, err
 		}
@@ -526,7 +529,7 @@ func (s *Service) Score(ctx context.Context, id string) (*ScoreReport, error) {
 // RecordUse updates usage and effectiveness based on agent feedback. This is
 // how skills earn their rank position over time.
 func (s *Service) RecordUse(ctx context.Context, in FeedbackInput) error {
-	if access.Bound(ctx) {
+	if access.Bound(ctx) || access.HasFixedScope(ctx) {
 		sk, err := s.Get(ctx, in.ID)
 		if err != nil {
 			return err

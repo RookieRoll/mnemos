@@ -14,7 +14,17 @@ type evidenceCheckArgs struct {
 	Status        string `json:"status" jsonschema:"caller-reported unverified|matched|changed|unavailable; matched requires recorded fingerprint baseline"`
 }
 
-func (s *Server) handleEvidenceCheck(ctx context.Context, _ *mcpsdk.CallToolRequest, a evidenceCheckArgs) (*mcpsdk.CallToolResult, any, error) {
+func (s *Server) handleEvidenceCheck(ctx context.Context, req *mcpsdk.CallToolRequest, a evidenceCheckArgs) (*mcpsdk.CallToolResult, any, error) {
+	if err := s.validateCallAgentIDs(req); err != nil {
+		return nil, nil, err
+	}
+	if s.fixedAgentEnabled() {
+		project, err := s.fixedLookupProjectForCall(ctx, req)
+		if err != nil {
+			return nil, nil, err
+		}
+		ctx = s.withFixedScope(ctx, project)
+	}
 	out, err := s.cfg.Memory.CheckEvidence(ctx, memory.EvidenceCheckInput{ObservationID: a.ObservationID, EvidenceKey: a.EvidenceKey, Status: a.Status})
 	if err != nil {
 		return evolutionError(err)

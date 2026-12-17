@@ -316,6 +316,7 @@ func (s *Service) sample(ctx context.Context, w Workspace) WorkspaceState {
 // Context reads visible candidates from one SQLite snapshot; it never consumes or executes them.
 func (s *Service) Context(ctx context.Context, in ContextInput) (*ContextResult, error) {
 	identity, bound := access.IdentityFromContext(ctx)
+	fixedSubject, fixedProject, fixed := access.FixedScopeFromContext(ctx)
 	requestedAgent := in.AgentID
 	agent, err := normalizeScope(in.ProtocolVersion, in.AgentID, in.CWD, in.WorkspaceRoot)
 	if err != nil {
@@ -332,6 +333,14 @@ func (s *Service) Context(ctx context.Context, in ContextInput) (*ContextResult,
 			return nil, access.ErrDenied
 		}
 		agent = identity.SubjectID
+	} else if fixed {
+		if fixedSubject == "" || fixedProject == "" {
+			return nil, access.ErrDenied
+		}
+		if requestedAgent != "" && requestedAgent != fixedSubject {
+			return nil, access.ErrDenied
+		}
+		agent = fixedSubject
 	}
 	if err := validateContextOptions(in.SourceSessionID, in.Task, in.Limit, in.MaxBytes); err != nil {
 		return nil, err
@@ -352,6 +361,8 @@ func (s *Service) Context(ctx context.Context, in ContextInput) (*ContextResult,
 	scope := ReadScope{AgentID: agent, WorkspaceKey: w.Key, SessionID: in.SessionID, SourceSessionID: in.SourceSessionID, Task: in.Task, Limit: in.Limit}
 	if bound {
 		scope.BoundProjectID = identity.ProjectID
+	} else if fixed {
+		scope.FixedProjectID = fixedProject
 	}
 	snap, err := s.store.Read(ctx, scope)
 	if err != nil {

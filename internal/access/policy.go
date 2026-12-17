@@ -10,6 +10,32 @@ import (
 
 type contextKey struct{}
 
+// fixedScopeKey carries a standalone stdio fixed subject and project scope.
+type fixedScopeKey struct{}
+
+// fixedScope is the default ownership scope for standalone stdio requests.
+type fixedScope struct {
+	SubjectID string
+	ProjectID string
+}
+
+// WithFixedScope binds a standalone fixed subject/project scope to ctx.
+func WithFixedScope(ctx context.Context, subjectID, projectID string) context.Context {
+	return context.WithValue(ctx, fixedScopeKey{}, fixedScope{SubjectID: subjectID, ProjectID: projectID})
+}
+
+// FixedScopeFromContext returns the standalone fixed scope attached to ctx.
+func FixedScopeFromContext(ctx context.Context) (subjectID, projectID string, ok bool) {
+	fixed, ok := ctx.Value(fixedScopeKey{}).(fixedScope)
+	return fixed.SubjectID, fixed.ProjectID, ok
+}
+
+// HasFixedScope reports whether ctx carries a standalone fixed scope.
+func HasFixedScope(ctx context.Context) bool {
+	_, _, ok := FixedScopeFromContext(ctx)
+	return ok
+}
+
 // WithEffective binds a validated host policy to a request context. Only a
 // trusted adapter that loaded the policy may call this function.
 func WithEffective(ctx context.Context, effective Effective) context.Context {
@@ -51,6 +77,15 @@ func Enforce(ctx context.Context, subjectID, projectID string, capability Capabi
 func Scope(ctx context.Context, subjectID, projectID string, capability Capability) (string, string, error) {
 	effective, ok := ctx.Value(contextKey{}).(Effective)
 	if !ok {
+		if fixed, fixedOK := ctx.Value(fixedScopeKey{}).(fixedScope); fixedOK {
+			if fixed.SubjectID == "" || fixed.ProjectID == "" {
+				return "", "", ErrDenied
+			}
+			if (subjectID != "" && subjectID != fixed.SubjectID) || (projectID != "" && projectID != fixed.ProjectID) {
+				return "", "", ErrDenied
+			}
+			return fixed.SubjectID, fixed.ProjectID, nil
+		}
 		return subjectID, projectID, nil
 	}
 	if (subjectID != "" && subjectID != effective.Identity.SubjectID) ||

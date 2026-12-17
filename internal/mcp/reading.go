@@ -22,7 +22,19 @@ type getManyArgs struct {
 	MaxBytes           int      `json:"max_bytes,omitempty" jsonschema:"encoded selected observation JSON bytes, excluding status envelope; default 32768, maximum 262144"`
 }
 
-func (s *Server) handleGetMany(ctx context.Context, _ *mcpsdk.CallToolRequest, a getManyArgs) (*mcpsdk.CallToolResult, any, error) {
+func (s *Server) handleGetMany(ctx context.Context, req *mcpsdk.CallToolRequest, a getManyArgs) (*mcpsdk.CallToolResult, any, error) {
+	if err := s.applyFixedAgent(&a.AgentID); err != nil {
+		return nil, nil, err
+	}
+	if err := s.validateCallAgentIDs(req); err != nil {
+		return nil, nil, err
+	}
+	if s.fixedAgentEnabled() {
+		if strings.TrimSpace(a.Project) == "" {
+			return nil, nil, memory.ErrInvalidReadInput
+		}
+		ctx = s.withFixedScope(ctx, a.Project)
+	}
 	if len(a.IDs) < 1 || len(a.IDs) > 32 {
 		return nil, nil, memory.ErrInvalidReadInput
 	}
@@ -123,7 +135,19 @@ type neighborhoodArgs struct {
 	MaxBytes     int    `json:"max_bytes,omitempty" jsonschema:"encoded selected summary JSON bytes, excluding status envelope; default 32768, maximum 262144"`
 }
 
-func (s *Server) handleNeighborhood(ctx context.Context, _ *mcpsdk.CallToolRequest, a neighborhoodArgs) (*mcpsdk.CallToolResult, any, error) {
+func (s *Server) handleNeighborhood(ctx context.Context, req *mcpsdk.CallToolRequest, a neighborhoodArgs) (*mcpsdk.CallToolResult, any, error) {
+	if err := s.applyFixedAgent(&a.AgentID); err != nil {
+		return nil, nil, err
+	}
+	if err := s.validateCallAgentIDs(req); err != nil {
+		return nil, nil, err
+	}
+	if s.fixedAgentEnabled() {
+		if strings.TrimSpace(a.Project) == "" {
+			return nil, nil, memory.ErrInvalidReadInput
+		}
+		ctx = s.withFixedScope(ctx, a.Project)
+	}
 	in := memory.NeighborhoodInput{ID: a.ID, Project: a.Project, AgentID: a.AgentID, Before: a.Before, After: a.After, IncludeRaw: a.IncludeRaw, IncludeStale: a.IncludeStale, MaxBytes: a.MaxBytes}
 	if t, err := parseTime(a.AsOf); err != nil {
 		return nil, nil, err

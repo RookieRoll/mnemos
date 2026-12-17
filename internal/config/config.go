@@ -105,9 +105,10 @@ type WorkspaceDiagnosticsConfig struct {
 	Timeout       string `toml:"timeout"`
 }
 
-// MCPConfig selects the fixed MCP tool profile at server startup.
+// MCPConfig selects the fixed MCP tool profile and optional standalone stdio agent identity.
 type MCPConfig struct {
-	Profile string `toml:"profile"`
+	Profile      string `toml:"profile"`
+	FixedAgentID string `toml:"fixed_agent_id"`
 }
 
 // AccessConfig sets independent capabilities for newly host-bound sessions.
@@ -511,6 +512,9 @@ func validate(cfg Config) error {
 	case "core", "maintenance":
 	default:
 		return fmt.Errorf("config: mcp.profile must be 'core' or 'maintenance', got %q", cfg.MCP.Profile)
+	}
+	if cfg.Access.Managed && cfg.MCP.FixedAgentID != "" {
+		return errors.New("config: mcp.fixed_agent_id cannot be set with access.managed = true")
 	}
 	if cfg.Maintenance.Interval <= 0 || cfg.Maintenance.MaxPassDuration <= 0 || cfg.Maintenance.LeaseDuration <= 0 || cfg.Maintenance.RenewInterval <= 0 {
 		return errors.New("config: maintenance durations must be positive")

@@ -61,6 +61,19 @@ func (s *Server) readCurrentSession(ctx context.Context, req *mcpsdk.ReadResourc
 		if err == nil && (sess.AgentID != identity.SubjectID || sess.Project != identity.ProjectID) {
 			return nil, access.ErrDenied
 		}
+	} else if s.fixedAgentEnabled() {
+		project, lookupErr := s.fixedLookupProject(ctx, req.Session)
+		if lookupErr != nil {
+			return resourceJSON(req.Params.URI, map[string]any{"session": nil})
+		}
+		if id := s.currentSession(req.Session); id != "" {
+			sess, err = s.cfg.Sessions.Get(ctx, id)
+		} else {
+			sess, err = s.cfg.Sessions.Resolve(ctx, "", project)
+		}
+		if err == nil && (sess.AgentID != s.cfg.FixedAgentID || sess.Project != project) {
+			sess, err = nil, session.ErrNotFound
+		}
 	} else if s.cfg.DefaultProject != "" {
 		sess, err = s.cfg.Sessions.Resolve(ctx, "", s.cfg.DefaultProject)
 	} else {
@@ -76,6 +89,13 @@ func (s *Server) readCurrentSession(ctx context.Context, req *mcpsdk.ReadResourc
 }
 
 func (s *Server) readSkillsIndex(ctx context.Context, req *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
+	if s.fixedAgentEnabled() {
+		project, err := s.fixedLookupProject(ctx, req.Session)
+		if err != nil {
+			return nil, err
+		}
+		ctx = s.withFixedScope(ctx, project)
+	}
 	list, err := s.cfg.Skills.List(ctx, "")
 	if err != nil {
 		return nil, err
@@ -99,7 +119,7 @@ func (s *Server) readSkillsIndex(ctx context.Context, req *mcpsdk.ReadResourceRe
 // formatter the mnemos_stats tool uses, so neither surface can derive a
 // statistic the other disagrees with.
 func (s *Server) readStats(ctx context.Context, req *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
-	if access.Bound(ctx) {
+	if access.Bound(ctx) || s.fixedAgentEnabled() {
 		return nil, access.ErrDenied
 	}
 	st, err := s.cfg.Memory.Stats(ctx)

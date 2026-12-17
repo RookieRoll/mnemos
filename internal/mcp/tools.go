@@ -16,6 +16,7 @@ import (
 	"github.com/polyxmedia/mnemos/internal/memory"
 	"github.com/polyxmedia/mnemos/internal/native"
 	"github.com/polyxmedia/mnemos/internal/prewarm"
+	"github.com/polyxmedia/mnemos/internal/project"
 	"github.com/polyxmedia/mnemos/internal/rumination"
 	"github.com/polyxmedia/mnemos/internal/session"
 	"github.com/polyxmedia/mnemos/internal/skills"
@@ -305,12 +306,25 @@ type saveArgs struct {
 	Cues             []string           `json:"cues,omitempty" jsonschema:"optional action triggers such as cmd:git commit or path:**/migrations/*.sql"`
 }
 
-func (s *Server) handleSave(ctx context.Context, _ *mcpsdk.CallToolRequest, a saveArgs) (*mcpsdk.CallToolResult, any, error) {
+func (s *Server) handleSave(ctx context.Context, req *mcpsdk.CallToolRequest, a saveArgs) (*mcpsdk.CallToolResult, any, error) {
+	if err := s.applyFixedAgent(&a.AgentID); err != nil {
+		return nil, nil, err
+	}
+	if err := s.validateCallAgentIDs(req); err != nil {
+		return nil, nil, err
+	}
+	project, err := s.fixedResolvedProject(a.Project, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	if s.fixedAgentEnabled() {
+		ctx = s.withFixedScope(ctx, project)
+	}
 	in := memory.SaveInput{
 		Title: a.Title, Content: a.Content, Type: memory.ObsType(a.Type),
 		TopicKey: a.TopicKey, ReplacesID: a.ReplacesID, UnpinReplacement: a.UnpinReplacement, Evidence: toEvidence(a.Evidence),
 		Tags: a.Tags, Importance: a.Importance, TTLDays: a.TTLDays,
-		AgentID: a.AgentID, Project: s.writeProject(a.Project), SessionID: a.SessionID, EventKey: a.EventKey,
+		AgentID: a.AgentID, Project: project, SessionID: a.SessionID, EventKey: a.EventKey,
 		Rationale:   a.Rationale,
 		SourceKind:  memory.SourceKind(a.SourceKind),
 		TrustTier:   memory.TrustTier(a.TrustTier),
@@ -364,10 +378,22 @@ type searchArgs struct {
 	AsOf               string   `json:"as_of,omitempty"`
 }
 
-func (s *Server) handleSearch(ctx context.Context, _ *mcpsdk.CallToolRequest, a searchArgs) (*mcpsdk.CallToolResult, any, error) {
+func (s *Server) handleSearch(ctx context.Context, req *mcpsdk.CallToolRequest, a searchArgs) (*mcpsdk.CallToolResult, any, error) {
+	if err := s.applyFixedAgent(&a.AgentID); err != nil {
+		return nil, nil, err
+	}
+	if err := s.validateCallAgentIDs(req); err != nil {
+		return nil, nil, err
+	}
 	project := a.Project
 	if project == "" {
 		project = s.cfg.DefaultProject
+	}
+	if s.fixedAgentEnabled() {
+		if strings.TrimSpace(project) == "" {
+			return nil, nil, fmt.Errorf("%w: project is required", errFixedScopeUnavailable)
+		}
+		ctx = s.withFixedScope(ctx, project)
 	}
 	in := memory.SearchInput{
 		Query: a.Query, Type: memory.ObsType(a.Type), Tags: a.Tags, TopicKey: a.TopicKey,
@@ -430,7 +456,17 @@ type idArgs struct {
 	ID string `json:"id"`
 }
 
-func (s *Server) handleGet(ctx context.Context, _ *mcpsdk.CallToolRequest, a idArgs) (*mcpsdk.CallToolResult, any, error) {
+func (s *Server) handleGet(ctx context.Context, req *mcpsdk.CallToolRequest, a idArgs) (*mcpsdk.CallToolResult, any, error) {
+	if err := s.validateCallAgentIDs(req); err != nil {
+		return nil, nil, err
+	}
+	if s.fixedAgentEnabled() {
+		project, err := s.fixedLookupProjectForCall(ctx, req)
+		if err != nil {
+			return nil, nil, err
+		}
+		ctx = s.withFixedScope(ctx, project)
+	}
 	o, err := s.cfg.Memory.Get(ctx, a.ID)
 	if err != nil {
 		if errors.Is(err, memory.ErrNotFound) {
@@ -441,7 +477,17 @@ func (s *Server) handleGet(ctx context.Context, _ *mcpsdk.CallToolRequest, a idA
 	return jsonResult(o)
 }
 
-func (s *Server) handleDelete(ctx context.Context, _ *mcpsdk.CallToolRequest, a idArgs) (*mcpsdk.CallToolResult, any, error) {
+func (s *Server) handleDelete(ctx context.Context, req *mcpsdk.CallToolRequest, a idArgs) (*mcpsdk.CallToolResult, any, error) {
+	if err := s.validateCallAgentIDs(req); err != nil {
+		return nil, nil, err
+	}
+	if s.fixedAgentEnabled() {
+		project, err := s.fixedLookupProjectForCall(ctx, req)
+		if err != nil {
+			return nil, nil, err
+		}
+		ctx = s.withFixedScope(ctx, project)
+	}
 	if err := s.cfg.Memory.Delete(ctx, a.ID); err != nil {
 		return nil, nil, err
 	}
@@ -454,7 +500,17 @@ type linkArgs struct {
 	LinkType string `json:"link_type" jsonschema:"related|caused_by|supersedes|contradicts|refines"`
 }
 
-func (s *Server) handleLink(ctx context.Context, _ *mcpsdk.CallToolRequest, a linkArgs) (*mcpsdk.CallToolResult, any, error) {
+func (s *Server) handleLink(ctx context.Context, req *mcpsdk.CallToolRequest, a linkArgs) (*mcpsdk.CallToolResult, any, error) {
+	if err := s.validateCallAgentIDs(req); err != nil {
+		return nil, nil, err
+	}
+	if s.fixedAgentEnabled() {
+		project, err := s.fixedLookupProjectForCall(ctx, req)
+		if err != nil {
+			return nil, nil, err
+		}
+		ctx = s.withFixedScope(ctx, project)
+	}
 	if err := s.cfg.Memory.Link(ctx, a.SourceID, a.TargetID, memory.LinkType(a.LinkType)); err != nil {
 		return evolutionError(err)
 	}
@@ -480,6 +536,12 @@ func (s *Server) handleSessionStart(ctx context.Context, req *mcpsdk.CallToolReq
 				return continuityError(err)
 			}
 		}
+		if err := s.applyFixedAgent(&a.AgentID, &a.Continuity.AgentID); err != nil {
+			return continuityFixedConflict()
+		}
+		if err := s.validateCallAgentIDs(req); err != nil {
+			return continuityFixedConflict()
+		}
 		in := *a.Continuity
 		if a.AgentID != "" {
 			in.AgentID = a.AgentID
@@ -489,6 +551,22 @@ func (s *Server) handleSessionStart(ctx context.Context, req *mcpsdk.CallToolReq
 		}
 		if a.Goal != "" {
 			in.Goal = a.Goal
+		}
+		if s.fixedAgentEnabled() {
+			if in.Project == "" {
+				if w, rerr := (continuity.LocalResolver{}).Resolve(ctx, in.CWD, in.WorkspaceRoot); rerr == nil {
+					home, _ := os.UserHomeDir()
+					in.Project = project.Resolve("", w.Root, home)
+					if strings.TrimSpace(in.Project) == "" {
+						return continuityFixedUnavailable()
+					}
+				}
+			} else if strings.TrimSpace(in.Project) == "" {
+				return continuityFixedUnavailable()
+			}
+			if strings.TrimSpace(in.Project) != "" {
+				ctx = s.withFixedScope(ctx, in.Project)
+			}
 		}
 		if s.cfg.Access != nil {
 			if req == nil || req.Session == nil || s.cfg.HostPolicy == nil || !s.cfg.Flow.BindsHostPolicy() {
@@ -518,7 +596,19 @@ func (s *Server) handleSessionStart(ctx context.Context, req *mcpsdk.CallToolReq
 			Prewarm: out.Prewarm, ContinuityRefs: out.ContinuityRefs,
 		})
 	}
-	project := s.writeProject(a.Project)
+	if err := s.applyFixedAgent(&a.AgentID); err != nil {
+		return nil, nil, err
+	}
+	if err := s.validateCallAgentIDs(req); err != nil {
+		return nil, nil, err
+	}
+	project, err := s.fixedResolvedProject(a.Project, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	if s.fixedAgentEnabled() {
+		ctx = s.withFixedScope(ctx, project)
+	}
 	flow := s.cfg.Flow
 	if flow == nil {
 		return nil, nil, fmt.Errorf("mcp: task-session flow unavailable")
@@ -665,6 +755,14 @@ func (s *Server) handleSessionEnd(ctx context.Context, req *mcpsdk.CallToolReque
 	if s.cfg.Sessions == nil {
 		return nil, nil, fmt.Errorf("mcp: session service unavailable")
 	}
+	if err := s.validateCallAgentIDs(req); err != nil {
+		return nil, nil, err
+	}
+	if s.fixedAgentEnabled() {
+		if _, err := s.verifyFixedSession(ctx, req, a.SessionID); err != nil {
+			return sessionNotOwnedResult(&session.NotOwnedError{SessionID: a.SessionID})
+		}
+	}
 	inv := s.sessionEndInvocation(ctx)
 	inv.HostSessionID = a.HostSessionID
 	if req != nil {
@@ -785,13 +883,30 @@ type contextArgs struct {
 	Goal      string `json:"goal,omitempty"`
 }
 
-func (s *Server) handleContext(ctx context.Context, _ *mcpsdk.CallToolRequest, a contextArgs) (*mcpsdk.CallToolResult, any, error) {
+func (s *Server) handleContext(ctx context.Context, req *mcpsdk.CallToolRequest, a contextArgs) (*mcpsdk.CallToolResult, any, error) {
+	if err := s.applyFixedAgent(&a.AgentID); err != nil {
+		return nil, nil, err
+	}
+	if err := s.validateCallAgentIDs(req); err != nil {
+		return nil, nil, err
+	}
 	if a.Mode == "recovery" {
 		if a.SessionID == "" {
 			return nil, nil, fmt.Errorf("recovery mode requires session_id")
 		}
 		if s.cfg.Flow == nil || s.cfg.Prewarm == nil {
 			return nil, nil, fmt.Errorf("recovery unavailable: prewarm service not wired")
+		}
+		if s.fixedAgentEnabled() {
+			sess, err := s.verifyFixedSession(ctx, req, a.SessionID)
+			if err != nil {
+				return nil, nil, err
+			}
+			if a.Project != "" && a.Project != sess.Project {
+				return nil, nil, errFixedScopeUnavailable
+			}
+			a.Project = sess.Project
+			ctx = s.withFixedScope(ctx, a.Project)
 		}
 		block, err := s.cfg.Flow.Compose(ctx, prewarm.Request{
 			Mode:      prewarm.ModeCompactionRecovery,
@@ -818,9 +933,18 @@ func (s *Server) handleContext(ctx context.Context, _ *mcpsdk.CallToolRequest, a
 	if a.Query == "" {
 		return nil, nil, fmt.Errorf("query is required when mode != 'recovery'")
 	}
+	project := a.Project
+	if s.fixedAgentEnabled() {
+		resolved, err := s.fixedResolvedProject(project, false)
+		if err != nil {
+			return nil, nil, err
+		}
+		project = resolved
+		ctx = s.withFixedScope(ctx, project)
+	}
 	block, err := s.cfg.Memory.Context(ctx, memory.ContextInput{
 		Query: a.Query, MaxTokens: a.MaxTokens,
-		AgentID: a.AgentID, Project: a.Project,
+		AgentID: a.AgentID, Project: project,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -842,12 +966,38 @@ type premortemArgs struct {
 	MaxTokens int    `json:"max_tokens,omitempty" jsonschema:"budget for the returned block; default 800"`
 }
 
-func (s *Server) handlePremortem(ctx context.Context, _ *mcpsdk.CallToolRequest, a premortemArgs) (*mcpsdk.CallToolResult, any, error) {
+func (s *Server) handlePremortem(ctx context.Context, req *mcpsdk.CallToolRequest, a premortemArgs) (*mcpsdk.CallToolResult, any, error) {
 	if strings.TrimSpace(a.Plan) == "" {
 		return nil, nil, fmt.Errorf("plan is required")
 	}
+	if err := s.applyFixedAgent(&a.AgentID); err != nil {
+		return nil, nil, err
+	}
+	if err := s.validateCallAgentIDs(req); err != nil {
+		return nil, nil, err
+	}
 	if s.cfg.Flow == nil || s.cfg.Prewarm == nil {
 		return nil, nil, fmt.Errorf("premortem unavailable: prewarm service not wired")
+	}
+	if s.fixedAgentEnabled() {
+		if a.SessionID != "" {
+			sess, err := s.verifyFixedSession(ctx, req, a.SessionID)
+			if err != nil {
+				return nil, nil, err
+			}
+			if a.Project != "" && a.Project != sess.Project {
+				return nil, nil, errFixedScopeUnavailable
+			}
+			if a.Project == "" {
+				a.Project = sess.Project
+			}
+		}
+		project, err := s.fixedResolvedProject(a.Project, false)
+		if err != nil {
+			return nil, nil, err
+		}
+		a.Project = project
+		ctx = s.withFixedScope(ctx, project)
 	}
 	maxTokens := a.MaxTokens
 	if maxTokens <= 0 {
@@ -890,7 +1040,17 @@ type pinArgs struct {
 	Pinned bool   `json:"pinned" jsonschema:"true to pin as core memory, false to unpin"`
 }
 
-func (s *Server) handlePin(ctx context.Context, _ *mcpsdk.CallToolRequest, a pinArgs) (*mcpsdk.CallToolResult, any, error) {
+func (s *Server) handlePin(ctx context.Context, req *mcpsdk.CallToolRequest, a pinArgs) (*mcpsdk.CallToolResult, any, error) {
+	if err := s.validateCallAgentIDs(req); err != nil {
+		return nil, nil, err
+	}
+	if s.fixedAgentEnabled() {
+		project, err := s.fixedLookupProjectForCall(ctx, req)
+		if err != nil {
+			return nil, nil, err
+		}
+		ctx = s.withFixedScope(ctx, project)
+	}
 	o, err := s.cfg.Memory.Pin(ctx, a.ID, a.Pinned)
 	if err != nil {
 		if errors.Is(err, memory.ErrNotFound) {
@@ -914,7 +1074,17 @@ type promoteArgs struct {
 	WhyBetter string `json:"why_better" jsonschema:"one sentence: what concrete signal justifies the tier change (min 16 chars)"`
 }
 
-func (s *Server) handlePromote(ctx context.Context, _ *mcpsdk.CallToolRequest, a promoteArgs) (*mcpsdk.CallToolResult, any, error) {
+func (s *Server) handlePromote(ctx context.Context, req *mcpsdk.CallToolRequest, a promoteArgs) (*mcpsdk.CallToolResult, any, error) {
+	if err := s.validateCallAgentIDs(req); err != nil {
+		return nil, nil, err
+	}
+	if s.fixedAgentEnabled() {
+		project, err := s.fixedLookupProjectForCall(ctx, req)
+		if err != nil {
+			return nil, nil, err
+		}
+		ctx = s.withFixedScope(ctx, project)
+	}
 	if err := s.cfg.Memory.Promote(ctx, memory.PromoteInput{
 		ID: a.ID, ToTier: memory.TrustTier(a.ToTier), WhyBetter: a.WhyBetter,
 	}); err != nil {
@@ -947,7 +1117,20 @@ type correctArgs struct {
 	Cues           []string `json:"cues,omitempty" jsonschema:"optional command/path action triggers"`
 }
 
-func (s *Server) handleCorrect(ctx context.Context, _ *mcpsdk.CallToolRequest, a correctArgs) (*mcpsdk.CallToolResult, any, error) {
+func (s *Server) handleCorrect(ctx context.Context, req *mcpsdk.CallToolRequest, a correctArgs) (*mcpsdk.CallToolResult, any, error) {
+	if err := s.applyFixedAgent(&a.AgentID); err != nil {
+		return nil, nil, err
+	}
+	if err := s.validateCallAgentIDs(req); err != nil {
+		return nil, nil, err
+	}
+	project, err := s.fixedResolvedProject(a.Project, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	if s.fixedAgentEnabled() {
+		ctx = s.withFixedScope(ctx, project)
+	}
 	importance := a.Importance
 	if importance == 0 {
 		importance = 8
@@ -961,7 +1144,7 @@ func (s *Server) handleCorrect(ctx context.Context, _ *mcpsdk.CallToolRequest, a
 	res, err := s.cfg.Memory.Save(ctx, memory.SaveInput{
 		Title: a.Title, Content: content, Type: memory.TypeCorrection,
 		Tags: a.Tags, Importance: importance,
-		AgentID: a.AgentID, Project: s.writeProject(a.Project), SessionID: a.SessionID, EventKey: a.EventKey,
+		AgentID: a.AgentID, Project: project, SessionID: a.SessionID, EventKey: a.EventKey,
 		Structured: structuredJSON,
 		Cues:       a.Cues,
 	})
@@ -985,14 +1168,27 @@ type conventionArgs struct {
 	Cues      []string `json:"cues,omitempty" jsonschema:"optional command/path action triggers"`
 }
 
-func (s *Server) handleConvention(ctx context.Context, _ *mcpsdk.CallToolRequest, a conventionArgs) (*mcpsdk.CallToolResult, any, error) {
+func (s *Server) handleConvention(ctx context.Context, req *mcpsdk.CallToolRequest, a conventionArgs) (*mcpsdk.CallToolResult, any, error) {
+	if err := s.applyFixedAgent(&a.AgentID); err != nil {
+		return nil, nil, err
+	}
+	if err := s.validateCallAgentIDs(req); err != nil {
+		return nil, nil, err
+	}
+	project, err := s.fixedResolvedProject(a.Project, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	if s.fixedAgentEnabled() {
+		ctx = s.withFixedScope(ctx, project)
+	}
 	content := a.Rule
 	if a.Example != "" {
 		content += "\n\nExample:\n" + a.Example
 	}
 	res, err := s.cfg.Memory.Save(ctx, memory.SaveInput{
 		Title: a.Title, Content: content, Type: memory.TypeConvention,
-		Tags: a.Tags, Project: s.writeProject(a.Project), AgentID: a.AgentID, EventKey: a.EventKey,
+		Tags: a.Tags, Project: project, AgentID: a.AgentID, EventKey: a.EventKey,
 		Importance: 8, Rationale: a.Rationale,
 		Cues: a.Cues,
 	})
@@ -1029,8 +1225,21 @@ func (s *Server) handleTouch(ctx context.Context, req *mcpsdk.CallToolRequest, a
 	if s.cfg.Touches == nil {
 		return nil, nil, fmt.Errorf("touch store not wired")
 	}
+	if err := s.applyFixedAgent(&a.AgentID); err != nil {
+		return nil, nil, err
+	}
+	if err := s.validateCallAgentIDs(req); err != nil {
+		return nil, nil, err
+	}
+	project := s.writeProject(a.Project)
+	if s.fixedAgentEnabled() {
+		if strings.TrimSpace(project) == "" {
+			return nil, nil, fmt.Errorf("%w: project is required", errFixedScopeUnavailable)
+		}
+		ctx = s.withFixedScope(ctx, project)
+	}
 	var err error
-	a.AgentID, a.Project, err = access.Scope(ctx, a.AgentID, s.writeProject(a.Project), access.Touch)
+	a.AgentID, a.Project, err = access.Scope(ctx, a.AgentID, project, access.Touch)
 	if err != nil {
 		return nil, nil, fmt.Errorf("mcp: touch scope denied: %w", err)
 	}
@@ -1057,7 +1266,20 @@ type skillMatchArgs struct {
 	Limit   int      `json:"limit,omitempty"`
 }
 
-func (s *Server) handleSkillMatch(ctx context.Context, _ *mcpsdk.CallToolRequest, a skillMatchArgs) (*mcpsdk.CallToolResult, any, error) {
+func (s *Server) handleSkillMatch(ctx context.Context, req *mcpsdk.CallToolRequest, a skillMatchArgs) (*mcpsdk.CallToolResult, any, error) {
+	if err := s.applyFixedAgent(&a.AgentID); err != nil {
+		return nil, nil, err
+	}
+	if err := s.validateCallAgentIDs(req); err != nil {
+		return nil, nil, err
+	}
+	if s.fixedAgentEnabled() {
+		project, err := s.fixedLookupProjectForCall(ctx, req)
+		if err != nil {
+			return nil, nil, err
+		}
+		ctx = s.withFixedScope(ctx, project)
+	}
 	matches, err := s.cfg.Skills.Match(ctx, skills.MatchInput{
 		Query: a.Query, Tags: a.Tags, AgentID: a.AgentID, Limit: a.Limit,
 	})
@@ -1087,7 +1309,20 @@ type skillSaveArgs struct {
 	AgentID        string   `json:"agent_id,omitempty"`
 }
 
-func (s *Server) handleSkillSave(ctx context.Context, _ *mcpsdk.CallToolRequest, a skillSaveArgs) (*mcpsdk.CallToolResult, any, error) {
+func (s *Server) handleSkillSave(ctx context.Context, req *mcpsdk.CallToolRequest, a skillSaveArgs) (*mcpsdk.CallToolResult, any, error) {
+	if err := s.applyFixedAgent(&a.AgentID); err != nil {
+		return nil, nil, err
+	}
+	if err := s.validateCallAgentIDs(req); err != nil {
+		return nil, nil, err
+	}
+	if s.fixedAgentEnabled() {
+		project, err := s.fixedLookupProjectForCall(ctx, req)
+		if err != nil {
+			return nil, nil, err
+		}
+		ctx = s.withFixedScope(ctx, project)
+	}
 	sk, err := s.cfg.Skills.Save(ctx, skills.SaveInput{
 		AgentID: a.AgentID, Name: a.Name, Description: a.Description,
 		Procedure: a.Procedure, Pitfalls: a.Pitfalls, Tags: a.Tags,
@@ -1103,7 +1338,17 @@ type skillScoreArgs struct {
 	ID string `json:"id" jsonschema:"the skill ID returned by skill_save or skill_match"`
 }
 
-func (s *Server) handleSkillScore(ctx context.Context, _ *mcpsdk.CallToolRequest, a skillScoreArgs) (*mcpsdk.CallToolResult, any, error) {
+func (s *Server) handleSkillScore(ctx context.Context, req *mcpsdk.CallToolRequest, a skillScoreArgs) (*mcpsdk.CallToolResult, any, error) {
+	if err := s.validateCallAgentIDs(req); err != nil {
+		return nil, nil, err
+	}
+	if s.fixedAgentEnabled() {
+		project, err := s.fixedLookupProjectForCall(ctx, req)
+		if err != nil {
+			return nil, nil, err
+		}
+		ctx = s.withFixedScope(ctx, project)
+	}
 	rep, err := s.cfg.Skills.Score(ctx, a.ID)
 	if err != nil {
 		return nil, nil, err
@@ -1128,7 +1373,7 @@ type statsArgs struct{}
 // handleStats renders the typed statistics value through statsView, the same
 // formatter the mnemos://stats resource uses: one derivation, two surfaces.
 func (s *Server) handleStats(ctx context.Context, _ *mcpsdk.CallToolRequest, _ statsArgs) (*mcpsdk.CallToolResult, any, error) {
-	if access.Bound(ctx) {
+	if access.Bound(ctx) || s.fixedAgentEnabled() {
 		return nil, nil, access.ErrDenied
 	}
 	st, err := s.cfg.Memory.Stats(ctx)
@@ -1145,7 +1390,7 @@ type ruminateListArgs struct {
 }
 
 func (s *Server) handleRuminateList(ctx context.Context, _ *mcpsdk.CallToolRequest, a ruminateListArgs) (*mcpsdk.CallToolResult, any, error) {
-	if access.Bound(ctx) {
+	if access.Bound(ctx) || s.fixedAgentEnabled() {
 		return nil, nil, access.ErrDenied
 	}
 	list, err := s.cfg.Rumination.Pending(ctx, a.Limit)
@@ -1181,7 +1426,7 @@ type ruminatePackArgs struct {
 }
 
 func (s *Server) handleRuminatePack(ctx context.Context, _ *mcpsdk.CallToolRequest, a ruminatePackArgs) (*mcpsdk.CallToolResult, any, error) {
-	if access.Bound(ctx) {
+	if access.Bound(ctx) || s.fixedAgentEnabled() {
 		return nil, nil, access.ErrDenied
 	}
 	if a.ID == "" {
@@ -1214,7 +1459,7 @@ type ruminateResolveArgs struct {
 }
 
 func (s *Server) handleRuminateResolve(ctx context.Context, _ *mcpsdk.CallToolRequest, a ruminateResolveArgs) (*mcpsdk.CallToolResult, any, error) {
-	if access.Bound(ctx) {
+	if access.Bound(ctx) || s.fixedAgentEnabled() {
 		return nil, nil, access.ErrDenied
 	}
 	if err := s.cfg.Rumination.ResolveDecision(ctx, a.ID, a.ResolvedBy, a.WhyBetter); err != nil {
@@ -1237,7 +1482,7 @@ type ruminateDismissArgs struct {
 }
 
 func (s *Server) handleRuminateDismiss(ctx context.Context, _ *mcpsdk.CallToolRequest, a ruminateDismissArgs) (*mcpsdk.CallToolResult, any, error) {
-	if access.Bound(ctx) {
+	if access.Bound(ctx) || s.fixedAgentEnabled() {
 		return nil, nil, access.ErrDenied
 	}
 	if err := s.cfg.Rumination.DismissDecision(ctx, a.ID, a.Reason); err != nil {

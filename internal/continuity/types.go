@@ -232,7 +232,10 @@ type ReadScope struct {
 	// BoundProjectID restricts visibility for managed trusted bindings: same
 	// project/workspace, owner-private sources only for the exact current
 	// session, and workspace-published checkpoints as explicit shares.
-	BoundProjectID  string
+	BoundProjectID string
+	// FixedProjectID restricts standalone fixed-agent reads to one project
+	// while preserving unbound same-agent workspace sharing.
+	FixedProjectID  string
 	SessionID       string
 	SourceSessionID string
 	// Task filters the full candidate set exactly; explicit source reads ignore it.

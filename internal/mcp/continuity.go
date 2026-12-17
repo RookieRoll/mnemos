@@ -117,6 +117,17 @@ func (s *Server) handleCheckpoint(ctx context.Context, req *mcpsdk.CallToolReque
 			return continuityError(err)
 		}
 	}
+	if err := s.applyFixedAgent(&in.AgentID); err != nil {
+		return continuityFixedConflict()
+	}
+	if err := s.validateCallAgentIDs(req); err != nil {
+		return continuityFixedConflict()
+	}
+	if s.fixedAgentEnabled() {
+		if _, err := s.verifyFixedSession(ctx, req, in.SessionID); err != nil {
+			return continuityFixedUnavailable()
+		}
+	}
 	if err := validateBoundContinuity(ctx, in.AgentID, in.SessionID, in.CWD, in.WorkspaceRoot); err != nil {
 		return continuityError(err)
 	}
@@ -138,6 +149,19 @@ func (s *Server) handleResumeContext(ctx context.Context, req *mcpsdk.CallToolRe
 		if err := continuity.DecodeJSON(req.Params.Arguments, &in); err != nil {
 			return continuityError(err)
 		}
+	}
+	if err := s.applyFixedAgent(&in.AgentID); err != nil {
+		return continuityFixedConflict()
+	}
+	if err := s.validateCallAgentIDs(req); err != nil {
+		return continuityFixedConflict()
+	}
+	if s.fixedAgentEnabled() {
+		sess, err := s.verifyFixedSession(ctx, req, in.SessionID)
+		if err != nil {
+			return continuityFixedUnavailable()
+		}
+		ctx = s.withFixedScope(ctx, sess.Project)
 	}
 	if err := validateBoundContinuity(ctx, in.AgentID, in.SessionID, in.CWD, in.WorkspaceRoot); err != nil {
 		return continuityError(err)
