@@ -10,6 +10,7 @@ import (
 	"sort"
 	"unicode/utf8"
 
+	"github.com/polyxmedia/mnemos/internal/access"
 	"github.com/polyxmedia/mnemos/internal/continuity"
 )
 
@@ -50,6 +51,105 @@ func (s *continuityStore) Open(ctx context.Context, in continuity.OpenRecord) (*
 		return nil, fmt.Errorf("storage: commit continuity open: %w", err)
 	}
 	return result, nil
+}
+
+// LookupOpen returns the persisted binding and session state for replay checks.
+func (s *continuityStore) LookupOpen(ctx context.Context, in continuity.OpenRecord) (*continuity.OpenState, error) {
+	return lookupContinuityOpen(ctx, s.db, in)
+}
+
+type rowQuerier interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func lookupContinuityOpen(ctx context.Context, q rowQuerier, in continuity.OpenRecord) (*continuity.OpenState, error) {
+	var st continuity.OpenState
+	var project sql.NullString
+	var ended sql.NullTime
+	err := q.QueryRowContext(ctx, `SELECT b.session_id,b.agent_id,b.workspace_key,b.workspace_root,b.harness_kind,b.start_key,b.start_request_hash,s.project,s.status,s.started_at,s.ended_at
+FROM session_continuity_bindings b JOIN sessions s ON s.id=b.session_id
+WHERE b.agent_id=? AND b.workspace_key=? AND b.harness_kind=? AND b.start_key=?`, in.Input.AgentID, in.Workspace.Key, in.Input.HarnessKind, in.Input.StartKey).Scan(
+		&st.SessionID, &st.AgentID, &st.WorkspaceKey, &st.WorkspaceRoot, &st.HarnessKind, &st.StartKey, &st.RequestHash,
+		&project, &st.Status, &st.StartedAt, &ended)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("storage: lookup continuity start: %w", err)
+	}
+	st.Project = project.String
+	st.Ended = ended.Valid
+	return &st, nil
+}
+
+// OpenManaged commits a new continuity session, binding and policy atomically,
+// or verifies an idempotent replay without writing anything.
+func (s *continuityStore) OpenManaged(ctx context.Context, in continuity.OpenRecord, policy access.Policy) (*continuity.OpenResult, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("storage: begin managed continuity open: %w", err)
+	}
+	defer tx.Rollback()
+	existing, err := lookupContinuityOpen(ctx, tx, in)
+	if err != nil {
+		return nil, err
+	}
+	if existing != nil {
+		if existing.RequestHash != in.RequestHash || existing.Ended || existing.Status != "ok" ||
+			existing.AgentID != in.Input.AgentID || existing.Project != in.Input.Project ||
+			existing.WorkspaceKey != in.Workspace.Key || existing.WorkspaceRoot != in.Workspace.Root ||
+			existing.HarnessKind != in.Input.HarnessKind || existing.StartKey != in.Input.StartKey {
+			return nil, continuity.ErrConflict
+		}
+		// A candidate policy cannot authorize an already existing replay identity.
+		if policy.Identity.SessionID != existing.SessionID {
+			return nil, continuity.ErrConflict
+		}
+		stored, err := scanAccessPolicy(tx.QueryRowContext(ctx, `SELECT `+accessPolicyColumns+` FROM session_access_policies WHERE session_id=?`, existing.SessionID))
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, access.ErrDenied
+		}
+		if err != nil {
+			return nil, fmt.Errorf("storage: load managed continuity policy: %w", err)
+		}
+		if stored != policy {
+			return nil, access.ErrDenied
+		}
+		if stored.Identity.SessionID != existing.SessionID || stored.Identity.SubjectID != existing.AgentID ||
+			stored.Identity.ProjectID != existing.Project || stored.Identity.WorkspaceID != existing.WorkspaceKey {
+			return nil, access.ErrDenied
+		}
+		if _, err := access.Resolve(stored, access.RequestScope{SubjectID: existing.AgentID, ProjectID: existing.Project}); err != nil {
+			return nil, err
+		}
+		return &continuity.OpenResult{
+			ProtocolVersion: 1, Status: "replayed", SessionID: existing.SessionID, StartedAt: existing.StartedAt,
+			AgentID: existing.AgentID, Project: existing.Project, WorkspaceKey: existing.WorkspaceKey, WorkspaceRoot: existing.WorkspaceRoot,
+		}, nil
+	}
+	if policy.Identity.SessionID != in.SessionID || policy.Identity.SubjectID != in.Input.AgentID ||
+		policy.Identity.ProjectID != in.Input.Project || policy.Identity.WorkspaceID != in.Workspace.Key {
+		return nil, access.ErrDenied
+	}
+	if _, err := access.Resolve(policy, access.RequestScope{SubjectID: in.Input.AgentID, ProjectID: in.Input.Project}); err != nil {
+		return nil, err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO sessions(id,agent_id,project,goal,status,outcome_tags,started_at,host_session_id) VALUES(?,?,?,?,'ok','[]',?,?)`, in.SessionID, in.Input.AgentID, nullableStr(in.Input.Project), nullableStr(in.Input.Goal), in.Now, nullableStr(in.Input.HostSessionID)); err != nil {
+		return nil, fmt.Errorf("storage: insert continuity session: %w", err)
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO session_continuity_bindings(session_id,agent_id,workspace_key,workspace_root,harness_kind,host_session_id,start_key,start_request_hash) VALUES(?,?,?,?,?,?,?,?)`, in.SessionID, in.Input.AgentID, in.Workspace.Key, in.Workspace.Root, in.Input.HarnessKind, in.Input.HostSessionID, in.Input.StartKey, in.RequestHash); err != nil {
+		return nil, fmt.Errorf("storage: insert session binding: %w", err)
+	}
+	if err = insertAccessPolicy(ctx, tx, policy); err != nil {
+		return nil, fmt.Errorf("storage: insert continuity session policy: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("storage: commit managed continuity open: %w", err)
+	}
+	return &continuity.OpenResult{
+		ProtocolVersion: 1, Status: "applied", SessionID: in.SessionID, StartedAt: in.Now,
+		AgentID: in.Input.AgentID, Project: in.Input.Project, WorkspaceKey: in.Workspace.Key, WorkspaceRoot: in.Workspace.Root,
+	}, nil
 }
 
 func checkpointConflict(revision int64) error {

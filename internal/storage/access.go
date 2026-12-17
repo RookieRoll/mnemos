@@ -14,13 +14,34 @@ func (d *DB) Access() access.Repository { return accessStore{db: d.sql} }
 
 type accessStore struct{ db *sql.DB }
 
-func (s accessStore) Policy(ctx context.Context, sessionID string) (access.Policy, error) {
+func (accessStore) AtomicPolicyWrite() {}
+
+const accessPolicyColumns = `host_id,subject_id,project_id,workspace_id,host_instance,session_id,mode,writer_id,recall,inject,capture,touch`
+
+type sqlExecer interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func scanAccessPolicy(row *sql.Row) (access.Policy, error) {
 	var p access.Policy
-	err := s.db.QueryRowContext(ctx, `SELECT p.host_id,p.subject_id,p.project_id,p.workspace_id,p.host_instance,p.session_id,p.mode,p.writer_id,p.recall,p.inject,p.capture,p.touch
-FROM session_access_policies p JOIN sessions s ON s.id=p.session_id
-WHERE p.session_id=? AND s.ended_at IS NULL AND s.agent_id=p.subject_id AND s.project=p.project_id`, sessionID).Scan(
+	err := row.Scan(
 		&p.Identity.HostID, &p.Identity.SubjectID, &p.Identity.ProjectID, &p.Identity.WorkspaceID, &p.Identity.HostInstance, &p.Identity.SessionID,
 		&p.Mode, &p.WriterID, &p.Recall, &p.Inject, &p.Capture, &p.Touch)
+	return p, err
+}
+
+func insertAccessPolicy(ctx context.Context, exec sqlExecer, p access.Policy) error {
+	_, err := exec.ExecContext(ctx, `INSERT INTO session_access_policies(session_id,host_id,subject_id,project_id,workspace_id,host_instance,mode,writer_id,recall,inject,capture,touch,updated_at)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)`,
+		p.Identity.SessionID, p.Identity.HostID, p.Identity.SubjectID, p.Identity.ProjectID, p.Identity.WorkspaceID, p.Identity.HostInstance, p.Mode, p.WriterID, p.Recall, p.Inject, p.Capture, p.Touch)
+	return err
+}
+
+func (s accessStore) Policy(ctx context.Context, sessionID string) (access.Policy, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT p.host_id,p.subject_id,p.project_id,p.workspace_id,p.host_instance,p.session_id,p.mode,p.writer_id,p.recall,p.inject,p.capture,p.touch
+FROM session_access_policies p JOIN sessions s ON s.id=p.session_id
+WHERE p.session_id=? AND s.ended_at IS NULL AND s.agent_id=p.subject_id AND s.project=p.project_id`, sessionID)
+	p, err := scanAccessPolicy(row)
 	if err != nil {
 		return access.Policy{}, fmt.Errorf("storage: read session access policy: %w", err)
 	}

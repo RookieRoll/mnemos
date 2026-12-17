@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"math"
 	"os"
 	"sort"
@@ -55,23 +57,121 @@ func requestHash(v any) string {
 
 // Open atomically establishes or confirms one invocation's independent session.
 func (s *Service) Open(ctx context.Context, in OpenInput) (*OpenResult, error) {
-	agent, err := normalizeScope(in.ProtocolVersion, in.AgentID, in.CWD, in.WorkspaceRoot)
+	record, err := s.prepareOpen(ctx, in)
 	if err != nil {
 		return nil, err
+	}
+	return s.store.Open(ctx, record)
+}
+
+// OpenBinding is the normalized candidate or replay identity presented to a
+// trusted host policy provider before any managed write commits.
+type OpenBinding struct {
+	SessionID     string
+	AgentID       string
+	Project       string
+	WorkspaceKey  string
+	WorkspaceRoot string
+	Replay        bool
+}
+
+// OpenState is the persisted replay state read by a managed store.
+type OpenState struct {
+	SessionID     string
+	AgentID       string
+	Project       string
+	WorkspaceKey  string
+	WorkspaceRoot string
+	HarnessKind   string
+	StartKey      string
+	RequestHash   string
+	Status        string
+	StartedAt     time.Time
+	Ended         bool
+}
+
+// ManagedStore is implemented by storage adapters that can commit a continuity
+// session, binding and policy in one transaction and verify replay state.
+type ManagedStore interface {
+	LookupOpen(ctx context.Context, in OpenRecord) (*OpenState, error)
+	OpenManaged(ctx context.Context, in OpenRecord, policy access.Policy) (*OpenResult, error)
+}
+
+// OpenManaged authorizes a candidate or replay session before atomically
+// committing a new session, binding and policy. Replays write nothing and
+// require the existing session, binding and policy to match the trusted scope.
+func (s *Service) OpenManaged(ctx context.Context, in OpenInput, policyFor func(context.Context, OpenBinding) (access.Policy, error)) (*OpenResult, error) {
+	if policyFor == nil {
+		return nil, access.ErrDenied
+	}
+	record, err := s.prepareOpen(ctx, in)
+	if err != nil {
+		return nil, err
+	}
+	store, ok := s.store.(ManagedStore)
+	if !ok {
+		return nil, fmt.Errorf("continuity: managed store unavailable: %w", access.ErrDenied)
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		state, err := store.LookupOpen(ctx, record)
+		if err != nil {
+			return nil, err
+		}
+		if state != nil {
+			if state.SessionID == "" || state.RequestHash != record.RequestHash || state.Ended || state.Status != "ok" ||
+				state.AgentID != record.Input.AgentID || state.Project != record.Input.Project ||
+				state.WorkspaceKey != record.Workspace.Key || state.WorkspaceRoot != record.Workspace.Root ||
+				state.HarnessKind != record.Input.HarnessKind || state.StartKey != record.Input.StartKey {
+				return nil, ErrConflict
+			}
+			binding := OpenBinding{SessionID: state.SessionID, AgentID: state.AgentID, Project: state.Project, WorkspaceKey: state.WorkspaceKey, WorkspaceRoot: state.WorkspaceRoot, Replay: true}
+			policy, err := policyFor(ctx, binding)
+			if err != nil {
+				return nil, err
+			}
+			if err := validateOpenPolicy(binding, policy); err != nil {
+				return nil, err
+			}
+			return store.OpenManaged(ctx, record, policy)
+		}
+		binding := OpenBinding{SessionID: record.SessionID, AgentID: record.Input.AgentID, Project: record.Input.Project, WorkspaceKey: record.Workspace.Key, WorkspaceRoot: record.Workspace.Root}
+		policy, err := policyFor(ctx, binding)
+		if err != nil {
+			return nil, err
+		}
+		if err := validateOpenPolicy(binding, policy); err != nil {
+			return nil, err
+		}
+		result, err := store.OpenManaged(ctx, record, policy)
+		if err == nil {
+			return result, nil
+		}
+		if errors.Is(err, ErrConflict) && attempt == 0 {
+			continue
+		}
+		return nil, err
+	}
+	return nil, ErrConflict
+}
+
+func (s *Service) prepareOpen(ctx context.Context, in OpenInput) (OpenRecord, error) {
+	agent, err := normalizeScope(in.ProtocolVersion, in.AgentID, in.CWD, in.WorkspaceRoot)
+	if err != nil {
+		return OpenRecord{}, err
 	}
 	in.AgentID = agent
 	if in.StartKey == "" || !bounded(in.StartKey, 128) || in.HarnessKind == "" || !bounded(in.HarnessKind, 64) || !bounded(in.HostSessionID, 256) || !bounded(in.Project, 4096) || !bounded(in.Goal, 4096) {
-		return nil, invalid("invalid startup identity or goal")
+		return OpenRecord{}, invalid("invalid startup identity or goal")
 	}
 	if err := validateContextOptions(in.SourceSessionID, in.Task, in.Limit, in.MaxBytes); err != nil {
-		return nil, err
+		return OpenRecord{}, err
 	}
 	w, err := s.resolver.Resolve(ctx, in.CWD, in.WorkspaceRoot)
 	if err != nil {
-		return nil, err
+		return OpenRecord{}, err
 	}
 	if !bounded(w.Root, 4096) || w.Key == "" {
-		return nil, invalid("invalid resolved workspace")
+		return OpenRecord{}, invalid("invalid resolved workspace")
 	}
 	if in.Project == "" {
 		home, _ := os.UserHomeDir()
@@ -81,11 +181,22 @@ func (s *Service) Open(ctx context.Context, in OpenInput) (*OpenResult, error) {
 	hashInput := in
 	hashInput.CWD = ""
 	hashInput.WorkspaceRoot = w.Root
-	return s.store.Open(ctx, OpenRecord{Input: in, Workspace: w, RequestHash: requestHash(struct {
+	return OpenRecord{Input: in, Workspace: w, RequestHash: requestHash(struct {
 		Version   int
 		Workspace string
 		Input     OpenInput
-	}{1, w.Key, hashInput}), SessionID: ulid.Make().String(), Now: s.now().UTC()})
+	}{1, w.Key, hashInput}), SessionID: ulid.Make().String(), Now: s.now().UTC()}, nil
+}
+
+func validateOpenPolicy(binding OpenBinding, policy access.Policy) error {
+	id := policy.Identity
+	if id.SessionID != binding.SessionID || id.SubjectID != binding.AgentID || id.ProjectID != binding.Project || id.WorkspaceID != binding.WorkspaceKey {
+		return access.ErrDenied
+	}
+	if _, err := access.Resolve(policy, access.RequestScope{SubjectID: binding.AgentID, ProjectID: binding.Project}); err != nil {
+		return err
+	}
+	return nil
 }
 
 // Checkpoint replaces or clears one exact owned checkpoint with optimistic concurrency.

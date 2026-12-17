@@ -14,20 +14,6 @@ import (
 	"github.com/polyxmedia/mnemos/internal/storage"
 )
 
-func persistHostPolicy(ctx context.Context, repo access.Repository, policy access.Policy) (context.Context, error) {
-	if repo == nil {
-		return nil, fmt.Errorf("host policy repository is unavailable")
-	}
-	effective, err := access.Resolve(policy, access.RequestScope{})
-	if err != nil {
-		return nil, fmt.Errorf("resolve host policy: %w", err)
-	}
-	if err := repo.SavePolicy(ctx, policy); err != nil {
-		return nil, fmt.Errorf("persist host session policy: %w", err)
-	}
-	return access.WithEffective(ctx, effective), nil
-}
-
 func bindProvidedHostPolicy(ctx context.Context, repo access.Repository, provider func(context.Context, string) (access.Policy, bool, error), binding continuityflow.SessionBinding) (context.Context, error) {
 	if provider == nil {
 		return nil, fmt.Errorf("trusted host policy provider is unavailable")
@@ -36,10 +22,16 @@ func bindProvidedHostPolicy(ctx context.Context, repo access.Repository, provide
 	if err != nil {
 		return nil, err
 	}
-	if !enabled || policy.Identity.SessionID != binding.SessionID || policy.Identity.SubjectID != binding.SubjectID || policy.Identity.ProjectID != binding.ProjectID || policy.Identity.WorkspaceID != binding.WorkspaceID {
+	if !enabled || !continuityflow.PolicyMatchesBinding(policy, binding) {
 		return nil, access.ErrDenied
 	}
-	return persistHostPolicy(ctx, repo, policy)
+	if _, err := access.Resolve(policy, access.RequestScope{SubjectID: binding.SubjectID, ProjectID: binding.ProjectID}); err != nil {
+		return nil, fmt.Errorf("resolve host policy: %w", err)
+	}
+	if err := access.ProbePolicyRepository(ctx, repo); err != nil {
+		return nil, err
+	}
+	return continuityflow.WithValidatedPolicy(ctx, policy), nil
 }
 
 // trustedHostBinding is injected by a trusted host adapter outside request

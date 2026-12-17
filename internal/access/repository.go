@@ -21,6 +21,29 @@ type Revoker interface {
 	RevokePolicy(ctx context.Context, sessionID string) error
 }
 
+// AtomicPolicyWrite marks a repository whose policy writes are performed by the
+// storage transaction itself, so no out-of-band repository probe is needed.
+type AtomicPolicyWrite interface {
+	AtomicPolicyWrite()
+}
+
+// ProbePolicyRepository fails closed when a wrapping repository cannot persist
+// policies. The probe uses an invalid policy so a healthy storage repository
+// rejects it via Resolve without writing anything.
+func ProbePolicyRepository(ctx context.Context, repo Repository) error {
+	if repo == nil {
+		return fmt.Errorf("access: policy repository unavailable")
+	}
+	if _, ok := repo.(AtomicPolicyWrite); ok {
+		return nil
+	}
+	err := repo.SavePolicy(ctx, Policy{})
+	if err == nil || errors.Is(err, ErrDenied) {
+		return nil
+	}
+	return fmt.Errorf("access: policy repository unavailable: %w", err)
+}
+
 // LoadEffective loads policy only for a transport-established current session.
 // Callers must not pass a model-authored session ID here.
 func LoadEffective(ctx context.Context, repo Repository, sessionID, subjectID, projectID string) (Effective, bool, error) {

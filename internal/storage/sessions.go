@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/polyxmedia/mnemos/internal/access"
 	"github.com/polyxmedia/mnemos/internal/session"
 )
 
@@ -18,7 +19,7 @@ type sessStore struct{ db *sql.DB }
 
 const sessColumns = `id, agent_id, project, goal, summary, reflection, status, outcome_tags, started_at, ended_at, host_session_id, EXISTS(SELECT 1 FROM session_continuity_bindings b WHERE b.session_id=sessions.id)`
 
-func (s *sessStore) Insert(ctx context.Context, sess *session.Session) error {
+func insertSessionRow(ctx context.Context, exec sqlExecer, sess *session.Session) error {
 	status := sess.Status
 	if status == "" {
 		status = session.StatusOK
@@ -27,7 +28,7 @@ func (s *sessStore) Insert(ctx context.Context, sess *session.Session) error {
 	if err != nil {
 		return fmt.Errorf("marshal outcome_tags: %w", err)
 	}
-	_, err = s.db.ExecContext(ctx, `
+	_, err = exec.ExecContext(ctx, `
 		INSERT INTO sessions (id, agent_id, project, goal, status, outcome_tags, started_at, host_session_id)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		sess.ID,
@@ -39,8 +40,77 @@ func (s *sessStore) Insert(ctx context.Context, sess *session.Session) error {
 		sess.StartedAt.UTC(),
 		nullableStr(sess.HostSessionID),
 	)
-	if err != nil {
+	return err
+}
+
+func (s *sessStore) Insert(ctx context.Context, sess *session.Session) error {
+	if err := insertSessionRow(ctx, s.db, sess); err != nil {
 		return fmt.Errorf("insert session: %w", err)
+	}
+	return nil
+}
+
+// InsertManaged commits a new legacy session and its host policy atomically.
+func (s *sessStore) InsertManaged(ctx context.Context, sess *session.Session, policy access.Policy) error {
+	if policy.Identity.SessionID != sess.ID || policy.Identity.SubjectID != sess.AgentID || policy.Identity.ProjectID != sess.Project {
+		return fmt.Errorf("storage: managed session policy scope: %w", access.ErrDenied)
+	}
+	if _, err := access.Resolve(policy, access.RequestScope{SubjectID: sess.AgentID, ProjectID: sess.Project}); err != nil {
+		return fmt.Errorf("storage: managed session policy: %w", err)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("storage: begin managed session insert: %w", err)
+	}
+	defer tx.Rollback()
+	if err := insertSessionRow(ctx, tx, sess); err != nil {
+		return fmt.Errorf("insert managed session: %w", err)
+	}
+	if err := insertAccessPolicy(ctx, tx, policy); err != nil {
+		return fmt.Errorf("insert managed session policy: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("storage: commit managed session insert: %w", err)
+	}
+	return nil
+}
+
+// ValidateManaged verifies an existing active legacy session and its immutable
+// stored policy against the trusted policy without writing anything.
+func (s *sessStore) ValidateManaged(ctx context.Context, sessionID string, policy access.Policy) error {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return fmt.Errorf("storage: begin managed session validation: %w", err)
+	}
+	defer tx.Rollback()
+	var agent, status string
+	var project sql.NullString
+	var ended sql.NullTime
+	err = tx.QueryRowContext(ctx, `SELECT agent_id,project,status,ended_at FROM sessions WHERE id=?`, sessionID).Scan(&agent, &project, &status, &ended)
+	if errors.Is(err, sql.ErrNoRows) {
+		return access.ErrDenied
+	}
+	if err != nil {
+		return fmt.Errorf("storage: load managed session: %w", err)
+	}
+	if ended.Valid || status != string(session.StatusOK) || agent != policy.Identity.SubjectID || project.String != policy.Identity.ProjectID || policy.Identity.SessionID != sessionID {
+		return access.ErrDenied
+	}
+	if _, err := access.Resolve(policy, access.RequestScope{SubjectID: agent, ProjectID: project.String}); err != nil {
+		return err
+	}
+	stored, err := scanAccessPolicy(tx.QueryRowContext(ctx, `SELECT `+accessPolicyColumns+` FROM session_access_policies WHERE session_id=?`, sessionID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return access.ErrDenied
+	}
+	if err != nil {
+		return fmt.Errorf("storage: load managed session policy: %w", err)
+	}
+	if stored != policy {
+		return access.ErrDenied
+	}
+	if _, err := access.Resolve(stored, access.RequestScope{SubjectID: agent, ProjectID: project.String}); err != nil {
+		return err
 	}
 	return nil
 }

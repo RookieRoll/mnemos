@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/oklog/ulid/v2"
+	"github.com/polyxmedia/mnemos/internal/access"
 )
 
 // Service wraps the session Store with ID assignment and validation. It is
@@ -32,26 +33,111 @@ func NewService(cfg Config) *Service {
 	return &Service{store: cfg.Store, clock: cfg.Clock}
 }
 
-// Open starts a new session and returns it. Multiple open sessions per
-// agent are allowed; Current returns the most recent one.
-func (s *Service) Open(ctx context.Context, in OpenInput) (*Session, error) {
+// ManagedBinding is the normalized candidate or existing legacy identity
+// presented to a trusted host policy provider before managed persistence.
+type ManagedBinding struct {
+	SessionID string
+	AgentID   string
+	Project   string
+}
+
+// ManagedStore is implemented by stores that commit a session and policy in
+// one transaction and verify an existing session's policy without writing.
+type ManagedStore interface {
+	InsertManaged(ctx context.Context, s *Session, policy access.Policy) error
+	ValidateManaged(ctx context.Context, sessionID string, policy access.Policy) error
+}
+
+func (s *Service) newSession(in OpenInput) *Session {
 	agent := in.AgentID
 	if agent == "" {
 		agent = "default"
 	}
-	sess := &Session{
-		ID:        ulid.Make().String(),
-		AgentID:   agent,
-		Project:   in.Project,
-		Goal:      strings.TrimSpace(in.Goal),
-		StartedAt: s.clock().UTC(),
-
+	return &Session{
+		ID:            ulid.Make().String(),
+		AgentID:       agent,
+		Project:       in.Project,
+		Goal:          strings.TrimSpace(in.Goal),
+		StartedAt:     s.clock().UTC(),
 		HostSessionID: in.HostSessionID,
 	}
+}
+
+// Open starts a new session and returns it. Multiple open sessions per
+// agent are allowed; Current returns the most recent one.
+func (s *Service) Open(ctx context.Context, in OpenInput) (*Session, error) {
+	sess := s.newSession(in)
 	if err := s.store.Insert(ctx, sess); err != nil {
 		return nil, err
 	}
 	return sess, nil
+}
+
+// OpenManaged authorizes a new legacy session and commits it together with
+// its host policy. A rejection or write failure leaves no session row behind.
+func (s *Service) OpenManaged(ctx context.Context, in OpenInput, policyFor func(context.Context, ManagedBinding) (access.Policy, error)) (*Session, error) {
+	if policyFor == nil {
+		return nil, access.ErrDenied
+	}
+	sess := s.newSession(in)
+	policy, err := policyFor(ctx, ManagedBinding{SessionID: sess.ID, AgentID: sess.AgentID, Project: sess.Project})
+	if err != nil {
+		return nil, err
+	}
+	if err := validateManagedPolicy(sess, policy); err != nil {
+		return nil, err
+	}
+	store, ok := s.store.(ManagedStore)
+	if !ok {
+		return nil, fmt.Errorf("session: managed store unavailable: %w", access.ErrDenied)
+	}
+	if err := store.InsertManaged(ctx, sess, policy); err != nil {
+		return nil, err
+	}
+	return sess, nil
+}
+
+// ValidateManaged checks an existing open legacy session and its stored policy
+// against the trusted provider without creating, closing or updating rows.
+func (s *Service) ValidateManaged(ctx context.Context, id string, policyFor func(context.Context, ManagedBinding) (access.Policy, error)) (*Session, error) {
+	if policyFor == nil || id == "" {
+		return nil, access.ErrDenied
+	}
+	sess, err := s.store.Get(ctx, id)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, access.ErrDenied
+		}
+		return nil, err
+	}
+	if sess == nil || sess.EndedAt != nil || sess.ContinuityBound || (sess.Status != "" && sess.Status != StatusOK) {
+		return nil, access.ErrDenied
+	}
+	policy, err := policyFor(ctx, ManagedBinding{SessionID: sess.ID, AgentID: sess.AgentID, Project: sess.Project})
+	if err != nil {
+		return nil, err
+	}
+	if err := validateManagedPolicy(sess, policy); err != nil {
+		return nil, err
+	}
+	store, ok := s.store.(ManagedStore)
+	if !ok {
+		return nil, fmt.Errorf("session: managed store unavailable: %w", access.ErrDenied)
+	}
+	if err := store.ValidateManaged(ctx, sess.ID, policy); err != nil {
+		return nil, err
+	}
+	return sess, nil
+}
+
+func validateManagedPolicy(sess *Session, policy access.Policy) error {
+	if sess == nil || policy.Identity.SessionID != sess.ID || policy.Identity.SubjectID != sess.AgentID || policy.Identity.ProjectID != sess.Project {
+		return access.ErrDenied
+	}
+	if _, err := access.Resolve(policy, access.RequestScope{SubjectID: sess.AgentID, ProjectID: sess.Project}); err != nil {
+		return err
+	}
+	return nil
 }
 
 // Close writes summary + reflection and stamps the end time. Reflection is

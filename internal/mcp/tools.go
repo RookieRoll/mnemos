@@ -494,6 +494,7 @@ func (s *Server) handleSessionStart(ctx context.Context, req *mcpsdk.CallToolReq
 			if req == nil || req.Session == nil || s.cfg.HostPolicy == nil || !s.cfg.Flow.BindsHostPolicy() {
 				return continuityError(access.ErrDenied)
 			}
+			return s.startManagedContinuity(ctx, req, a, in)
 		}
 		out, err := s.cfg.Flow.Start(ctx, continuityflow.TaskSessionInput{
 			AgentID: a.AgentID, Project: a.Project, Goal: a.Goal, Continuity: &in,
@@ -504,16 +505,9 @@ func (s *Server) handleSessionStart(ctx context.Context, req *mcpsdk.CallToolReq
 		if out.Receipt.Continuity == nil {
 			return continuityError(continuity.ErrUnavailable)
 		}
-		if s.cfg.Access != nil {
-			if _, found, loadErr := access.LoadEffective(ctx, s.cfg.Access, out.Receipt.Continuity.SessionID, out.Receipt.Continuity.AgentID, out.Receipt.Continuity.Project); loadErr != nil || !found {
-				return continuityError(access.ErrDenied)
-			}
-		}
 		if req != nil {
-			if s.cfg.Access == nil {
-				if err := s.provisionHostPolicy(ctx, req.Session, out.Receipt.Continuity.SessionID); err != nil {
-					return nil, nil, err
-				}
+			if err := s.provisionHostPolicy(ctx, req.Session, out.Receipt.Continuity.SessionID); err != nil {
+				return nil, nil, err
 			}
 			if err := s.bindCurrentSession(req.Session, out.Receipt.Continuity.SessionID); err != nil {
 				return continuityError(err)
@@ -530,49 +524,10 @@ func (s *Server) handleSessionStart(ctx context.Context, req *mcpsdk.CallToolReq
 		return nil, nil, fmt.Errorf("mcp: task-session flow unavailable")
 	}
 	if s.cfg.Access != nil {
-		if req == nil || req.Session == nil || s.cfg.Sessions == nil || s.cfg.HostPolicy == nil {
+		if req == nil || req.Session == nil || s.cfg.Sessions == nil || s.cfg.HostPolicy == nil || !flow.BindsHostPolicy() {
 			return nil, nil, fmt.Errorf("mcp: managed session start requires a trusted host binding")
 		}
-		sess, err := s.cfg.Sessions.Open(ctx, session.OpenInput{AgentID: a.AgentID, Project: project, Goal: a.Goal})
-		if err != nil {
-			return nil, nil, err
-		}
-		policy, enabled, err := s.cfg.HostPolicy(ctx, sess.ID)
-		if err != nil || !enabled || policy.Identity.SessionID != sess.ID || policy.Identity.SubjectID != sess.AgentID || policy.Identity.ProjectID != sess.Project {
-			_ = s.cfg.Sessions.Close(ctx, session.CloseInput{ID: sess.ID, Summary: "managed host binding rejected", Status: session.StatusAbandoned})
-			if err != nil {
-				return nil, nil, fmt.Errorf("mcp: resolve trusted host binding: %w", err)
-			}
-			return nil, nil, access.ErrDenied
-		}
-		effective, err := access.Resolve(policy, access.RequestScope{SubjectID: sess.AgentID, ProjectID: sess.Project})
-		if err != nil || s.cfg.Access.SavePolicy(ctx, policy) != nil {
-			_ = s.cfg.Sessions.Close(ctx, session.CloseInput{ID: sess.ID, Summary: "managed host binding rejected", Status: session.StatusAbandoned})
-			if err != nil {
-				return nil, nil, err
-			}
-			return nil, nil, fmt.Errorf("mcp: persist trusted host binding")
-		}
-		ctx = access.WithEffective(ctx, effective)
-		out, err := flow.Start(ctx, continuityflow.TaskSessionInput{
-			AgentID: sess.AgentID, Project: sess.Project, Goal: sess.Goal,
-			ExistingLegacySessionID: sess.ID, HostID: policy.Identity.HostID,
-			HostInstance: policy.Identity.HostInstance, WorkspaceID: policy.Identity.WorkspaceID,
-		})
-		if err != nil {
-			return nil, nil, err
-		}
-		if out.Receipt.LegacySession == nil {
-			return nil, nil, fmt.Errorf("mcp: legacy session receipt unavailable")
-		}
-		if err := s.bindCurrentSession(req.Session, sess.ID); err != nil {
-			return nil, nil, err
-		}
-		legacyResponse := map[string]any{"session_id": sess.ID, "started_at": sess.StartedAt}
-		if block := out.LegacyBlock; block != nil && block.Text != "" {
-			legacyResponse["prewarm"] = map[string]any{"text": block.Text, "token_estimate": block.TokenEstimate, "section_count": len(block.Sections), "safety_risk": block.SafetyReport.MaxRisk.String()}
-		}
-		return jsonResult(legacyResponse)
+		return s.startManagedLegacy(ctx, req, a, project, flow)
 	}
 	out, err := flow.Start(ctx, continuityflow.TaskSessionInput{
 		AgentID: a.AgentID, Project: project, Goal: a.Goal,
@@ -598,6 +553,93 @@ func (s *Server) handleSessionStart(ctx context.Context, req *mcpsdk.CallToolReq
 			"text": block.Text, "token_estimate": block.TokenEstimate,
 			"section_count": len(block.Sections), "safety_risk": block.SafetyReport.MaxRisk.String(),
 		}
+	}
+	return jsonResult(legacyResponse)
+}
+
+func (s *Server) startManagedContinuity(ctx context.Context, req *mcpsdk.CallToolRequest, a sessionStartArgs, in continuity.OpenInput) (*mcpsdk.CallToolResult, any, error) {
+	input := continuityflow.TaskSessionInput{AgentID: a.AgentID, Project: a.Project, Goal: a.Goal, Continuity: &in, DeferPrewarm: true}
+	lock := s.startLock(req.Session)
+	lock.Lock()
+	if s.currentSession(req.Session) != "" || s.managedSession(req.Session) {
+		lock.Unlock()
+		return continuityError(fmt.Errorf("mcp: connection already owns a session: %w", access.ErrDenied))
+	}
+	out, err := s.cfg.Flow.Start(ctx, input)
+	if err != nil {
+		lock.Unlock()
+		return continuityError(err)
+	}
+	if out.Receipt.Continuity == nil {
+		lock.Unlock()
+		return continuityError(continuity.ErrUnavailable)
+	}
+	receipt := out.Receipt.Continuity
+	if _, found, loadErr := access.LoadEffective(ctx, s.cfg.Access, receipt.SessionID, receipt.AgentID, receipt.Project); loadErr != nil || !found {
+		lock.Unlock()
+		return continuityError(access.ErrDenied)
+	}
+	if err := s.bindCurrentSession(req.Session, receipt.SessionID); err != nil {
+		lock.Unlock()
+		return continuityError(err)
+	}
+	lock.Unlock()
+	effective, found, loadErr := access.LoadEffective(ctx, s.cfg.Access, receipt.SessionID, receipt.AgentID, receipt.Project)
+	if loadErr != nil || !found {
+		return continuityError(access.ErrDenied)
+	}
+	if err := s.cfg.Flow.ComposeStarted(access.WithEffective(ctx, effective), input, out); err != nil {
+		return continuityError(err)
+	}
+	if _, found, loadErr := access.LoadEffective(ctx, s.cfg.Access, receipt.SessionID, receipt.AgentID, receipt.Project); loadErr != nil || !found {
+		return continuityError(access.ErrDenied)
+	}
+	return continuityResult(&continuityflow.OpenResult{
+		OpenResult: *receipt, ContextStatus: out.ContextStatus,
+		Prewarm: out.Prewarm, ContinuityRefs: out.ContinuityRefs,
+	})
+}
+
+func (s *Server) startManagedLegacy(ctx context.Context, req *mcpsdk.CallToolRequest, a sessionStartArgs, project string, flow *continuityflow.Service) (*mcpsdk.CallToolResult, any, error) {
+	input := continuityflow.TaskSessionInput{AgentID: a.AgentID, Project: project, Goal: a.Goal, DeferPrewarm: true}
+	lock := s.startLock(req.Session)
+	lock.Lock()
+	if s.currentSession(req.Session) != "" || s.managedSession(req.Session) {
+		lock.Unlock()
+		return nil, nil, fmt.Errorf("mcp: connection already owns a session: %w", access.ErrDenied)
+	}
+	out, err := flow.Start(ctx, input)
+	if err != nil {
+		lock.Unlock()
+		return nil, nil, err
+	}
+	sess := out.Receipt.LegacySession
+	if sess == nil {
+		lock.Unlock()
+		return nil, nil, fmt.Errorf("mcp: legacy session receipt unavailable")
+	}
+	if _, found, loadErr := access.LoadEffective(ctx, s.cfg.Access, sess.ID, sess.AgentID, sess.Project); loadErr != nil || !found {
+		lock.Unlock()
+		return nil, nil, access.ErrDenied
+	}
+	if err := s.bindCurrentSession(req.Session, sess.ID); err != nil {
+		lock.Unlock()
+		return nil, nil, err
+	}
+	lock.Unlock()
+	effective, found, loadErr := access.LoadEffective(ctx, s.cfg.Access, sess.ID, sess.AgentID, sess.Project)
+	if loadErr != nil || !found {
+		return nil, nil, access.ErrDenied
+	}
+	if err := flow.ComposeStarted(access.WithEffective(ctx, effective), input, out); err != nil {
+		return nil, nil, err
+	}
+	if _, found, loadErr := access.LoadEffective(ctx, s.cfg.Access, sess.ID, sess.AgentID, sess.Project); loadErr != nil || !found {
+		return nil, nil, access.ErrDenied
+	}
+	legacyResponse := map[string]any{"session_id": sess.ID, "started_at": sess.StartedAt, "context_status": out.ContextStatus}
+	if block := out.LegacyBlock; block != nil && block.Text != "" {
+		legacyResponse["prewarm"] = map[string]any{"text": block.Text, "token_estimate": block.TokenEstimate, "section_count": len(block.Sections), "safety_risk": block.SafetyReport.MaxRisk.String()}
 	}
 	return jsonResult(legacyResponse)
 }

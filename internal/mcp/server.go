@@ -31,6 +31,7 @@ type Server struct {
 	currentMu       sync.Mutex
 	currentSessions map[*mcpsdk.ServerSession]string
 	managedSessions map[*mcpsdk.ServerSession]bool
+	startLocks      map[*mcpsdk.ServerSession]*sync.Mutex
 }
 
 // Config bundles the dependencies a Server needs. Every field except
@@ -106,7 +107,7 @@ func NewServer(cfg Config) *Server {
 		Version: cfg.Version,
 	}, nil)
 
-	s := &Server{sdk: sdk, cfg: cfg, currentSessions: make(map[*mcpsdk.ServerSession]string), managedSessions: make(map[*mcpsdk.ServerSession]bool)}
+	s := &Server{sdk: sdk, cfg: cfg, currentSessions: make(map[*mcpsdk.ServerSession]string), managedSessions: make(map[*mcpsdk.ServerSession]bool), startLocks: make(map[*mcpsdk.ServerSession]*sync.Mutex)}
 	sdk.AddReceivingMiddleware(continuityValidationMiddleware)
 	sdk.AddReceivingMiddleware(s.accessPolicyMiddleware)
 	s.registerTools()
@@ -120,17 +121,16 @@ func hostPolicyBinder(repo access.Repository, provider func(context.Context, str
 		if err != nil {
 			return bindCtx, fmt.Errorf("mcp: resolve trusted host binding: %w", err)
 		}
-		if !enabled || policy.Identity.SessionID != binding.SessionID || policy.Identity.SubjectID != binding.SubjectID || policy.Identity.ProjectID != binding.ProjectID || policy.Identity.WorkspaceID != binding.WorkspaceID {
+		if !enabled || !continuityflow.PolicyMatchesBinding(policy, binding) {
 			return bindCtx, access.ErrDenied
 		}
-		effective, err := access.Resolve(policy, access.RequestScope{})
-		if err != nil {
+		if _, err := access.Resolve(policy, access.RequestScope{SubjectID: binding.SubjectID, ProjectID: binding.ProjectID}); err != nil {
 			return bindCtx, err
 		}
-		if err := repo.SavePolicy(bindCtx, policy); err != nil {
+		if err := access.ProbePolicyRepository(bindCtx, repo); err != nil {
 			return bindCtx, err
 		}
-		return access.WithEffective(bindCtx, effective), nil
+		return continuityflow.WithValidatedPolicy(bindCtx, policy), nil
 	}
 }
 
@@ -183,6 +183,20 @@ func (s *Server) currentSession(connection *mcpsdk.ServerSession) string {
 	s.currentMu.Lock()
 	defer s.currentMu.Unlock()
 	return s.currentSessions[connection]
+}
+
+func (s *Server) startLock(connection *mcpsdk.ServerSession) *sync.Mutex {
+	s.currentMu.Lock()
+	defer s.currentMu.Unlock()
+	if s.startLocks == nil {
+		s.startLocks = make(map[*mcpsdk.ServerSession]*sync.Mutex)
+	}
+	lock := s.startLocks[connection]
+	if lock == nil {
+		lock = &sync.Mutex{}
+		s.startLocks[connection] = lock
+	}
+	return lock
 }
 
 func (s *Server) clearCurrentSession(connection *mcpsdk.ServerSession, id string) {
