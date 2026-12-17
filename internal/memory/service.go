@@ -493,7 +493,7 @@ func (s *Service) Get(ctx context.Context, id string) (*Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := access.Enforce(ctx, o.AgentID, o.Project, access.Recall); err != nil {
+	if err := access.EnforceStored(ctx, o.AgentID, o.Project, access.Recall); err != nil {
 		if access.HasFixedScope(ctx) {
 			return nil, ErrNotFound
 		}
@@ -550,7 +550,7 @@ func (s *Service) authorizeIDs(ctx context.Context, capability access.Capability
 		if err != nil {
 			return err
 		}
-		if err := access.Enforce(ctx, o.AgentID, o.Project, capability); err != nil {
+		if err := access.EnforceStored(ctx, o.AgentID, o.Project, capability); err != nil {
 			if access.HasFixedScope(ctx) {
 				return ErrNotFound
 			}

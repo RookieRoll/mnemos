@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/oklog/ulid/v2"
+	"github.com/polyxmedia/mnemos/internal/access"
 	"github.com/polyxmedia/mnemos/internal/maintenance"
 	"github.com/polyxmedia/mnemos/internal/skills"
 )
@@ -62,10 +64,11 @@ func (s *skillStore) upsert(ctx context.Context, fence *maintenance.Fence, in sk
 	var (
 		existingID      string
 		existingVersion int
+		existingTags    string
 	)
 	err = tx.QueryRowContext(ctx,
-		`SELECT id, version FROM skills WHERE agent_id = ? AND name = ?`,
-		agent, in.Name).Scan(&existingID, &existingVersion)
+		`SELECT id, version, tags FROM skills WHERE agent_id = ? AND name = ?`,
+		agent, in.Name).Scan(&existingID, &existingVersion, &existingTags)
 
 	// Pass timestamps explicitly so we keep sub-second precision — important
 	// for features like replay that filter "since session X ended".
@@ -96,6 +99,9 @@ func (s *skillStore) upsert(ctx context.Context, fence *maintenance.Fence, in sk
 	case err != nil:
 		return nil, fmt.Errorf("lookup skill: %w", err)
 	default:
+		if err := checkFixedSkillOwnership(ctx, agent, existingTags); err != nil {
+			return nil, err
+		}
 		if _, err := updateSkillContentTx(ctx, tx, existingID, existingVersion,
 			in.Description, in.Procedure, in.Pitfalls, string(tags), string(sources), now); err != nil {
 			return nil, fmt.Errorf("update skill: %w", err)
@@ -325,6 +331,14 @@ func (s *skillStore) Match(ctx context.Context, in skills.MatchInput) ([]skills.
 	if in.Query == "" {
 		return nil, fmt.Errorf("skill match: query required")
 	}
+	if access.HasFixedScope(ctx) {
+		subject, project, _ := access.FixedScopeFromContext(ctx)
+		if subject == "" || project == "" {
+			return nil, fmt.Errorf("match skills: fixed scope unavailable: %w", access.ErrDenied)
+		}
+		in.AgentID = subject
+		in.Project = project
+	}
 
 	args := []any{ftsEscape(in.Query)}
 	q := `
@@ -339,6 +353,10 @@ func (s *skillStore) Match(ctx context.Context, in skills.MatchInput) ([]skills.
 	if in.AgentID != "" {
 		q += ` AND s.agent_id = ?`
 		args = append(args, in.AgentID)
+	}
+	if in.Project != "" {
+		q += ` AND (SELECT je.value FROM json_each(s.tags) je WHERE substr(je.value, 1, 8) = 'project:' ORDER BY je.key LIMIT 1) = ?`
+		args = append(args, "project:"+in.Project)
 	}
 	q += ` ORDER BY score LIMIT ?`
 	args = append(args, limit)
@@ -482,6 +500,34 @@ func scanSkill(row scanner) (*skills.Skill, error) {
 	skill.CreatedAt = createdAt
 	skill.UpdatedAt = updatedAt
 	return &skill, nil
+}
+
+// checkFixedSkillOwnership rejects a same-name update when the existing row's
+// project attribution differs from the active fixed scope or is missing. The
+// check runs inside upsert's transaction so a rejected write leaves the row
+// untouched.
+func checkFixedSkillOwnership(ctx context.Context, agentID, tagsJSON string) error {
+	if !access.HasFixedScope(ctx) {
+		return nil
+	}
+	subject, project, _ := access.FixedScopeFromContext(ctx)
+	if subject == "" || project == "" || agentID != subject || skillProjectFromTags(tagsJSON) != project {
+		return fmt.Errorf("storage: skill write scope denied: %w", access.ErrDenied)
+	}
+	return nil
+}
+
+func skillProjectFromTags(tagsJSON string) string {
+	var tags []string
+	if err := json.Unmarshal([]byte(tagsJSON), &tags); err != nil {
+		return ""
+	}
+	for _, tag := range tags {
+		if strings.HasPrefix(tag, "project:") {
+			return strings.TrimPrefix(tag, "project:")
+		}
+	}
+	return ""
 }
 
 func coalesceSlice(s []string) []string {

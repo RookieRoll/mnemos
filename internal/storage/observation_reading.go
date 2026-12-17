@@ -8,16 +8,21 @@ import (
 	"strings"
 	"time"
 
+	"github.com/polyxmedia/mnemos/internal/access"
 	"github.com/polyxmedia/mnemos/internal/memory"
 )
 
-func scopedReadWhere(in memory.ScopedReadInput) (string, []any, error) {
+func scopedReadWhere(ctx context.Context, in memory.ScopedReadInput) (string, []any, error) {
 	if in.Project == "" || in.AgentID == "" {
 		return "", nil, fmt.Errorf("storage: scoped read needs project and agent: %w", memory.ErrInvalidReadInput)
 	}
 	// Project-less observations are global knowledge visible to a selected
-	// project, while a different named project remains unavailable.
+	// project in legacy scope, while a different named project remains
+	// unavailable. Fixed scope treats stored empty attribution as unowned.
 	where := "(project = ? OR project IS NULL OR project = '') AND agent_id = ?"
+	if access.HasFixedScope(ctx) {
+		where = "project = ? AND agent_id = ?"
+	}
 	args := []any{in.Project, in.AgentID}
 	if !in.IncludeRaw {
 		where += " AND trust_tier != 'raw'"
@@ -42,7 +47,7 @@ func scopedReadWhere(in memory.ScopedReadInput) (string, []any, error) {
 // ResolveScopedPrefix returns at most two visible IDs so callers can reject
 // ambiguity without exposing rows from another project or agent.
 func (s *obsStore) ResolveScopedPrefix(ctx context.Context, in memory.ScopedReadInput, prefix string) ([]string, error) {
-	where, args, err := scopedReadWhere(in)
+	where, args, err := scopedReadWhere(ctx, in)
 	if err != nil {
 		return nil, err
 	}
@@ -71,7 +76,7 @@ func (s *obsStore) ReadScoped(ctx context.Context, in memory.ScopedReadInput) ([
 	if len(in.IDs) < 1 || len(in.IDs) > 32 {
 		return nil, fmt.Errorf("storage: scoped batch requires 1..32 IDs: %w", memory.ErrInvalidReadInput)
 	}
-	where, args, err := scopedReadWhere(in)
+	where, args, err := scopedReadWhere(ctx, in)
 	if err != nil {
 		return nil, err
 	}
@@ -98,7 +103,7 @@ func (s *obsStore) ReadNeighborhoodSnapshot(ctx context.Context, in memory.Neigh
 	if in.Before < 0 || in.Before > 10 || in.After < 0 || in.After > 10 {
 		return nil, fmt.Errorf("storage: neighborhood limits must be 0..10: %w", memory.ErrInvalidReadInput)
 	}
-	where, args, err := scopedReadWhere(in.Scope)
+	where, args, err := scopedReadWhere(ctx, in.Scope)
 	if err != nil {
 		return nil, err
 	}

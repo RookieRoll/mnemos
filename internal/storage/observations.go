@@ -521,6 +521,10 @@ func (s *obsStore) ListPinned(ctx context.Context, agentID, project string, limi
 		args = append(args, agentID)
 	}
 	if project != "" {
+		// Global pins (NULL/empty project) stay visible in every project by
+		// legacy display contract. Ownership belongs to write/read-by-ID paths:
+		// memory.Service uses access.EnforceStored to reject unattributed rows
+		// in fixed scope, so display visibility never grants edit rights.
 		query += ` AND (project = ? OR project IS NULL OR project = '')`
 		args = append(args, project)
 	}

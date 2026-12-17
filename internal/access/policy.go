@@ -111,6 +111,22 @@ func Scope(ctx context.Context, subjectID, projectID string, capability Capabili
 	return effective.Identity.SubjectID, effective.Identity.ProjectID, nil
 }
 
+// EnforceStored verifies ownership of an already stored record. Fixed scope
+// contexts require exact, non-empty subject and project attribution: request
+// omission is completed by Scope, while a stored row with empty or foreign
+// attribution is denied. Managed and legacy contexts keep Enforce semantics.
+func EnforceStored(ctx context.Context, subjectID, projectID string, capability Capability) error {
+	if _, managed := ctx.Value(contextKey{}).(Effective); !managed {
+		if fixed, ok := ctx.Value(fixedScopeKey{}).(fixedScope); ok {
+			if fixed.SubjectID == "" || fixed.ProjectID == "" ||
+				subjectID != fixed.SubjectID || projectID != fixed.ProjectID {
+				return ErrDenied
+			}
+		}
+	}
+	return Enforce(ctx, subjectID, projectID, capability)
+}
+
 // Stable identity fields are supplied by a trusted host binding, never by a
 // model-authored memory request.
 type Identity struct {

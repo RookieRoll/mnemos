@@ -50,9 +50,11 @@ type SaveInput struct {
 	SourceSessions []string
 }
 
-// MatchInput is the payload for skill_match.
+// MatchInput is the payload for skill_match. Project, when non-empty, requires
+// an exact "project:<name>" tag and is applied before Limit truncation.
 type MatchInput struct {
 	AgentID string
+	Project string
 	Query   string
 	Tags    []string
 	Limit   int

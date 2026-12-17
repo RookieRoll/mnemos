@@ -580,11 +580,20 @@ func stepMatchingSkills(ctx context.Context, s *Service, req Request) (sectionDr
 	if req.Goal == "" {
 		return sectionDraft{title: "applicable skills"}, nil
 	}
-	matches, err := s.skills.Match(ctx, skills.MatchInput{
+	matchIn := skills.MatchInput{
 		Query:   req.Goal,
 		AgentID: req.AgentID,
 		Limit:   3,
-	})
+	}
+	if access.HasFixedScope(ctx) {
+		subject, project, err := access.Scope(ctx, req.AgentID, req.Project, access.Recall)
+		if err != nil {
+			return sectionDraft{title: "applicable skills"}, err
+		}
+		matchIn.AgentID = subject
+		matchIn.Project = project
+	}
+	matches, err := s.skills.Match(ctx, matchIn)
 	if err != nil {
 		return sectionDraft{title: "applicable skills"}, err
 	}

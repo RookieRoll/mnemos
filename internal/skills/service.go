@@ -125,14 +125,18 @@ func (s *Service) Match(ctx context.Context, in MatchInput) ([]Match, error) {
 	if strings.TrimSpace(in.Query) == "" {
 		return nil, fmt.Errorf("skill match: query required")
 	}
+	scoped := access.Bound(ctx) || access.HasFixedScope(ctx)
+	if scoped {
+		_, project, _ := access.Scope(ctx, "", "", access.Recall)
+		in.Project = project
+	}
 	rows, err := s.store.Match(ctx, in)
-	if err != nil || (!access.Bound(ctx) && !access.HasFixedScope(ctx)) {
+	if err != nil || !scoped {
 		return rows, err
 	}
-	_, project, _ := access.Scope(ctx, "", "", access.Recall)
 	out := make([]Match, 0, len(rows))
 	for _, row := range rows {
-		if skillProject(row.Skill) == project {
+		if skillProject(row.Skill) == in.Project {
 			out = append(out, row)
 		}
 	}
@@ -160,7 +164,7 @@ func (s *Service) Get(ctx context.Context, id string) (*Skill, error) {
 	if err != nil || (!access.Bound(ctx) && !access.HasFixedScope(ctx)) {
 		return sk, err
 	}
-	if _, _, err := access.Scope(ctx, sk.AgentID, skillProject(*sk), access.Recall); err != nil {
+	if err := access.EnforceStored(ctx, sk.AgentID, skillProject(*sk), access.Recall); err != nil {
 		if access.HasFixedScope(ctx) {
 			return nil, ErrNotFound
 		}
@@ -534,7 +538,7 @@ func (s *Service) RecordUse(ctx context.Context, in FeedbackInput) error {
 		if err != nil {
 			return err
 		}
-		if err := access.Enforce(ctx, sk.AgentID, skillProject(*sk), access.Capture); err != nil {
+		if err := access.EnforceStored(ctx, sk.AgentID, skillProject(*sk), access.Capture); err != nil {
 			return fmt.Errorf("skill feedback scope denied: %w", err)
 		}
 	}
