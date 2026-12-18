@@ -112,6 +112,33 @@ func (s *Server) verifyFixedSession(ctx context.Context, req *mcpsdk.CallToolReq
 	return sess, nil
 }
 
+// modernCallResult adds the resultType that protocol >= 2026-07-28 requires.
+// The SDK sets it in Server.callTool, so a middleware that short-circuits
+// tools/call must supply it on the wire itself.
+type modernCallResult struct {
+	mcpsdk.ResultBase
+	Content           []mcpsdk.Content `json:"content"`
+	StructuredContent any              `json:"structuredContent,omitempty"`
+	IsError           bool             `json:"isError,omitempty"`
+	ResultType        string           `json:"resultType,omitempty"`
+}
+
+func fixedModernResult(req *mcpsdk.CallToolRequest, res *mcpsdk.CallToolResult) mcpsdk.Result {
+	if res == nil || req == nil || req.Params == nil {
+		return res
+	}
+	version, _ := req.Params.GetMeta()[mcpsdk.MetaKeyProtocolVersion].(string)
+	if version < "2026-07-28" {
+		return res
+	}
+	return &modernCallResult{
+		Content:           res.Content,
+		StructuredContent: res.StructuredContent,
+		IsError:           res.IsError,
+		ResultType:        "complete",
+	}
+}
+
 // fixedAgentRequestMiddleware rejects any submitted agent_id field that
 // conflicts with the configured fixed identity before handler decoding.
 func (s *Server) fixedAgentRequestMiddleware(next mcpsdk.MethodHandler) mcpsdk.MethodHandler {
@@ -124,11 +151,11 @@ func (s *Server) fixedAgentRequestMiddleware(next mcpsdk.MethodHandler) mcpsdk.M
 				if err := s.validateRawAgentIDs(req.Params.Arguments); err != nil {
 					if isContinuityCall(req) {
 						res, _, _ := continuityError(&continuity.Error{Code: "conflict", Message: "fixed agent_id conflict", Cause: continuity.ErrConflict})
-						return res, nil
+						return fixedModernResult(req, res), nil
 					}
 					res := &mcpsdk.CallToolResult{}
 					res.SetError(err)
-					return res, nil
+					return fixedModernResult(req, res), nil
 				}
 			}
 		}
