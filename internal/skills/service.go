@@ -213,12 +213,17 @@ func (s *Service) Select(ctx context.Context, name string, scope Scope) ([]Skill
 		return nil, fmt.Errorf("skill select: %w", err)
 	}
 	project := strings.TrimSpace(scope.Project)
+	fixed := access.HasFixedScope(ctx)
 	rows := make([]Skill, 0, len(all))
 	for _, sk := range all {
 		if sk.Name != name {
 			continue
 		}
-		if project != "" && !hasTag(sk.Tags, projectTag(project)) {
+		if fixed {
+			if skillProject(sk) != scope.Project {
+				continue
+			}
+		} else if project != "" && !hasTag(sk.Tags, projectTag(project)) {
 			continue
 		}
 		rows = append(rows, sk)
