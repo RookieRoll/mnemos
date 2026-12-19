@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -364,16 +363,6 @@ func (s *skillStore) Match(ctx context.Context, in skills.MatchInput) ([]skills.
 			scoreParts = append(scoreParts, `ts_rank_cd(s.search_vector, to_tsquery('simple', ?)) * 3.0`)
 			args = append(args, tsq)
 		}
-		// One pass over the joined fields keeps the per-token OR semantics;
-		// pgTokens splits on spaces, so tokens cannot match across field separators.
-		quoted := make([]string, 0, len(tokens))
-		for _, tok := range tokens {
-			quoted = append(quoted, regexp.QuoteMeta(tok))
-		}
-		re := strings.Join(quoted, "|")
-		if len(quoted) > 1 {
-			re = "(" + re + ")"
-		}
 		q = `
 		SELECT s.id, s.agent_id, s.name, s.description, s.procedure,
 		       s.pitfalls, s.tags, s.source_sessions,
@@ -382,7 +371,7 @@ func (s *skillStore) Match(ctx context.Context, in skills.MatchInput) ([]skills.
 		       -(` + strings.Join(scoreParts, " + ") + `) AS score
 		  FROM skills s
 		 WHERE ((s.name || ' ' || s.description || ' ' || s.procedure || ' ' || s.tags::text) ~* ?`
-		args = append(args, re)
+		args = append(args, pgTokenRegex(tokens))
 		if tsq != "" {
 			q += ` OR s.search_vector @@ to_tsquery('simple', ?)`
 			args = append(args, tsq)

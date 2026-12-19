@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -39,6 +40,21 @@ func pgTokens(q string) []string {
 func escapeLike(s string) string {
 	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 	return r.Replace(s)
+}
+
+// pgTokenRegex builds a case-insensitive alternation that matches any token as
+// a literal substring. Tokens are whitespace-free (pgTokens splits on them), so
+// a space-joined field haystack cannot match across field boundaries.
+func pgTokenRegex(tokens []string) string {
+	quoted := make([]string, 0, len(tokens))
+	for _, tok := range tokens {
+		quoted = append(quoted, regexp.QuoteMeta(tok))
+	}
+	re := strings.Join(quoted, "|")
+	if len(quoted) > 1 {
+		re = "(" + re + ")"
+	}
+	return re
 }
 
 func pgTSQuery(tokens []string) string {
@@ -130,19 +146,14 @@ func (s *obsStore) searchPostgres(ctx context.Context, in memory.SearchInput, li
 		scoreParts = append(scoreParts, `ts_rank_cd(o.search_vector, to_tsquery('simple', ?)) * 3.0`)
 		args = append(args, tsq)
 	}
-	var matchParts []string
-	for _, tok := range tokens {
-		pat := "%" + escapeLike(tok) + "%"
-		matchParts = append(matchParts, `(o.title ILIKE ? ESCAPE '\' OR o.content ILIKE ? ESCAPE '\' OR o.tags::text ILIKE ? ESCAPE '\')`)
-		args = append(args, pat, pat, pat)
-	}
+	var sb strings.Builder
+	sb.WriteString(`SELECT ` + s.db.observationProjection("o") + `, (` + strings.Join(scoreParts, " + ") + `) AS score, '' AS snip FROM observations o WHERE ((o.title || ' ' || o.content || ' ' || o.tags::text) ~* ?`)
+	args = append(args, pgTokenRegex(tokens))
 	if tsq != "" {
-		matchParts = append(matchParts, `o.search_vector @@ to_tsquery('simple', ?)`)
+		sb.WriteString(` OR o.search_vector @@ to_tsquery('simple', ?)`)
 		args = append(args, tsq)
 	}
-
-	var sb strings.Builder
-	sb.WriteString(`SELECT ` + s.db.observationProjection("o") + `, (` + strings.Join(scoreParts, " + ") + `) AS score, '' AS snip FROM observations o WHERE (` + strings.Join(matchParts, " OR ") + `)`)
+	sb.WriteString(`)`)
 	if sharedReadEnabled(ctx, in.Project, in.AgentID, in.IncludeRaw, in.IncludeStale, in.AsOf) {
 		sb.WriteString(` AND o.project = ? AND (o.agent_id = ? OR `)
 		args = append(args, in.Project, in.AgentID)

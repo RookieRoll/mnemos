@@ -106,7 +106,7 @@ func (s *nativeStore) Search(ctx context.Context, query string, roots []string, 
 		if len(pgSearchTokens) == 0 {
 			return nil, nil
 		}
-		var scoreParts, matchParts []string
+		var scoreParts []string
 		for _, tok := range pgSearchTokens {
 			pat := "%" + escapeLike(tok) + "%"
 			scoreParts = append(scoreParts, `(CASE WHEN d.name ILIKE ? ESCAPE '\' THEN 6.0 ELSE 0 END + CASE WHEN d.description ILIKE ? ESCAPE '\' THEN 4.0 ELSE 0 END + CASE WHEN d.body ILIKE ? ESCAPE '\' THEN 1.0 ELSE 0 END)`)
@@ -115,15 +115,6 @@ func (s *nativeStore) Search(ctx context.Context, query string, roots []string, 
 		tsq := pgTSQuery(pgSearchTokens)
 		if tsq != "" {
 			scoreParts = append(scoreParts, `ts_rank_cd(d.search_vector, to_tsquery('simple', ?)) * 6.0`)
-			args = append(args, tsq)
-		}
-		for _, tok := range pgSearchTokens {
-			pat := "%" + escapeLike(tok) + "%"
-			matchParts = append(matchParts, `(d.name ILIKE ? ESCAPE '\' OR d.description ILIKE ? ESCAPE '\' OR d.body ILIKE ? ESCAPE '\')`)
-			args = append(args, pat, pat, pat)
-		}
-		if tsq != "" {
-			matchParts = append(matchParts, `d.search_vector @@ to_tsquery('simple', ?)`)
 			args = append(args, tsq)
 		}
 		filter := ""
@@ -135,7 +126,13 @@ func (s *nativeStore) Search(ctx context.Context, query string, roots []string, 
 		       -(` + strings.Join(scoreParts, " + ") + `) AS score,
 		       '' AS snip
 		  FROM native_docs d
-		 WHERE (` + strings.Join(matchParts, " OR ") + `)
+		 WHERE ((d.name || ' ' || d.description || ' ' || d.body) ~* ?`
+		args = append(args, pgTokenRegex(pgSearchTokens))
+		if tsq != "" {
+			querySQL += ` OR d.search_vector @@ to_tsquery('simple', ?)`
+			args = append(args, tsq)
+		}
+		querySQL += `)
 		   AND d.root IN (` + placeholders(len(roots)) + `)` + filter + `
 		 ORDER BY score ASC LIMIT ?`
 		args = append(args, stringArgs(roots)...)
