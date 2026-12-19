@@ -1,11 +1,13 @@
 package mcp_test
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -41,6 +43,10 @@ type httpTestEnv struct {
 }
 
 func newHTTPTestEnv(t *testing.T, allowed []string, timeout time.Duration) *httpTestEnv {
+	return newHTTPTestEnvWithProfile(t, "core", allowed, timeout)
+}
+
+func newHTTPTestEnvWithProfile(t *testing.T, profile string, allowed []string, timeout time.Duration) *httpTestEnv {
 	t.Helper()
 	db, err := storage.Open(context.Background(), filepath.Join(t.TempDir(), "http-mcp.db"))
 	if err != nil {
@@ -62,7 +68,7 @@ func newHTTPTestEnv(t *testing.T, allowed []string, timeout time.Duration) *http
 		sessions: sessions,
 		timeout:  timeout,
 		base: mcp.Config{
-			Flow: flow, Name: "mnemos", Profile: "core", Version: "test-http",
+			Flow: flow, Name: "mnemos", Profile: profile, Version: "test-http",
 			Memory: mem, Sessions: sessions, Skills: skl, Touches: db.Touches(), Prewarm: pw,
 			Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		},
@@ -347,12 +353,26 @@ func TestHTTPServerIdentityRoutingIsolationAndEventKeys(t *testing.T) {
 	if res.IsError {
 		t.Fatalf("search B: %s", text)
 	}
-	if results, _ := jsonMap(t, text)["results"].([]any); len(results) != 0 {
+	searchB := jsonMap(t, text)
+	resultsB, ok := searchB["results"].([]any)
+	if !ok {
+		t.Fatalf("B search response missing results array: %s", text)
+	}
+	if len(resultsB) != 0 {
 		t.Fatalf("B search saw A data: %s", text)
 	}
 	res, text = callHTTPTool(t, clientB, "mnemos_get_many", map[string]any{"project": "proj", "ids": []string{obsA}})
 	if res.IsError {
 		t.Fatalf("get_many B: %s", text)
+	}
+	getManyB := jsonMap(t, text)
+	itemsB, ok := getManyB["items"].([]any)
+	if !ok || len(itemsB) != 1 {
+		t.Fatalf("B get_many missing items array or wrong length: %s", text)
+	}
+	itemB, ok := itemsB[0].(map[string]any)
+	if !ok || itemB["id"] != obsA || itemB["status"] != "unavailable" {
+		t.Fatalf("B get_many item=%#v want id=%s status=unavailable", itemsB[0], obsA)
 	}
 	if strings.Contains(text, "alpha searchable body") {
 		t.Fatalf("B get_many leaked A body: %s", text)
@@ -557,5 +577,167 @@ func TestHTTPServerConcurrentFixedIdentities(t *testing.T) {
 	}
 	if n := countSQL(t, env.db, `SELECT COUNT(*) FROM observations WHERE agent_id='default'`); n != 0 {
 		t.Fatalf("default rows=%d want 0", n)
+	}
+}
+
+func TestHTTPServerRejectsCrossPathSessionIDTransfer(t *testing.T) {
+	env := newHTTPTestEnv(t, []string{httpAgentA, httpAgentB}, time.Minute)
+	post := func(path, sessionID, body string) (*http.Response, string) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, env.ts.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		if sessionID != "" {
+			req.Header.Set("Mcp-Session-Id", sessionID)
+			req.Header.Set("MCP-Protocol-Version", "2025-11-25")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return resp, string(raw)
+	}
+	initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"transfer-test","version":"1"}}}`
+	respA, bodyA := post("/mcp/"+httpAgentA, "", initBody)
+	if respA.StatusCode != http.StatusOK {
+		t.Fatalf("initialize A status=%d body=%s", respA.StatusCode, bodyA)
+	}
+	sessionID := respA.Header.Get("Mcp-Session-Id")
+	if sessionID == "" {
+		t.Fatal("initialize A returned no Mcp-Session-Id")
+	}
+
+	listBody := `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`
+	crossResp, crossBody := post("/mcp/"+httpAgentB, sessionID, listBody)
+	if crossResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("A session id on /mcp/B status=%d body=%s, want 404", crossResp.StatusCode, crossBody)
+	}
+	if strings.Contains(crossBody, "tools") || strings.Contains(crossBody, "result") {
+		t.Fatalf("A session id on /mcp/B returned data: %s", crossBody)
+	}
+
+	ownResp, ownBody := post("/mcp/"+httpAgentA, sessionID, listBody)
+	if ownResp.StatusCode != http.StatusOK || !strings.Contains(ownBody, "\"tools\"") {
+		t.Fatalf("A session id on /mcp/A status=%d body=%s", ownResp.StatusCode, ownBody)
+	}
+}
+
+func TestHTTPServerAllToolsRejectForeignAgentIDWithZeroWrites(t *testing.T) {
+	env := newHTTPTestEnvWithProfile(t, "maintenance", []string{httpAgentA, httpAgentB}, time.Minute)
+	clientA := env.connect(httpAgentA)
+	clientB := env.connect(httpAgentB)
+
+	res, text := callHTTPTool(t, clientA, "mnemos_session_start", map[string]any{"project": "proj", "goal": "owner work"})
+	if res.IsError {
+		t.Fatalf("owner session_start: %s", text)
+	}
+	sessA := jsonMap(t, text)["session_id"].(string)
+	res, text = callHTTPTool(t, clientA, "mnemos_save", map[string]any{
+		"title": "owner", "content": "owner secret body", "type": "pattern", "project": "proj", "event_key": "evt-owner-all",
+	})
+	if res.IsError {
+		t.Fatalf("owner save: %s", text)
+	}
+	obsA := jsonMap(t, text)["id"].(string)
+
+	list, err := clientB.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	argsByTool := map[string]map[string]any{
+		"mnemos_save":           {"title": "conflict", "content": "must not land", "type": "pattern", "project": "proj", "event_key": "evt-conflict-all-save", "agent_id": httpAgentA},
+		"mnemos_search":         {"query": "owner secret", "project": "proj", "agent_id": httpAgentA},
+		"mnemos_get":            {"id": obsA, "agent_id": httpAgentA},
+		"mnemos_delete":         {"id": obsA, "agent_id": httpAgentA},
+		"mnemos_link":           {"source_id": obsA, "target_id": obsA, "link_type": "related", "agent_id": httpAgentA},
+		"mnemos_get_many":       {"project": "proj", "ids": []string{obsA}, "agent_id": httpAgentA},
+		"mnemos_neighborhood":   {"id": obsA, "project": "proj", "agent_id": httpAgentA},
+		"mnemos_evidence_check": {"observation_id": obsA, "evidence_key": "ev1", "status": "unverified", "agent_id": httpAgentA},
+		"mnemos_session_start":  {"project": "proj", "goal": "conflict", "agent_id": httpAgentA},
+		"mnemos_checkpoint": {
+			"protocol_version": 1, "session_id": sessA, "action": "save", "expected_revision": 0,
+			"request_id": "req-conflict-1", "agent_id": httpAgentA,
+			"payload": map[string]any{"task": "t", "state": "s", "summary": "x"},
+		},
+		"mnemos_resume_context": {"protocol_version": 1, "session_id": sessA, "agent_id": httpAgentA},
+		"mnemos_session_end":    {"session_id": sessA, "summary": "stolen", "agent_id": httpAgentA},
+		"mnemos_context":        {"query": "owner", "project": "proj", "agent_id": httpAgentA},
+		"mnemos_premortem":      {"plan": "deploy", "project": "proj", "agent_id": httpAgentA},
+		"mnemos_promote":        {"id": obsA, "to_tier": "curated", "why_better": "concrete signal over sixteen chars", "agent_id": httpAgentA},
+		"mnemos_pin":            {"id": obsA, "pinned": true, "agent_id": httpAgentA},
+		"mnemos_correct":        {"title": "c", "tried": "t", "wrong_because": "w", "fix": "f", "project": "proj", "event_key": "evt-conflict-all-correct", "agent_id": httpAgentA},
+		"mnemos_convention":     {"title": "c", "rule": "r", "project": "proj", "event_key": "evt-conflict-all-conv", "agent_id": httpAgentA},
+		"mnemos_touch":          {"path": "main.go", "project": "proj", "agent_id": httpAgentA},
+		"mnemos_skill_match":    {"query": "build", "agent_id": httpAgentA},
+		"mnemos_skill_save":     {"name": "sk", "description": "d", "procedure": "1. do", "agent_id": httpAgentA},
+		"mnemos_skill_score":    {"id": "skill-id", "agent_id": httpAgentA},
+		"mnemos_stats":          {"agent_id": httpAgentA},
+	}
+	tables := []string{"observations", "sessions", "scoped_event_receipts", "file_touches", "skills", "session_checkpoints", "session_continuity_bindings", "observation_links", "observation_evidence", "observation_cues"}
+	counts := func() map[string]int {
+		out := make(map[string]int, len(tables))
+		for _, table := range tables {
+			out[table] = countSQL(t, env.db, "SELECT COUNT(*) FROM "+table)
+		}
+		return out
+	}
+	for _, tool := range list.Tools {
+		args, ok := argsByTool[tool.Name]
+		if !ok {
+			t.Fatalf("missing conflict test arguments for exposed tool %q", tool.Name)
+		}
+		before := counts()
+		res, text := callHTTPTool(t, clientB, tool.Name, args)
+		if !res.IsError || !strings.Contains(text, "fixed agent_id conflict") {
+			t.Errorf("%s with foreign agent_id was not rejected as conflict: IsError=%v text=%s", tool.Name, res.IsError, text)
+		}
+		if strings.Contains(text, "owner secret body") {
+			t.Errorf("%s leaked owner body in error: %s", tool.Name, text)
+		}
+		after := counts()
+		for _, table := range tables {
+			if after[table] != before[table] {
+				t.Errorf("%s changed %s count %d -> %d", tool.Name, table, before[table], after[table])
+			}
+		}
+	}
+	if len(list.Tools) != len(argsByTool) {
+		t.Fatalf("tested %d tools, tool list has %d", len(argsByTool), len(list.Tools))
+	}
+	owner, err := env.sessions.Get(context.Background(), sessA)
+	if err != nil || owner.AgentID != httpAgentA || owner.EndedAt != nil {
+		t.Fatalf("owner session changed: %+v err=%v", owner, err)
+	}
+}
+
+func TestHTTPServerDrainRequestBodyBoundsSlowClient(t *testing.T) {
+	env := newHTTPTestEnv(t, []string{httpAgentA}, time.Minute)
+	addr := strings.TrimPrefix(env.ts.URL, "http://")
+	conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := fmt.Fprintf(conn, "POST /unknown HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: 1048576\r\n\r\n{\"partial\":", addr); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_ = conn.SetReadDeadline(time.Now().Add(6 * time.Second))
+	resp, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodPost})
+	if err != nil {
+		t.Fatalf("no response from bounded drain: %v", err)
+	}
+	defer resp.Body.Close()
+	elapsed := time.Since(start)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("status=%d want 404", resp.StatusCode)
+	}
+	if elapsed > 4*time.Second {
+		t.Fatalf("slow request body held handler for %s; read deadline did not bound drain", elapsed)
 	}
 }

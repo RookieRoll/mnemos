@@ -4,9 +4,12 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/oklog/ulid/v2"
@@ -17,6 +20,7 @@ import (
 	"github.com/polyxmedia/mnemos/internal/continuityflow"
 	"github.com/polyxmedia/mnemos/internal/delivery"
 	"github.com/polyxmedia/mnemos/internal/injection"
+	"github.com/polyxmedia/mnemos/internal/logrotate"
 	"github.com/polyxmedia/mnemos/internal/mcp"
 	"github.com/polyxmedia/mnemos/internal/memory"
 	"github.com/polyxmedia/mnemos/internal/native"
@@ -38,25 +42,128 @@ func runServe(ctx context.Context, args []string) error {
 	return runServeWithHost(ctx, args, nil)
 }
 
+type serveTransport struct {
+	MCPHTTPAddr string
+	RESTHTTP    bool
+	HTTPAddr    string
+}
+
+func parseServeLogLevel(raw string) (slog.Level, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "info":
+		return slog.LevelInfo, nil
+	case "debug":
+		return slog.LevelDebug, nil
+	case "warn", "warning":
+		return slog.LevelWarn, nil
+	case "error":
+		return slog.LevelError, nil
+	default:
+		return 0, usageErrorf("serve: invalid --log-level %q (want debug|info|warn|error)", raw)
+	}
+}
+
+// resolveServeTransport makes explicit --http mutually exclusive with
+// --mcp-http and [mcp_http] enabled = true instead of silently ignoring the
+// explicit legacy HTTP flag.
+func resolveServeTransport(cfg config.Config, httpFlag, mcpHTTPFlag string, httpExplicit, mcpHTTPExplicit bool) (serveTransport, error) {
+	if httpExplicit && (mcpHTTPExplicit || cfg.MCPHTTP.Enabled) {
+		return serveTransport{}, usageErrorf("serve: --http cannot be combined with --mcp-http or [mcp_http] enabled = true")
+	}
+	if mcpHTTPExplicit && mcpHTTPFlag == "" {
+		return serveTransport{}, usageErrorf("serve: --mcp-http requires a listen address")
+	}
+	mcpAddr := mcpHTTPFlag
+	if mcpAddr == "" && cfg.MCPHTTP.Enabled {
+		mcpAddr = cfg.MCPHTTP.ListenAddr
+	}
+	if mcpAddr != "" {
+		return serveTransport{MCPHTTPAddr: mcpAddr}, nil
+	}
+	if httpFlag != "" || cfg.Server.Transport == "http" {
+		addr := httpFlag
+		if addr == "" {
+			addr = cfg.Server.HTTPAddr
+		}
+		return serveTransport{RESTHTTP: true, HTTPAddr: addr}, nil
+	}
+	return serveTransport{}, nil
+}
+
+// captureStandardStreams redirects Go-level os.Stdout/os.Stderr writes into dst
+// so both standard streams share the server's bounded rotating log writer.
+func captureStandardStreams(dst io.Writer) (func(), error) {
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		_ = outR.Close()
+		_ = outW.Close()
+		return nil, err
+	}
+	oldOut, oldErr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = outW, errW
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(dst, outR)
+		_ = outR.Close()
+	}()
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(dst, errR)
+		_ = errR.Close()
+	}()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			os.Stdout, os.Stderr = oldOut, oldErr
+			_ = outW.Close()
+			_ = errW.Close()
+			wg.Wait()
+		})
+	}, nil
+}
+
 func runServeWithHost(ctx context.Context, args []string, hostSession func(*http.Request) (access.Identity, bool, error)) error {
 	fs := newCommandFlagSet("serve")
 	httpAddr := fs.String("http", "", "start HTTP server on ADDR instead of stdio (e.g. :8080)")
 	mcpHTTPAddrFlag := fs.String("mcp-http", "", "start the Streamable HTTP MCP server on loopback ADDR (default 127.0.0.1:18765 when enabled by config)")
 	cfgPath := fs.String("config", "", "path to config file")
+	logFile := fs.String("log-file", "", "write serve logs to a runtime-rotated file instead of stderr")
+	logMaxBytes := fs.Int64("log-max-bytes", 20*1024*1024, "maximum active serve log size before runtime rotation")
+	logMaxArchives := fs.Int("log-max-archives", 5, "maximum rotated serve log archives (.1..N)")
+	logLevelFlag := fs.String("log-level", "info", "serve log level: debug|info|warn|error")
 	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	logLevel, err := parseServeLogLevel(*logLevelFlag)
+	if err != nil {
 		return err
 	}
 
 	if fs.NArg() != 0 {
 		return usageErrorf("unexpected positional arguments")
 	}
-	explicit := false
-	fs.Visit(func(f *flag.Flag) { explicit = explicit || f.Name == "config" })
-	path, err := selectConfigPath(ctx, *cfgPath, explicit)
+	explicitConfig, explicitHTTP, explicitMCPHTTP := false, false, false
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "config":
+			explicitConfig = true
+		case "http":
+			explicitHTTP = true
+		case "mcp-http":
+			explicitMCPHTTP = true
+		}
+	})
+	path, err := selectConfigPath(ctx, *cfgPath, explicitConfig)
 	if err != nil {
 		return err
 	}
-	if explicit {
+	if explicitConfig {
 		ctx = config.ContextWithPath(ctx, path)
 	}
 	cfg, err := loadOperationConfig(ctx)
@@ -64,10 +171,11 @@ func runServeWithHost(ctx context.Context, args []string, hostSession func(*http
 		return fmt.Errorf("load config: %w", err)
 	}
 
-	mcpHTTPAddr := *mcpHTTPAddrFlag
-	if mcpHTTPAddr == "" && cfg.MCPHTTP.Enabled {
-		mcpHTTPAddr = cfg.MCPHTTP.ListenAddr
+	transport, err := resolveServeTransport(cfg, *httpAddr, *mcpHTTPAddrFlag, explicitHTTP, explicitMCPHTTP)
+	if err != nil {
+		return err
 	}
+	mcpHTTPAddr := transport.MCPHTTPAddr
 	mcpHTTPMode := mcpHTTPAddr != ""
 	var mcpHTTPSessionTimeout time.Duration
 	if mcpHTTPMode {
@@ -83,7 +191,36 @@ func runServeWithHost(ctx context.Context, args []string, hostSession func(*http
 		}
 	}
 
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	var logWriter *logrotate.Writer
+	var restoreStreams func()
+	logOutput := io.Writer(os.Stderr)
+	if *logFile != "" {
+		if *logMaxBytes <= 0 {
+			return usageErrorf("serve: --log-max-bytes must be positive")
+		}
+		if *logMaxArchives < 1 {
+			return usageErrorf("serve: --log-max-archives must be at least 1")
+		}
+		logWriter, err = logrotate.New(*logFile, *logMaxBytes, *logMaxArchives)
+		if err != nil {
+			return fmt.Errorf("open serve log: %w", err)
+		}
+		logOutput = logWriter
+		defer func() {
+			if restoreStreams != nil {
+				restoreStreams()
+			}
+			_ = logWriter.Close()
+		}()
+		if mcpHTTPMode {
+			restoreStreams, err = captureStandardStreams(logWriter)
+			if err != nil {
+				return fmt.Errorf("capture serve stdio: %w", err)
+			}
+		}
+	}
+
+	logger := slog.New(slog.NewTextHandler(logOutput, &slog.HandlerOptions{Level: logLevel}))
 	slog.SetDefault(logger)
 
 	db, err := storage.Open(ctx, cfg.Storage.Path)
@@ -172,11 +309,8 @@ func runServeWithHost(ctx context.Context, args []string, hostSession func(*http
 		return nil
 	}
 
-	addr := *httpAddr
-	if addr != "" || cfg.Server.Transport == "http" {
-		if addr == "" {
-			addr = cfg.Server.HTTPAddr
-		}
+	addr := transport.HTTPAddr
+	if transport.RESTHTTP {
 		httpSrv := buildAPIServer(cfg, db, mem, sess, skl, pw, continuitySvc, hostSession, logger)
 		logger.Info("mnemos serve (http)", "version", version.Version, "addr", addr)
 		return httpSrv.Serve(ctx, addr)

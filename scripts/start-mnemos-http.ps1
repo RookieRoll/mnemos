@@ -3,11 +3,15 @@
 Starts the loopback Streamable HTTP MCP server as a single instance.
 
 .DESCRIPTION
-Draft start script for the versioned mnemos HTTP service. It refuses to start
-when a live PID file exists or the listen port is already taken, rotates the
-log before launch (single file cap 20 MiB, 5 rotated archives), starts
-`mnemos --config <file> serve --mcp-http <addr>`, records the PID, and waits
-for GET /healthz to return HTTP 200 with status "ok".
+Start script for the versioned mnemos HTTP service. It refuses to start
+when a live PID file exists or the listen port is already taken, checks the
+log cap before launch, then starts `mnemos --config <file> serve --mcp-http
+<addr> --log-file <LogPath> --log-max-bytes <MaxLogBytes> --log-max-archives
+<MaxLogArchives> --log-level <LogLevel>`. The Go server owns the log file and
+continuously rotates both its slog output and Go-level stdout/stderr at
+runtime (single active file cap 20 MiB, archives .1..N, default 5; LogLevel
+defaults to info and accepts debug|info|warn|error). It records the PID and
+waits for GET /healthz to return HTTP 200 with status "ok".
 
 The defaults target the approved production paths. Isolated self-tests pass
 explicit -BinaryPath/-ConfigPath/-ListenAddr/-WorkDir/-PidFile/-LogPath under
@@ -23,6 +27,7 @@ param(
     [string]$LogPath = 'D:\software\mnemos\bots\openmausbot-shared\logs\mnemos-http.log',
     [long]$MaxLogBytes = 20971520,
     [int]$MaxLogArchives = 5,
+    [string]$LogLevel = 'info',
     [int]$HealthTimeoutSeconds = 15
 )
 
@@ -82,7 +87,6 @@ $logDir = Split-Path -Parent $LogPath
 if ($logDir -and -not (Test-Path -LiteralPath $logDir)) {
     New-Item -ItemType Directory -Path $logDir -Force | Out-Null
 }
-$stdoutLogPath = "$LogPath.stdout"
 $pidDir = Split-Path -Parent $PidFile
 if ($pidDir -and -not (Test-Path -LiteralPath $pidDir)) {
     New-Item -ItemType Directory -Path $pidDir -Force | Out-Null
@@ -114,11 +118,13 @@ try {
     }
 
     Rotate-LogIfNeeded -Path $LogPath -LimitBytes $MaxLogBytes -Archives $MaxLogArchives
-    Rotate-LogIfNeeded -Path $stdoutLogPath -LimitBytes $MaxLogBytes -Archives $MaxLogArchives
 
-    $argsList = @('--config', $ConfigPath, 'serve', '--mcp-http', $ListenAddr)
+    $argsList = @('--config', $ConfigPath, 'serve', '--mcp-http', $ListenAddr,
+        '--log-file', $LogPath, '--log-max-bytes', "$MaxLogBytes", '--log-max-archives', "$MaxLogArchives",
+        '--log-level', $LogLevel)
+    # The server captures Go-level stdout/stderr into the same rotating log;
+    # leave inherited OS handles unredirected so no unrotated file grows.
     $proc = Start-Process -FilePath $BinaryPath -ArgumentList $argsList -WorkingDirectory $WorkDir `
-        -RedirectStandardError $LogPath -RedirectStandardOutput $stdoutLogPath `
         -WindowStyle Hidden -PassThru
     Set-Content -LiteralPath $PidFile -Value $proc.Id -NoNewline -Encoding Ascii
 

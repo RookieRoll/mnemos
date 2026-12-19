@@ -165,9 +165,10 @@ func (h *HTTPServer) AllowedAgents() []string {
 
 // ServeHTTP routes only exact registered MCP paths and GET/HEAD /healthz.
 func (h *HTTPServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.logger.Debug("mcp http request", "method", r.Method, "path", r.URL.Path)
 	if r.URL.Path == "/healthz" {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			drainRequestBody(r)
+			drainRequestBody(w, r)
 			w.Header().Set("Allow", "GET, HEAD")
 			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 			return
@@ -186,16 +187,24 @@ func (h *HTTPServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// segments and every unknown route share one fail-closed 404 response.
 	// Drain a bounded body first so clients receive the 404 instead of a TCP
 	// reset caused by closing a connection with unread request bytes.
-	drainRequestBody(r)
+	drainRequestBody(w, r)
 	http.Error(w, "not found", http.StatusNotFound)
 }
 
-func drainRequestBody(r *http.Request) {
+// drainRequestBody bounds both the drained bytes and the time a slow client can
+// keep the handler (and graceful shutdown) waiting on an unread request body.
+func drainRequestBody(w http.ResponseWriter, r *http.Request) {
 	if r.Body == nil {
 		return
 	}
+	if w != nil {
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(2 * time.Second))
+	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 1<<20))
 	_ = r.Body.Close()
+	if w != nil {
+		_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
+	}
 }
 
 type healthzResponse struct {
@@ -239,6 +248,13 @@ func (h *HTTPServer) serveHealthz(w http.ResponseWriter, r *http.Request) {
 // requests with a bounded graceful shutdown before force-closing any remaining
 // long-lived streams.
 func (h *HTTPServer) Serve(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if cleanup, err := watchStopTrigger(ctx, cancel); err != nil {
+		h.logger.Warn("mcp http stop trigger unavailable", "err", err)
+	} else {
+		defer cleanup()
+	}
 	srv := &http.Server{
 		Addr:              h.cfg.ListenAddr,
 		Handler:           h,
@@ -265,9 +281,12 @@ func (h *HTTPServer) Serve(ctx context.Context) error {
 		<-gctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+		h.logger.Info("mcp http shutdown requested")
 		if err := srv.Shutdown(shutdownCtx); err != nil {
 			_ = srv.Close()
 			h.logger.Warn("mcp http graceful shutdown timed out; active connections closed", "err", err)
+		} else {
+			h.logger.Info("mcp http graceful shutdown complete")
 		}
 		return nil
 	})
