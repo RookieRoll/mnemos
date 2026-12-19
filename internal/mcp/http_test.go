@@ -28,9 +28,9 @@ import (
 )
 
 const (
-	httpAgentA = "ba45cee6-1a28-420b-9b27-3c2f08750a29"
-	httpAgentB = "7a0973ac-9ad7-41ef-a80d-2c6cefca2e84"
-	httpAgentC = "381c6bd9-4628-4a06-a110-5c62f11ae778"
+	httpAgentA = "dev-pi"
+	httpAgentB = "dev-codex"
+	httpAgentC = "dev-opencode"
 )
 
 type httpTestEnv struct {
@@ -179,6 +179,7 @@ func TestHTTPServerFailClosedPathsAndHealthz(t *testing.T) {
 	}
 	paths := []string{
 		"/mcp", "/mcp/", "/mcp/default", "/mcp/00000000-0000-0000-0000-000000000000",
+		"/mcp/unregistered-bot", "/mcp/dev/pi", "/mcp/dev.pi",
 		"/mcp/" + httpAgentA + "/extra", "/mcp/" + strings.ToUpper(httpAgentA), "/other",
 	}
 	for _, path := range paths {
@@ -236,6 +237,14 @@ func TestHTTPServerValidationHelpers(t *testing.T) {
 	}
 	cfg := mcp.Config{Name: "mnemos", Version: "test"}
 	health := func(context.Context) error { return nil }
+	validIDs := []string{"a", "0", "dev-pi", "dev_pi", "bot-designer", "mcp_http-2", strings.Repeat("a", 64)}
+	h, err := mcp.NewHTTPServer(mcp.HTTPConfig{Base: cfg, AllowedAgents: validIDs, ListenAddr: "127.0.0.1:18765", SessionTimeout: time.Minute, HealthCheck: health})
+	if err != nil {
+		t.Fatalf("NewHTTPServer rejected readable Bot IDs %v: %v", validIDs, err)
+	}
+	if strings.Join(h.AllowedAgents(), ",") != strings.Join(validIDs, ",") || h.Identities() != len(validIDs) {
+		t.Fatalf("AllowedAgents=%v want %v", h.AllowedAgents(), validIDs)
+	}
 	for _, tc := range []struct {
 		name string
 		cfg  mcp.HTTPConfig
@@ -243,8 +252,17 @@ func TestHTTPServerValidationHelpers(t *testing.T) {
 		{"non-loopback", mcp.HTTPConfig{Base: cfg, AllowedAgents: []string{httpAgentA}, ListenAddr: "0.0.0.0:18765", SessionTimeout: time.Minute, HealthCheck: health}},
 		{"zero timeout", mcp.HTTPConfig{Base: cfg, AllowedAgents: []string{httpAgentA}, ListenAddr: "127.0.0.1:18765", HealthCheck: health}},
 		{"empty allowlist", mcp.HTTPConfig{Base: cfg, ListenAddr: "127.0.0.1:18765", SessionTimeout: time.Minute, HealthCheck: health}},
-		{"invalid uuid", mcp.HTTPConfig{Base: cfg, AllowedAgents: []string{"default"}, ListenAddr: "127.0.0.1:18765", SessionTimeout: time.Minute, HealthCheck: health}},
-		{"duplicate uuid", mcp.HTTPConfig{Base: cfg, AllowedAgents: []string{httpAgentA, httpAgentA}, ListenAddr: "127.0.0.1:18765", SessionTimeout: time.Minute, HealthCheck: health}},
+		{"empty id", mcp.HTTPConfig{Base: cfg, AllowedAgents: []string{""}, ListenAddr: "127.0.0.1:18765", SessionTimeout: time.Minute, HealthCheck: health}},
+		{"default id", mcp.HTTPConfig{Base: cfg, AllowedAgents: []string{"default"}, ListenAddr: "127.0.0.1:18765", SessionTimeout: time.Minute, HealthCheck: health}},
+		{"uppercase id", mcp.HTTPConfig{Base: cfg, AllowedAgents: []string{"Dev-Pi"}, ListenAddr: "127.0.0.1:18765", SessionTimeout: time.Minute, HealthCheck: health}},
+		{"space id", mcp.HTTPConfig{Base: cfg, AllowedAgents: []string{"dev pi"}, ListenAddr: "127.0.0.1:18765", SessionTimeout: time.Minute, HealthCheck: health}},
+		{"slash id", mcp.HTTPConfig{Base: cfg, AllowedAgents: []string{"dev/pi"}, ListenAddr: "127.0.0.1:18765", SessionTimeout: time.Minute, HealthCheck: health}},
+		{"dot id", mcp.HTTPConfig{Base: cfg, AllowedAgents: []string{"dev.pi"}, ListenAddr: "127.0.0.1:18765", SessionTimeout: time.Minute, HealthCheck: health}},
+		{"dotdot id", mcp.HTTPConfig{Base: cfg, AllowedAgents: []string{".."}, ListenAddr: "127.0.0.1:18765", SessionTimeout: time.Minute, HealthCheck: health}},
+		{"leading hyphen id", mcp.HTTPConfig{Base: cfg, AllowedAgents: []string{"-dev"}, ListenAddr: "127.0.0.1:18765", SessionTimeout: time.Minute, HealthCheck: health}},
+		{"leading underscore id", mcp.HTTPConfig{Base: cfg, AllowedAgents: []string{"_dev"}, ListenAddr: "127.0.0.1:18765", SessionTimeout: time.Minute, HealthCheck: health}},
+		{"overlong id", mcp.HTTPConfig{Base: cfg, AllowedAgents: []string{strings.Repeat("a", 65)}, ListenAddr: "127.0.0.1:18765", SessionTimeout: time.Minute, HealthCheck: health}},
+		{"duplicate id", mcp.HTTPConfig{Base: cfg, AllowedAgents: []string{httpAgentA, httpAgentA}, ListenAddr: "127.0.0.1:18765", SessionTimeout: time.Minute, HealthCheck: health}},
 		{"missing healthcheck", mcp.HTTPConfig{Base: cfg, AllowedAgents: []string{httpAgentA}, ListenAddr: "127.0.0.1:18765", SessionTimeout: time.Minute}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -281,14 +299,14 @@ func TestHTTPServerIdentityRoutingIsolationAndEventKeys(t *testing.T) {
 		t.Fatalf("missing write tools in core HTTP tools/list: %v", found)
 	}
 
-	// Omitted agent_id resolves to the path UUID, including session start.
+	// Omitted agent_id resolves to the path Bot ID, including session start.
 	res, text := callHTTPTool(t, clientA, "mnemos_session_start", map[string]any{"project": "proj", "goal": "alpha work"})
 	if res.IsError {
 		t.Fatalf("session_start A: %s", text)
 	}
 	sessA := jsonMap(t, text)["session_id"].(string)
 	if n := countSQL(t, env.db, `SELECT COUNT(*) FROM sessions WHERE id=? AND agent_id=?`, sessA, httpAgentA); n != 1 {
-		t.Fatalf("session A not owned by path UUID, count=%d", n)
+		t.Fatalf("session A not owned by path Bot ID, count=%d", n)
 	}
 
 	// Save with omitted agent_id and event_key; retry must return the same row.
@@ -555,7 +573,7 @@ func TestHTTPServerConcurrentFixedIdentities(t *testing.T) {
 					Name: "mnemos_save",
 					Arguments: map[string]any{
 						"title": fmt.Sprintf("concurrent %d", i), "content": fmt.Sprintf("body %s %d", agent, i),
-						"type": "pattern", "project": "proj", "event_key": fmt.Sprintf("evt-%s-%d", agent[:8], i),
+						"type": "pattern", "project": "proj", "event_key": fmt.Sprintf("evt-%s-%d", agent, i),
 					},
 				})
 				if err != nil || res.IsError {

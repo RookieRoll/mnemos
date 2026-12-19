@@ -95,6 +95,35 @@ func TestResolveServeTransportExplicitHTTPConflictRules(t *testing.T) {
 	}
 }
 
+func TestServeConfigAcceptsReadableAllowedAgentsForMCPHTTP(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.toml")
+	body := "[storage]\npath = \"" + filepath.ToSlash(filepath.Join(dir, "mnemos.db")) + "\"\n[mcp_http]\nenabled = true\nlisten_addr = \"127.0.0.1:18765\"\nsession_timeout = \"30m\"\nallowed_agents = [\"dev-pi\", \"bot-designer\", \"pm-other\"]\n"
+	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("config.Load rejected readable allowed_agents: %v", err)
+	}
+	if strings.Join(cfg.MCPHTTP.AllowedAgents, ",") != "dev-pi,bot-designer,pm-other" {
+		t.Fatalf("allowed_agents=%v", cfg.MCPHTTP.AllowedAgents)
+	}
+	transport, err := resolveServeTransport(cfg, "", "", false, false)
+	if err != nil || transport.MCPHTTPAddr != "127.0.0.1:18765" || transport.RESTHTTP {
+		t.Fatalf("transport=%+v err=%v", transport, err)
+	}
+
+	badPath := filepath.Join(dir, "bad.toml")
+	bad := "[mcp_http]\nenabled = true\nallowed_agents = [\"Dev-Pi\"]\n"
+	if err := os.WriteFile(badPath, []byte(bad), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.Load(badPath); err == nil || !strings.Contains(err.Error(), "invalid Bot ID") {
+		t.Fatalf("uppercase allowed_agent error=%v", err)
+	}
+}
+
 func TestParseServeLogLevel(t *testing.T) {
 	for raw, want := range map[string]slog.Level{"": slog.LevelInfo, "info": slog.LevelInfo, "DEBUG": slog.LevelDebug, "warn": slog.LevelWarn, "error": slog.LevelError} {
 		got, err := parseServeLogLevel(raw)

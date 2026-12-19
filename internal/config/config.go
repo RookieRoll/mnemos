@@ -115,7 +115,7 @@ type MCPConfig struct {
 }
 
 // MCPHTTPConfig configures the loopback Streamable HTTP MCP transport. Each
-// registered Bot UUID receives an independent fixed identity at /mcp/<UUID>.
+// registered readable Bot ID receives an independent fixed identity at /mcp/<Bot ID>.
 type MCPHTTPConfig struct {
 	Enabled        bool     `toml:"enabled"`
 	ListenAddr     string   `toml:"listen_addr"`
@@ -406,27 +406,27 @@ const DefaultMCPHTTPListenAddr = "127.0.0.1:18765"
 // stateful Streamable HTTP MCP endpoint.
 const DefaultMCPHTTPSessionTimeout = "30m"
 
-// defaultMCPHTTPAllowedAgents returns the 17 active OpenMausBot Bot UUIDs from
+// defaultMCPHTTPAllowedAgents returns the 17 active OpenMausBot Bot IDs from
 // the approved deployment plan. Callers receive a fresh slice.
 func defaultMCPHTTPAllowedAgents() []string {
 	return []string{
-		"003911c4-577f-4f67-a8ae-9e13f6faf049", // 项目经理（其他项目）
-		"7a0973ac-9ad7-41ef-a80d-2c6cefca2e84", // 开发工程师(codex)
-		"381c6bd9-4628-4a06-a110-5c62f11ae778", // 开发工程师（OpenCode）
-		"ba45cee6-1a28-420b-9b27-3c2f08750a29", // 开发工程师（Pi）
-		"eff1021c-b11d-4c2c-ad19-21949db4c7d4", // Bot 设计师
-		"b37c39b9-ea4c-4355-89de-1b24fd47da7b", // MausBot
-		"63d45891-525b-4daf-ad45-3444d0bdda46", // 档案管理员
-		"2e2b8d49-ed09-4be1-b708-8e19357806ec", // 测试验收员
-		"4bf4e689-6f23-46d2-8c29-9b451b50ccb3", // 代码审查员
-		"df68b720-21ec-42c0-bbfd-48947944c6eb", // 方案审核
-		"26a4d3d2-cc85-4c1f-92fb-9f18618a0d90", // 架构师
-		"83ecac5d-8537-4a4f-81fd-b97359411eff", // KPI助手
-		"2ce9da11-c257-41b0-a46a-2b14a3f005cc", // 汇报编辑
-		"b8e6d65b-0ca7-4b54-a7db-5cd379ba6a86", // 项目经理（基础框架）
-		"dfee7f42-96e3-4793-95b0-199f9a52b7fc", // 项目经理（导出服务与智能文档）
-		"43129410-9130-4cbb-98ed-533cc014bb24", // 项目经理（技术中台管理系统）
-		"32bcfef2-954c-47b4-9b1e-02d7a3909f5a", // 项目经理（PDLC）
+		"pm-other",     // 项目经理（其他项目）
+		"dev-codex",    // 开发工程师(codex)
+		"dev-opencode", // 开发工程师（OpenCode）
+		"dev-pi",       // 开发工程师（Pi）
+		"bot-designer", // Bot 设计师
+		"mausbot",      // MausBot
+		"archive",      // 档案管理员
+		"qa",           // 测试验收员
+		"code-review",  // 代码审查员
+		"plan-review",  // 方案审核
+		"architect",    // 架构师
+		"kpi",          // KPI助手
+		"report",       // 汇报编辑
+		"pm-framework", // 项目经理（基础框架）
+		"pm-docs",      // 项目经理（导出服务与智能文档）
+		"pm-platform",  // 项目经理（技术中台管理系统）
+		"pm-pdlc",      // 项目经理（PDLC）
 	}
 }
 
@@ -649,36 +649,37 @@ func validateMCPHTTP(cfg MCPHTTPConfig) error {
 		}
 	}
 	if cfg.Enabled && len(cfg.AllowedAgents) == 0 {
-		return errors.New("config: mcp_http.enabled requires at least one allowed_agents UUID")
+		return errors.New("config: mcp_http.enabled requires at least one allowed_agents Bot ID")
 	}
 	seen := make(map[string]struct{}, len(cfg.AllowedAgents))
 	for _, id := range cfg.AllowedAgents {
-		if !isCanonicalAgentUUID(id) {
-			return fmt.Errorf("config: mcp_http.allowed_agents contains invalid Bot UUID %q", id)
+		if !isValidAgentID(id) {
+			return fmt.Errorf("config: mcp_http.allowed_agents contains invalid Bot ID %q", id)
 		}
 		if _, dup := seen[id]; dup {
-			return fmt.Errorf("config: mcp_http.allowed_agents contains duplicate UUID %q", id)
+			return fmt.Errorf("config: mcp_http.allowed_agents contains duplicate Bot ID %q", id)
 		}
 		seen[id] = struct{}{}
 	}
 	return nil
 }
 
-func isCanonicalAgentUUID(id string) bool {
-	if len(id) != 36 {
+// isValidAgentID accepts readable lowercase Bot IDs: 1..64 characters,
+// lowercase ASCII letters/digits first, then letters/digits/'-'/'_'. It
+// rejects empty, "default", uppercase, spaces, slashes and dots.
+func isValidAgentID(id string) bool {
+	if len(id) == 0 || len(id) > 64 || id == "default" {
 		return false
 	}
-	for i, c := range id {
-		switch i {
-		case 8, 13, 18, 23:
-			if c != '-' {
-				return false
-			}
-		default:
-			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-				return false
-			}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+			continue
 		}
+		if i > 0 && (c == '-' || c == '_') {
+			continue
+		}
+		return false
 	}
 	return true
 }

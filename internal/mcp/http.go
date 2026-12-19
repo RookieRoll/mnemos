@@ -28,7 +28,7 @@ const DefaultMCPHTTPSessionTimeout = 30 * time.Minute
 
 // HTTPConfig configures the loopback Streamable HTTP MCP transport. Base
 // supplies the shared services; its FixedAgentID is ignored and replaced with
-// each registered Bot UUID so concurrent requests never share mutable identity.
+// each registered Bot ID so concurrent requests never share mutable identity.
 type HTTPConfig struct {
 	Base           Config
 	AllowedAgents  []string
@@ -41,7 +41,7 @@ type HTTPConfig struct {
 	OpenBacklog func(context.Context) (session.OpenBacklog, error)
 }
 
-// HTTPServer routes /mcp/<Bot UUID> to an independent fixed-identity MCP
+// HTTPServer routes /mcp/<Bot ID> to an independent fixed-identity MCP
 // server and stateful StreamableHTTPHandler. Every unregistered, empty,
 // default, or malformed path fails closed with HTTP 404.
 type HTTPServer struct {
@@ -52,7 +52,7 @@ type HTTPServer struct {
 }
 
 // NewHTTPServer validates the allowlist and builds one fixed-identity MCP
-// server plus stateful StreamableHTTPHandler per registered Bot UUID. All
+// server plus stateful StreamableHTTPHandler per registered Bot ID. All
 // identities share the same service pointers from cfg.Base.
 func NewHTTPServer(cfg HTTPConfig) (*HTTPServer, error) {
 	if cfg.ListenAddr == "" {
@@ -84,8 +84,8 @@ func NewHTTPServer(cfg HTTPConfig) (*HTTPServer, error) {
 	allowed := make([]string, 0, len(cfg.AllowedAgents))
 	handlers := make(map[string]*mcpsdk.StreamableHTTPHandler, len(cfg.AllowedAgents))
 	for _, id := range cfg.AllowedAgents {
-		if !validAgentUUID(id) {
-			return nil, fmt.Errorf("mcp: http allowed agent %q is not a canonical lowercase Bot UUID", id)
+		if !validAgentID(id) {
+			return nil, fmt.Errorf("mcp: http allowed agent %q is not a valid readable Bot ID", id)
 		}
 		if _, dup := seen[id]; dup {
 			return nil, fmt.Errorf("mcp: http allowed agent %q is duplicated", id)
@@ -136,29 +136,30 @@ func ValidateLoopbackAddr(addr string) error {
 	return nil
 }
 
-func validAgentUUID(id string) bool {
-	if len(id) != 36 {
+// validAgentID accepts readable lowercase Bot IDs: 1..64 characters,
+// lowercase ASCII letters/digits first, then letters/digits/'-'/'_'. It
+// rejects empty, "default", uppercase, spaces, slashes and dots.
+func validAgentID(id string) bool {
+	if len(id) == 0 || len(id) > 64 || id == "default" {
 		return false
 	}
-	for i, c := range id {
-		switch i {
-		case 8, 13, 18, 23:
-			if c != '-' {
-				return false
-			}
-		default:
-			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-				return false
-			}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+			continue
 		}
+		if i > 0 && (c == '-' || c == '_') {
+			continue
+		}
+		return false
 	}
 	return true
 }
 
-// Identities returns the number of registered Bot UUIDs.
+// Identities returns the number of registered Bot IDs.
 func (h *HTTPServer) Identities() int { return len(h.allowed) }
 
-// AllowedAgents returns a copy of the registered Bot UUIDs in configuration order.
+// AllowedAgents returns a copy of the registered Bot IDs in configuration order.
 func (h *HTTPServer) AllowedAgents() []string {
 	return append([]string(nil), h.allowed...)
 }
@@ -183,7 +184,7 @@ func (h *HTTPServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// Empty path, "default", unregistered UUIDs, trailing slashes, extra path
+	// Empty path, "default", unregistered Bot IDs, trailing slashes, extra path
 	// segments and every unknown route share one fail-closed 404 response.
 	// Drain a bounded body first so clients receive the 404 instead of a TCP
 	// reset caused by closing a connection with unread request bytes.

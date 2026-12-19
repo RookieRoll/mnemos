@@ -95,12 +95,24 @@ try {
     }
     $graceful = ($null -eq (Get-Process -Id $serverPid -ErrorAction SilentlyContinue))
     if (-not $graceful) {
-        Write-Warning "PID $serverPid did not exit gracefully within $TimeoutSeconds seconds; forcing stop"
-        Stop-Process -Id $serverPid -Force -ErrorAction Stop
-        $forceDeadline = (Get-Date).AddSeconds(5)
-        while ((Get-Date) -lt $forceDeadline) {
-            if ($null -eq (Get-Process -Id $serverPid -ErrorAction SilentlyContinue)) { break }
-            Start-Sleep -Milliseconds 100
+        # Re-check the executable path after the wait window in case the PID was
+        # reused before falling back to a forced kill.
+        $current = Get-Process -Id $serverPid -ErrorAction SilentlyContinue
+        if ($null -eq $current) {
+            $graceful = $true
+        } else {
+            $currentPath = ''
+            try { $currentPath = [System.IO.Path]::GetFullPath($current.Path) } catch { $currentPath = '' }
+            if ([string]::IsNullOrWhiteSpace($currentPath) -or ($currentPath -ne $expected)) {
+                throw "refusing to force-stop PID $serverPid because its executable path is now '$currentPath', expected '$expected'"
+            }
+            Write-Warning "PID $serverPid did not exit gracefully within $TimeoutSeconds seconds; forcing stop"
+            Stop-Process -Id $serverPid -Force -ErrorAction Stop
+            $forceDeadline = (Get-Date).AddSeconds(5)
+            while ((Get-Date) -lt $forceDeadline) {
+                if ($null -eq (Get-Process -Id $serverPid -ErrorAction SilentlyContinue)) { break }
+                Start-Sleep -Milliseconds 100
+            }
         }
     }
     if ($null -ne (Get-Process -Id $serverPid -ErrorAction SilentlyContinue)) {

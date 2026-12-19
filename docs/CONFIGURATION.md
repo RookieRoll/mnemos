@@ -51,7 +51,7 @@ profile = "core"
 enabled = false
 listen_addr = "127.0.0.1:18765"
 session_timeout = "30m"
-# allowed_agents 默认是 17 个现役 OpenMausBot Bot UUID；显式配置时必须是互不重复的小写规范 UUID。
+# allowed_agents 默认是 17 个现役 OpenMausBot Bot 英文标识；显式配置时必须是互不重复的小写可读标识。
 
 [maintenance]
 enabled = true
@@ -174,7 +174,7 @@ Omitting a field uses the default shown above. Boolean `false`, empty strings an
 | `mcp_http.enabled` | `false` | 为 true 时 `mnemos serve` 启动 loopback Streamable HTTP MCP；也可用 `serve --mcp-http ADDR` 显式启用。该模式不接受 `access.managed = true`。 |
 | `mcp_http.listen_addr` | `127.0.0.1:18765` | 只接受显式 `127.0.0.1:<port>`；通配地址、主机名与 IPv6 监听在加载/启动时拒绝。 |
 | `mcp_http.session_timeout` | `30m` | 有状态 Streamable HTTP 传输空闲超时，必须为正 Go duration；业务会话记录不会因此被关闭。 |
-| `mcp_http.allowed_agents` | 17 个现役 OpenMausBot Bot UUID | 每个 UUID 在 `/mcp/<UUID>` 获得独立固定身份 `FixedAgentID`；重复、空值、`default` 或非小写规范 UUID 在加载/启动时拒绝。未登记、空路径与 `default` 路径返回 HTTP 404。 |
+| `mcp_http.allowed_agents` | 17 个现役 OpenMausBot Bot 标识（如 `bot-designer`、`dev-codex`、`pm-other`、`dev-opencode`、`dev-pi`、`mausbot`、`archive`、`qa`、`code-review`、`plan-review`、`architect`、`kpi`、`report`、`pm-framework`、`pm-docs`、`pm-platform`、`pm-pdlc`） | 每个标识在 `/mcp/<Bot 标识>` 获得独立固定身份 `FixedAgentID`；标识仅允许小写字母/数字/`-`/`_`，首字符为 `[a-z0-9]`，长度 1..64；空值、`default`、大写、空格、斜杠、`.`/`..` 与重复项在加载/启动时拒绝。未登记标识（含未登记 UUID）、空路径与 `default` 路径返回 HTTP 404。 |
 
 `serve --http` 与 `[mcp_http] enabled = true` 或 `serve --mcp-http` 互斥，同时给出会直接报错退出而不会静默忽略显式 HTTP 标志。`serve --log-file <path>` 由服务端在运行期持续轮转日志（含 slog 与 Go 层 stdout/stderr）：`--log-max-bytes` 默认 20 MiB（单文件上限），`--log-max-archives` 默认 5（`.1`..`.5` 归档，旧归档自动淘汰），`--log-level` 默认 `info`。`scripts/start-mnemos-http.ps1` 与 `scripts/stop-mnemos-http.ps1` 用进程专属 Windows 命名事件触发优雅退出并等待在途请求，超时后才强制结束进程。
 

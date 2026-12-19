@@ -23,10 +23,25 @@ func TestMCPHTTPDefaultsExposeSeventeenActiveAgents(t *testing.T) {
 	if len(d.AllowedAgents) != 17 {
 		t.Fatalf("allowed_agents=%d, want 17", len(d.AllowedAgents))
 	}
+	want := []string{
+		"pm-other", "dev-codex", "dev-opencode", "dev-pi", "bot-designer",
+		"mausbot", "archive", "qa", "code-review", "plan-review", "architect",
+		"kpi", "report", "pm-framework", "pm-docs", "pm-platform", "pm-pdlc",
+	}
+	if strings.Join(d.AllowedAgents, ",") != strings.Join(want, ",") {
+		t.Fatalf("allowed_agents=%v, want %v", d.AllowedAgents, want)
+	}
 	seen := map[string]bool{}
 	for _, id := range d.AllowedAgents {
-		if len(id) != 36 || strings.Count(id, "-") != 4 || id == "default" {
+		if len(id) == 0 || len(id) > 64 || id == "default" {
 			t.Errorf("invalid default agent %q", id)
+		}
+		for i := 0; i < len(id); i++ {
+			c := id[i]
+			if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || (i > 0 && (c == '-' || c == '_')) {
+				continue
+			}
+			t.Errorf("invalid default agent character %q in %q", c, id)
 		}
 		if seen[id] {
 			t.Errorf("duplicate default agent %q", id)
@@ -50,8 +65,8 @@ enabled = true
 listen_addr = "127.0.0.1:18765"
 session_timeout = "2s"
 allowed_agents = [
-  "ba45cee6-1a28-420b-9b27-3c2f08750a29",
-  "7a0973ac-9ad7-41ef-a80d-2c6cefca2e84",
+  "dev-pi",
+  "dev-codex",
 ]
 `
 	if err := os.WriteFile(path, []byte(raw), 0o644); err != nil {
@@ -73,8 +88,28 @@ allowed_agents = [
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(body), "[mcp_http]") || !strings.Contains(string(body), "ba45cee6-1a28-420b-9b27-3c2f08750a29") {
+	if !strings.Contains(string(body), "[mcp_http]") || !strings.Contains(string(body), "dev-pi") {
 		t.Fatalf("auto config lacks mcp_http section: %s", body)
+	}
+}
+
+func TestMCPHTTPConfigAcceptsReadableAgentIDs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "conf.toml")
+	ids := []string{"a", "0", "dev-pi", "dev_pi", "bot-designer", strings.Repeat("a", 64)}
+	quoted := make([]string, 0, len(ids))
+	for _, id := range ids {
+		quoted = append(quoted, `"`+id+`"`)
+	}
+	raw := "[mcp_http]\nenabled = true\nallowed_agents = [" + strings.Join(quoted, ", ") + "]\n"
+	if err := os.WriteFile(path, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("valid readable agent IDs rejected: %v", err)
+	}
+	if len(cfg.MCPHTTP.AllowedAgents) != len(ids) {
+		t.Fatalf("loaded allowed_agents=%v", cfg.MCPHTTP.AllowedAgents)
 	}
 }
 
@@ -91,8 +126,15 @@ func TestMCPHTTPConfigRejectsInvalidValues(t *testing.T) {
 		{"unparseable timeout", "[mcp_http]\nsession_timeout = \"soon\"\n"},
 		{"default identity", "[mcp_http]\nallowed_agents = [\"default\"]\n"},
 		{"empty identity", "[mcp_http]\nallowed_agents = [\"\"]\n"},
-		{"uppercase identity", "[mcp_http]\nallowed_agents = [\"BA45CEE6-1A28-420B-9B27-3C2F08750A29\"]\n"},
-		{"duplicate identity", "[mcp_http]\nallowed_agents = [\"ba45cee6-1a28-420b-9b27-3c2f08750a29\", \"ba45cee6-1a28-420b-9b27-3c2f08750a29\"]\n"},
+		{"uppercase identity", "[mcp_http]\nallowed_agents = [\"Dev-Pi\"]\n"},
+		{"space identity", "[mcp_http]\nallowed_agents = [\"dev pi\"]\n"},
+		{"slash identity", "[mcp_http]\nallowed_agents = [\"dev/pi\"]\n"},
+		{"dot identity", "[mcp_http]\nallowed_agents = [\"dev.pi\"]\n"},
+		{"dotdot identity", "[mcp_http]\nallowed_agents = [\"..\"]\n"},
+		{"leading hyphen identity", "[mcp_http]\nallowed_agents = [\"-dev\"]\n"},
+		{"leading underscore identity", "[mcp_http]\nallowed_agents = [\"_dev\"]\n"},
+		{"overlong identity", "[mcp_http]\nallowed_agents = [\"" + strings.Repeat("a", 65) + "\"]\n"},
+		{"duplicate identity", "[mcp_http]\nallowed_agents = [\"dev-pi\", \"dev-pi\"]\n"},
 		{"enabled empty allowlist", "[mcp_http]\nenabled = true\nallowed_agents = []\n"},
 	}
 	for _, tc := range cases {
