@@ -123,6 +123,12 @@ func walkEncoded(encoded string) (deepest, unmatched string) {
 // prefix match, so "me" also matches "memory" and "method", and a question like
 // "how much do you remember about me" ranked on filler.
 func meaningfulTerms(query string) string {
+	// A query carrying LIKE metacharacters (%, _, \) is a literal search
+	// request: splitting on punctuation would turn the pattern into unrelated
+	// word fragments before the storage layer escapes it.
+	if strings.ContainsAny(query, `%_\`) {
+		return strings.TrimSpace(query)
+	}
 	stopWords := map[string]bool{
 		"a": true, "about": true, "all": true, "am": true, "an": true, "and": true,
 		"any": true, "are": true, "as": true, "at": true, "be": true, "been": true,
