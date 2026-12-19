@@ -53,6 +53,17 @@ func (d *DB) ReadEvidenceReview(ctx context.Context, project, agent string, at t
 	return readEvidenceReview(ctx, d.sql, project, agent, at, limit)
 }
 
+// ReadEvidenceReviewPostgres reads review items over an independent read-only
+// PostgreSQL connection: no migration, extension or index setup is performed.
+func ReadEvidenceReviewPostgres(ctx context.Context, opts Options, project, agent string, at time.Time, limit int) ([]EvidenceReviewItem, error) {
+	db, err := OpenPostgresReadOnly(ctx, opts)
+	if err != nil {
+		return nil, fmt.Errorf("storage: evidence review: %w", err)
+	}
+	defer db.Close()
+	return readEvidenceReview(ctx, db, project, agent, at, limit)
+}
+
 type evidenceReviewQueryer interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }

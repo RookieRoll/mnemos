@@ -200,6 +200,9 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 		}
 	}
 	o := in.Observation
+	if err := lockObservationDedupScope(ctx, tx, s.db, o.AgentID, o.Project, o.ContentHash, o.TopicKey); err != nil {
+		return nil, err
+	}
 	// nearDupHint is set when a normalized-identical observation exists outside
 	// the merge window: the save still inserts, and the result names the
 	// candidate without touching it.
@@ -305,6 +308,19 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 		}
 	}
 	return commitEvolutionSave(ctx, tx, in, &memory.SaveResult{Observation: o, NearDupHint: nearDupHint})
+}
+
+// lockObservationDedupScope serializes the check-then-insert exact/near dedup
+// path for one fact scope on PostgreSQL. SQLite already serializes writers.
+func lockObservationDedupScope(ctx context.Context, tx *sql.Tx, d *dbHandle, agent, project, contentHash, topicKey string) error {
+	if d == nil || !d.isPostgres() {
+		return nil
+	}
+	key := agent + "\x1f" + project + "\x1f" + contentHash + "\x1f" + topicKey
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, key); err != nil {
+		return fmt.Errorf("storage: lock observation dedup scope: %w", err)
+	}
+	return nil
 }
 
 func commitEvolutionSave(ctx context.Context, tx *sql.Tx, in memory.EvolutionSave, result *memory.SaveResult) (*memory.SaveResult, error) {

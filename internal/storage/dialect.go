@@ -121,7 +121,7 @@ func (d *dbHandle) skillProjectSubquery(alias string) string {
 
 func (d *dbHandle) jsonTaskPath(alias string) string {
 	if d.isPostgres() {
-		return alias + ".payload->>'task'"
+		return "(" + alias + ".payload::jsonb)->>'task'"
 	}
 	return "json_extract(" + alias + ".payload,'$.task')"
 }

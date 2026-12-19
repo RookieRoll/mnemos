@@ -47,6 +47,21 @@ func jsonQuote(s string) string {
 	return b.String()
 }
 
+// literalLikePatterns returns escaped LIKE patterns for query tokens that
+// carry literal LIKE metacharacters. SQLite FTS tokenizes those characters
+// away, so callers AND these substring predicates to keep e.g. 100% from
+// matching 100 and a_b from matching ab.
+func literalLikePatterns(query string) []string {
+	var out []string
+	for _, tok := range pgTokens(query) {
+		tok = strings.Trim(tok, "?,.;!")
+		if tok != "" && strings.ContainsAny(tok, `%_\`) {
+			out = append(out, "%"+escapeLike(tok)+"%")
+		}
+	}
+	return out
+}
+
 // ftsEscape prepares a raw user query for FTS5 MATCH. Bare words are ORed;
 // FTS5 operators from the caller are dropped to avoid injection. Each token
 // is wrapped as a prefix query to match partial words.

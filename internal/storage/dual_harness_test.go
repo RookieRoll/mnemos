@@ -17,6 +17,7 @@ type dualBackend struct {
 	kind       driverKind
 	sqlitePath string
 	pgSchema   string
+	pgDatabase string
 	pgDSN      string
 	admin      *sql.DB
 }
@@ -39,7 +40,8 @@ func newDualBackend(t *testing.T) *dualBackend {
 			_, _ = admin.ExecContext(context.Background(), `DROP SCHEMA IF EXISTS `+schema+` CASCADE`)
 			_ = admin.Close()
 		})
-		return &dualBackend{t: t, kind: driverPostgres, pgSchema: schema, pgDSN: pgSchemaDSN(t, dsn, schema), admin: admin}
+		wantDB := pgCurrentDatabase(t, dsn)
+		return &dualBackend{t: t, kind: driverPostgres, pgSchema: schema, pgDatabase: wantDB, pgDSN: pgSchemaDSN(t, dsn, schema), admin: admin}
 	}
 	return &dualBackend{t: t, kind: driverSQLite, sqlitePath: filepath.Join(t.TempDir(), "dual.db")}
 }
@@ -77,7 +79,7 @@ func (b *dualBackend) openOptions(opts Options) *DB {
 		if opts.ConnectTimeout == 0 {
 			opts.ConnectTimeout = 5 * time.Second
 		}
-		db, err = OpenConfigured(context.Background(), opts)
+		db, err = openPostgresTest(b.t, opts, b.pgDatabase, b.pgSchema)
 	} else {
 		db, err = Open(context.Background(), b.sqlitePath)
 	}

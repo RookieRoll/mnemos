@@ -54,24 +54,25 @@ func pgOpenSchemaDB(t *testing.T, schemaDSN string, opts Options) *DB {
 	if opts.ConnectTimeout == 0 {
 		opts.ConnectTimeout = 5 * time.Second
 	}
-	db, err := OpenConfigured(context.Background(), opts)
-	if err != nil {
-		t.Fatalf("open postgres schema: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	return db
+	wantDB := pgCurrentDatabase(t, pgTestDSN(t))
+	wantSchema := pgSchemaFromDSN(t, schemaDSN)
+	return openPostgresTestFatal(t, opts, wantDB, wantSchema)
 }
 
 func TestPGConfigPrecedenceRedactionAndFailClosed(t *testing.T) {
-	baseDSN := pgTestDSN(t)
+	wantDB := pgCurrentDatabase(t, pgTestDSN(t))
 	schema, schemaDSN, _ := pgOpenSchema(t)
-	_ = schema
+	pgVerifyTarget(t, schemaDSN, wantDB, schema)
 
-	// Env overrides a bad configured DSN.
+	// Env overrides a bad configured DSN, but only onto the verified temp schema.
 	t.Setenv("MNEMOS_PG_DSN", schemaDSN)
 	db, err := OpenConfigured(context.Background(), Options{Driver: "postgres", DSN: "postgres://bad:secretpw@127.0.0.1:1/nope?sslmode=disable&connect_timeout=1"})
 	if err != nil {
 		t.Fatalf("env dsn should win: %v", err)
+	}
+	var gotDB, gotSchema string
+	if err := db.sql.QueryRowContext(context.Background(), `SELECT current_database(), current_schema()`).Scan(&gotDB, &gotSchema); err != nil || gotDB != wantDB || gotSchema != schema {
+		t.Fatalf("env override wrote unexpected target db=%q schema=%q err=%v", gotDB, gotSchema, err)
 	}
 	if db.sql.Stats().MaxOpenConnections != DefaultPGMaxOpenConns || db.maintenance.Stats().MaxOpenConnections != DefaultPGMaintenanceMaxConns {
 		t.Fatalf("pool budgets = %d/%d", db.sql.Stats().MaxOpenConnections, db.maintenance.Stats().MaxOpenConnections)
@@ -100,10 +101,8 @@ func TestPGConfigPrecedenceRedactionAndFailClosed(t *testing.T) {
 	}
 
 	// Successful PG open with a local path configured must also never touch it.
-	db2, err := OpenConfigured(context.Background(), Options{Driver: "postgres", Path: local, DSN: baseDSN, DisablePGTrgm: true})
-	if err != nil {
-		t.Fatalf("open pg: %v", err)
-	}
+	schema2, schemaDSN2, _ := pgOpenSchema(t)
+	db2 := openPostgresTestFatal(t, Options{Driver: "postgres", Path: local, DSN: schemaDSN2, DisablePGTrgm: true}, wantDB, schema2)
 	_ = db2.Close()
 	if _, statErr := os.Stat(local); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("postgres mode created local sqlite path: %v", statErr)
@@ -144,10 +143,11 @@ func TestPGMigrationLedgerIdempotencyAndGuards(t *testing.T) {
 	_ = db.Close()
 
 	// Corrupt checksum rejects startup.
+	wantDB := pgCurrentDatabase(t, pgTestDSN(t))
 	if _, err := admin.ExecContext(ctx, `UPDATE `+schema+`.pg_schema_migrations SET checksum='corrupted' WHERE version=1`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := OpenConfigured(ctx, Options{Driver: "postgres", DSN: schemaDSN}); err == nil || !strings.Contains(err.Error(), "corrupt record") {
+	if _, err := openPostgresTest(t, Options{Driver: "postgres", DSN: schemaDSN}, wantDB, schema); err == nil || !strings.Contains(err.Error(), "corrupt record") {
 		t.Fatalf("corrupt ledger err=%v", err)
 	}
 	if _, err := admin.ExecContext(ctx, `UPDATE `+schema+`.pg_schema_migrations SET checksum=(SELECT checksum FROM `+schema+`.pg_schema_migrations WHERE version=1) WHERE version=1`); err != nil {
@@ -162,7 +162,7 @@ func TestPGMigrationLedgerIdempotencyAndGuards(t *testing.T) {
 	if _, err := admin2.ExecContext(ctx, `INSERT INTO `+schema2+`.pg_schema_migrations(version,name,checksum) VALUES (99,'unknown','deadbeef')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := OpenConfigured(ctx, Options{Driver: "postgres", DSN: schemaDSN2}); err == nil || !strings.Contains(err.Error(), "unknown version") {
+	if _, err := openPostgresTest(t, Options{Driver: "postgres", DSN: schemaDSN2}, wantDB, schema2); err == nil || !strings.Contains(err.Error(), "unknown version") {
 		t.Fatalf("unknown ledger err=%v", err)
 	}
 }
@@ -319,18 +319,194 @@ func TestPGMaintenanceLeaseUsesDatabaseClockAndFences(t *testing.T) {
 	t.Logf("lease_claim=acquired busy=busy takeover=acquired stale_renew=ErrFenceLost stale_complete=ErrFenceLost fenced_decay=ErrFenceLost fenced_prune=ErrFenceLost")
 }
 
-func TestPGDisconnectRetryPreservesReceipt(t *testing.T) {
-	ctx := context.Background()
-	_, schemaDSN, admin := pgOpenSchema(t)
+func TestPGTestEntriesIgnoreBusinessDSNOverride(t *testing.T) {
+	base := pgTestDSN(t)
+	nameA, dsnA := createTempPGDatabase(t, base)
+	nameB, dsnB := createTempPGDatabase(t, base)
+	t.Setenv("MNEMOS_PG_TEST_DSN", dsnA)
+	t.Setenv("MNEMOS_PG_DSN", dsnB)
+	if got := ResolvePostgresDSN("configured"); got != dsnB {
+		t.Fatal("business env override not active for isolation test")
+	}
+
+	// Every PG test entry must ignore MNEMOS_PG_DSN and write only the test database A.
+	db1 := openPGTestDB(t)
+	var gotDB, gotSchema string
+	if err := db1.sql.QueryRow(`SELECT current_database(), current_schema()`).Scan(&gotDB, &gotSchema); err != nil || gotDB != nameA || !strings.HasPrefix(gotSchema, "t_") {
+		t.Fatalf("openPGTestDB target db=%q schema=%q err=%v, want db=%q", gotDB, gotSchema, err, nameA)
+	}
+	var tables int
+	if err := db1.sql.QueryRow(`SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=current_schema() AND table_type='BASE TABLE'`).Scan(&tables); err != nil || tables < 19 {
+		t.Fatalf("openPGTestDB schema tables=%d err=%v", tables, err)
+	}
+
+	schema, schemaDSN, _ := pgOpenSchema(t)
+	db2 := pgOpenSchemaDB(t, schemaDSN, Options{})
+	if err := db2.sql.QueryRow(`SELECT current_database(), current_schema()`).Scan(&gotDB, &gotSchema); err != nil || gotDB != nameA || gotSchema != schema {
+		t.Fatalf("pgOpenSchemaDB target db=%q schema=%q err=%v, want db=%q schema=%q", gotDB, gotSchema, err, nameA, schema)
+	}
+
+	b := newDualBackend(t)
+	db3 := b.open()
+	if b.kind != driverPostgres {
+		t.Fatal("dual backend did not select postgres")
+	}
+	if err := db3.sql.QueryRow(`SELECT current_database(), current_schema()`).Scan(&gotDB, &gotSchema); err != nil || gotDB != nameA || gotSchema != b.pgSchema {
+		t.Fatalf("dual target db=%q schema=%q err=%v, want db=%q schema=%q", gotDB, gotSchema, err, nameA, b.pgSchema)
+	}
+
+	// Database B must remain completely untouched.
+	adminB, err := sql.Open("pgx", dsnB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer adminB.Close()
+	var userTables, trgmExt, userSchemas int
+	if err := adminB.QueryRow(`SELECT COUNT(*) FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog','information_schema')`).Scan(&userTables); err != nil || userTables != 0 {
+		t.Fatalf("business target B has tables=%d err=%v", userTables, err)
+	}
+	if err := adminB.QueryRow(`SELECT COUNT(*) FROM pg_extension WHERE extname='pg_trgm'`).Scan(&trgmExt); err != nil || trgmExt != 0 {
+		t.Fatalf("business target B has pg_trgm=%d err=%v", trgmExt, err)
+	}
+	if err := adminB.QueryRow(`SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name NOT LIKE 'pg_%' AND schema_name NOT IN ('information_schema','public')`).Scan(&userSchemas); err != nil || userSchemas != 0 {
+		t.Fatalf("business target B has user schemas=%d err=%v", userSchemas, err)
+	}
+	t.Logf("isolation test_db=%s business_override_db=%s written_only_temp=true business_tables=%d business_trgm=%d", nameA, nameB, userTables, trgmExt)
+}
+
+func pgWaitBackendGone(t *testing.T, admin *sql.DB, pid int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var active int
+		if err := admin.QueryRow(`SELECT COUNT(*) FROM pg_stat_activity WHERE pid=$1`, pid).Scan(&active); err != nil {
+			t.Fatalf("poll terminated backend: %v", err)
+		}
+		if active == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("backend %d still active after termination", pid)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func pgOpenUnrelatedConn(t *testing.T, ctx context.Context, dsn string) (*sql.Conn, int) {
+	t.Helper()
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(1)
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	var pid int
+	if err := conn.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+		_ = conn.Close()
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = conn.Close()
+		_ = db.Close()
+	})
+	return conn, pid
+}
+
+func pgTerminateExact(t *testing.T, ctx context.Context, admin *sql.DB, pid int) {
+	t.Helper()
+	var terminated bool
+	if err := admin.QueryRowContext(ctx, `SELECT pg_terminate_backend($1)`, pid).Scan(&terminated); err != nil || !terminated {
+		t.Fatalf("terminate exact test backend %d: terminated=%v err=%v", pid, terminated, err)
+	}
+	pgWaitBackendGone(t, admin, pid)
+}
+
+func pgAssertConnAlive(t *testing.T, ctx context.Context, conn *sql.Conn, wantPID int) {
+	t.Helper()
+	var pid, one int
+	if err := conn.QueryRowContext(ctx, `SELECT pg_backend_pid(), 1`).Scan(&pid, &one); err != nil || one != 1 || pid != wantPID {
+		t.Fatalf("unrelated connection died: pid=%d want=%d one=%d err=%v", pid, wantPID, one, err)
+	}
+}
+
+func TestPGPreCommitDisconnectLeavesNoResidue(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	schema, schemaDSN, admin := pgOpenSchema(t)
 	db := pgOpenSchemaDB(t, schemaDSN, Options{})
+	if _, err := db.sql.ExecContext(ctx, `CREATE TABLE disconnect_probe(id int)`); err != nil {
+		t.Fatal(err)
+	}
+	unrelated, unrelatedPID := pgOpenUnrelatedConn(t, ctx, schemaDSN)
+	event := ScopedEvent{Domain: "observation.save", SubjectID: "s", ProjectID: "p", Key: "pre-commit-kill", PayloadHash: "hash"}
+	pidCh := make(chan int, 1)
+	release := make(chan struct{})
+	type outcome struct {
+		result, replay, err any
+	}
+	_ = outcome{}
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := db.ApplyScopedEvent(ctx, event, func(tx *sql.Tx) (string, error) {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO disconnect_probe VALUES (1)`); err != nil {
+				return "", err
+			}
+			var pid int
+			if err := tx.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+				return "", err
+			}
+			pidCh <- pid
+			<-release
+			var one int
+			queryErr := tx.QueryRowContext(ctx, `SELECT 1`).Scan(&one)
+			if queryErr == nil {
+				return "", errors.New("transaction still usable after backend termination")
+			}
+			return "", fmt.Errorf("interrupted pre-commit transaction: %w", queryErr)
+		})
+		done <- err
+	}()
+	victimPID := <-pidCh
+	pgTerminateExact(t, ctx, admin, victimPID)
+	pgAssertConnAlive(t, ctx, unrelated, unrelatedPID)
+	close(release)
+	err := <-done
+	if err == nil || !strings.Contains(err.Error(), "interrupted pre-commit transaction") {
+		t.Fatalf("pre-commit interruption err=%v, want real transaction query failure", err)
+	}
+	var rows, receipts int
+	if err := db.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM disconnect_probe`).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("pre-commit interrupted rows=%d err=%v", rows, err)
+	}
+	if err := db.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM scoped_event_receipts`).Scan(&receipts); err != nil || receipts != 0 {
+		t.Fatalf("pre-commit interrupted receipts=%d err=%v", receipts, err)
+	}
+	t.Logf("pre_commit_interrupt victim_pid=%d terminated=true unrelated_pid=%d alive=true rows=0 receipts=0 schema=%s", victimPID, unrelatedPID, schema)
+}
+
+func TestPGPostCommitDisconnectRetryReplays(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	schema, schemaDSN, admin := pgOpenSchema(t)
+	db := pgOpenSchemaDB(t, schemaDSN, Options{})
+	if _, err := db.sql.ExecContext(ctx, `CREATE TABLE disconnect_probe(id int)`); err != nil {
+		t.Fatal(err)
+	}
+	unrelated, unrelatedPID := pgOpenUnrelatedConn(t, ctx, schemaDSN)
 	var calls int
-	event := ScopedEvent{Domain: "observation.save", SubjectID: "s", ProjectID: "p", Key: "disconnect-key", PayloadHash: "hash"}
+	var victimPID int
+	event := ScopedEvent{Domain: "observation.save", SubjectID: "s", ProjectID: "p", Key: "commit-kill", PayloadHash: "hash"}
 	apply := func(tx *sql.Tx) (string, error) {
 		calls++
-		if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS disconnect_probe(id int)`); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO disconnect_probe VALUES (1)`); err != nil {
 			return "", err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO disconnect_probe VALUES (1)`); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&victimPID); err != nil {
 			return "", err
 		}
 		return `{"id":"receipt-1"}`, nil
@@ -339,23 +515,27 @@ func TestPGDisconnectRetryPreservesReceipt(t *testing.T) {
 	if err != nil || replayed || result != `{"id":"receipt-1"}` || calls != 1 {
 		t.Fatalf("first apply result=%q replayed=%v calls=%d err=%v", result, replayed, calls, err)
 	}
-	// Simulate a committed transaction whose client connection dropped: terminate
-	// pooled backends for this database and retry against a fresh connection.
-	if _, err := admin.ExecContext(ctx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()`); err != nil {
-		// ignore termination races
+	pgTerminateExact(t, ctx, admin, victimPID)
+	pgAssertConnAlive(t, ctx, unrelated, unrelatedPID)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
 	}
-	// Also close the local pool to force fresh connections.
-	_ = db.Close()
 	db2 := pgOpenSchemaDB(t, schemaDSN, Options{})
-	result, replayed, err = db2.ApplyScopedEvent(ctx, event, apply)
+	result, replayed, err = db2.ApplyScopedEvent(ctx, event, func(tx *sql.Tx) (string, error) {
+		t.Fatal("replayed event must not invoke apply")
+		return "", nil
+	})
 	if err != nil || !replayed || result != `{"id":"receipt-1"}` || calls != 1 {
 		t.Fatalf("post-disconnect replay result=%q replayed=%v calls=%d err=%v", result, replayed, calls, err)
 	}
-	var receipts int
-	if err := db2.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM scoped_event_receipts`).Scan(&receipts); err != nil || receipts != 1 {
-		t.Fatalf("receipt count=%d err=%v", receipts, err)
+	var rows, receipts int
+	if err := db2.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM disconnect_probe`).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("post-commit rows=%d err=%v", rows, err)
 	}
-	t.Logf("disconnect_retry replayed=%v apply_calls=%d receipts=%d", replayed, calls, receipts)
+	if err := db2.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM scoped_event_receipts`).Scan(&receipts); err != nil || receipts != 1 {
+		t.Fatalf("post-commit receipts=%d err=%v", receipts, err)
+	}
+	t.Logf("post_commit_interrupt victim_pid=%d terminated=true unrelated_pid=%d alive=true replayed=%v apply_calls=%d rows=%d receipts=%d schema=%s", victimPID, unrelatedPID, replayed, calls, rows, receipts, schema)
 }
 
 func TestPGBaselineEquivalenceProperties(t *testing.T) {
@@ -377,7 +557,7 @@ func TestPGBaselineEquivalenceProperties(t *testing.T) {
 		{"native_docs", "modified_at", "timestamp with time zone"},
 		{"native_docs", "search_vector", "tsvector"},
 		{"rumination_candidates", "evidence", "jsonb"},
-		{"session_checkpoints", "payload", "jsonb"},
+		{"session_checkpoints", "payload", "text"},
 		{"scoped_event_receipts", "result_json", "text"},
 		{"session_access_policies", "recall", "boolean"},
 		{"file_touches", "touched_at", "timestamp with time zone"},

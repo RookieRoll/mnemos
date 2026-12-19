@@ -25,8 +25,9 @@ func pgTokens(q string) []string {
 		switch r {
 		case ' ', '\t', '\n':
 			flush()
-		case '"', '(', ')', ':', '*':
-			// drop operator-ish characters from user input
+		case '"', '(', ')', '*':
+			// drop operator-ish characters from user input; ':' stays so Windows
+			// drive paths remain literal in ILIKE (TS skips unsafe tokens).
 		default:
 			cur.WriteRune(r)
 		}
@@ -50,7 +51,10 @@ func pgTSQuery(tokens []string) string {
 			}
 			return r
 		}, tok)
-		if clean != "" {
+		// Any character stripped above makes the full-text term a distortion of
+		// the user's literal token (a_b -> ab, 100% -> 100); leave that token to
+		// the escaped ILIKE branch and emit no full-text OR condition for it.
+		if clean != "" && clean == tok {
 			terms = append(terms, clean+":*")
 		}
 	}

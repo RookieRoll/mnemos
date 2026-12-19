@@ -123,12 +123,6 @@ func walkEncoded(encoded string) (deepest, unmatched string) {
 // prefix match, so "me" also matches "memory" and "method", and a question like
 // "how much do you remember about me" ranked on filler.
 func meaningfulTerms(query string) string {
-	// A query carrying LIKE metacharacters (%, _, \) is a literal search
-	// request: splitting on punctuation would turn the pattern into unrelated
-	// word fragments before the storage layer escapes it.
-	if strings.ContainsAny(query, `%_\`) {
-		return strings.TrimSpace(query)
-	}
 	stopWords := map[string]bool{
 		"a": true, "about": true, "all": true, "am": true, "an": true, "and": true,
 		"any": true, "are": true, "as": true, "at": true, "be": true, "been": true,
@@ -144,18 +138,38 @@ func meaningfulTerms(query string) string {
 		"which": true, "who": true, "why": true, "will": true, "with": true, "would": true,
 		"you": true, "your": true,
 	}
-	words := strings.FieldsFunc(query, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '-'
-	})
-	kept := make([]string, 0, len(words))
-	for _, w := range words {
-		lower := strings.ToLower(w)
-		if !stopWords[lower] && len(lower) > 1 {
-			kept = append(kept, w)
+	splitPlain := func(raw string) []string {
+		return strings.FieldsFunc(raw, func(r rune) bool {
+			return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '-'
+		})
+	}
+	// Each whitespace word is handled on its own: a literal (% _ \) or a
+	// Windows path stays whole, while stop words in the same question still go.
+	rawWords := strings.Fields(query)
+	kept := make([]string, 0, len(rawWords))
+	fallback := make([]string, 0, len(rawWords))
+	for _, raw := range rawWords {
+		word := strings.Trim(raw, "?.,;:!\"'()[]{}")
+		if word == "" {
+			continue
+		}
+		if strings.ContainsAny(word, `%_\`) {
+			kept = append(kept, word)
+			continue
+		}
+		for _, w := range splitPlain(raw) {
+			fallback = append(fallback, w)
+			lower := strings.ToLower(w)
+			if !stopWords[lower] && len(lower) > 1 {
+				kept = append(kept, w)
+			}
 		}
 	}
 	if len(kept) == 0 {
-		return strings.Join(words, " ")
+		if len(fallback) > 0 {
+			return strings.Join(fallback, " ")
+		}
+		return strings.TrimSpace(query)
 	}
 	return strings.Join(kept, " ")
 }

@@ -64,10 +64,10 @@ func (s accessStore) SavePolicy(ctx context.Context, p access.Policy) error {
 	result, err := s.db.ExecContext(ctx, `INSERT INTO session_access_policies(session_id,host_id,subject_id,project_id,workspace_id,host_instance,mode,writer_id,recall,inject,capture,touch,updated_at)
 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)
 ON CONFLICT(session_id) DO UPDATE SET updated_at=CURRENT_TIMESTAMP
-WHERE host_id=excluded.host_id AND subject_id=excluded.subject_id AND project_id=excluded.project_id
-AND workspace_id=excluded.workspace_id AND host_instance=excluded.host_instance AND mode=excluded.mode
-AND writer_id=excluded.writer_id AND recall=excluded.recall AND inject=excluded.inject
-AND capture=excluded.capture AND touch=excluded.touch`,
+WHERE session_access_policies.host_id=excluded.host_id AND session_access_policies.subject_id=excluded.subject_id AND session_access_policies.project_id=excluded.project_id
+AND session_access_policies.workspace_id=excluded.workspace_id AND session_access_policies.host_instance=excluded.host_instance AND session_access_policies.mode=excluded.mode
+AND session_access_policies.writer_id=excluded.writer_id AND session_access_policies.recall=excluded.recall AND session_access_policies.inject=excluded.inject
+AND session_access_policies.capture=excluded.capture AND session_access_policies.touch=excluded.touch`,
 		p.Identity.SessionID, p.Identity.HostID, p.Identity.SubjectID, p.Identity.ProjectID, p.Identity.WorkspaceID, p.Identity.HostInstance, p.Mode, p.WriterID, p.Recall, p.Inject, p.Capture, p.Touch)
 	if err != nil {
 		return fmt.Errorf("storage: save session access policy: %w", err)

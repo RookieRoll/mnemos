@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -156,6 +157,71 @@ func TestDualObservationSaveEvent32Concurrent(t *testing.T) {
 		t.Fatalf("receipts=%d err=%v", receipts, err)
 	}
 	t.Logf("backend=%s save_event_concurrent=32 ids=32 first=%d replayed=%d observations=1 receipts=1", b.kind, first.Load(), replay.Load())
+}
+
+func TestDualObservationSaveDedupScopeRaceDifferentAndNoKeys(t *testing.T) {
+	b := newDualBackend(t)
+	db := b.open()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	clock := time.Date(2026, 12, 19, 12, 0, 0, 123456000, time.UTC)
+	svc := memory.NewService(memory.Config{Store: db.Observations(), Clock: func() time.Time { return clock }})
+	const total = 32
+	var wg sync.WaitGroup
+	var first, deduped atomic.Int32
+	ids := make(chan string, total)
+	errs := make(chan error, total)
+	for i := 0; i < total; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			key := ""
+			if i%2 == 0 {
+				key = fmt.Sprintf("dedup-race-evt-%d", i)
+			}
+			res, err := svc.Save(ctx, memory.SaveInput{
+				AgentID: "agent-a", Project: "proj", Title: "dedup scope race",
+				Content: "same fact body with no key and different event keys", Type: memory.TypeDecision, EventKey: key,
+			})
+			if err != nil {
+				errs <- err
+				return
+			}
+			ids <- res.Observation.ID
+			if res.Deduped {
+				deduped.Add(1)
+			} else {
+				first.Add(1)
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(ids)
+	close(errs)
+	for err := range errs {
+		t.Fatalf("dedup race save error: %v", err)
+	}
+	var firstID string
+	count := 0
+	for id := range ids {
+		if firstID == "" {
+			firstID = id
+		} else if id != firstID {
+			t.Fatalf("dedup race split observation ids: %s vs %s", firstID, id)
+		}
+		count++
+	}
+	if count != total || first.Load() != 1 || deduped.Load() != total-1 {
+		t.Fatalf("dedup race ids=%d first=%d deduped=%d", count, first.Load(), deduped.Load())
+	}
+	var obsCount, receipts int
+	if err := db.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM observations`).Scan(&obsCount); err != nil || obsCount != 1 {
+		t.Fatalf("dedup race observations=%d err=%v", obsCount, err)
+	}
+	if err := db.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM scoped_event_receipts`).Scan(&receipts); err != nil || receipts != total/2 {
+		t.Fatalf("dedup race receipts=%d want=%d err=%v", receipts, total/2, err)
+	}
+	t.Logf("backend=%s dedup_scope_race concurrent=%d different_event_keys=%d no_key=%d ids=1 observations=1 receipts=%d first=%d deduped=%d", b.kind, total, total/2, total/2, receipts, first.Load(), deduped.Load())
 }
 
 func TestDualContinuityConcurrentOpenAndCheckpoint(t *testing.T) {

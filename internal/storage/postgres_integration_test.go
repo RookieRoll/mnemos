@@ -15,6 +15,13 @@ import (
 	"github.com/polyxmedia/mnemos/internal/memory"
 )
 
+func TestMain(m *testing.M) {
+	// Business MNEMOS_PG_DSN must never steer storage tests; precedence is
+	// exercised only through a test-scoped Setenv on a generated temp schema.
+	_ = os.Unsetenv("MNEMOS_PG_DSN")
+	os.Exit(m.Run())
+}
+
 func pgTestDSN(t *testing.T) string {
 	t.Helper()
 	dsn := strings.TrimSpace(os.Getenv("MNEMOS_PG_TEST_DSN"))
@@ -22,6 +29,126 @@ func pgTestDSN(t *testing.T) string {
 		t.Skip("MNEMOS_PG_TEST_DSN not set")
 	}
 	return dsn
+}
+
+func pgCurrentDatabase(t *testing.T, dsn string) string {
+	t.Helper()
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatalf("open target probe: %v", err)
+	}
+	defer db.Close()
+	var name string
+	if err := db.QueryRow(`SELECT current_database()`).Scan(&name); err != nil {
+		t.Fatalf("read target database: %v", err)
+	}
+	return name
+}
+
+func pgVerifyTarget(t *testing.T, dsn, wantDB, wantSchema string) {
+	t.Helper()
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatalf("open target verifier: %v", err)
+	}
+	defer db.Close()
+	var name, schema string
+	if err := db.QueryRow(`SELECT current_database(), current_schema()`).Scan(&name, &schema); err != nil {
+		t.Fatalf("verify target: %v", err)
+	}
+	if name != wantDB || schema != wantSchema {
+		t.Fatalf("test target mismatch: got db=%q schema=%q want db=%q schema=%q", name, schema, wantDB, wantSchema)
+	}
+}
+
+func pgSchemaFromDSN(t *testing.T, dsn string) string {
+	t.Helper()
+	if u, err := url.Parse(dsn); err == nil && u.Scheme != "" {
+		if schema := u.Query().Get("search_path"); schema != "" {
+			return schema
+		}
+	}
+	for _, f := range strings.Fields(dsn) {
+		if key, val, ok := strings.Cut(f, "="); ok && strings.EqualFold(key, "search_path") {
+			return val
+		}
+	}
+	t.Fatalf("test dsn has no search_path schema")
+	return ""
+}
+
+func openPostgresTest(t *testing.T, opts Options, wantDB, wantSchema string) (*DB, error) {
+	t.Helper()
+	pgVerifyTarget(t, opts.DSN, wantDB, wantSchema)
+	db, err := openPostgresResolved(context.Background(), opts, opts.DSN)
+	if err != nil {
+		return nil, err
+	}
+	var gotDB, gotSchema string
+	if err := db.sql.QueryRowContext(context.Background(), `SELECT current_database(), current_schema()`).Scan(&gotDB, &gotSchema); err != nil {
+		_ = db.Close()
+		t.Fatalf("verify opened target: %v", err)
+	}
+	if gotDB != wantDB || gotSchema != wantSchema {
+		_ = db.Close()
+		t.Fatalf("opened target mismatch: got db=%q schema=%q want db=%q schema=%q", gotDB, gotSchema, wantDB, wantSchema)
+	}
+	return db, nil
+}
+
+func openPostgresTestFatal(t *testing.T, opts Options, wantDB, wantSchema string) *DB {
+	t.Helper()
+	db, err := openPostgresTest(t, opts, wantDB, wantSchema)
+	if err != nil {
+		t.Fatalf("open postgres schema: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+func pgDatabaseDSN(t *testing.T, baseDSN, name string) string {
+	t.Helper()
+	if u, err := url.Parse(baseDSN); err == nil && u.Scheme != "" {
+		u.Path = "/" + name
+		return u.String()
+	}
+	fields := strings.Fields(baseDSN)
+	out := fields[:0]
+	replaced := false
+	for _, f := range fields {
+		if key, _, ok := strings.Cut(f, "="); ok && strings.EqualFold(key, "dbname") {
+			out = append(out, "dbname="+name)
+			replaced = true
+		} else {
+			out = append(out, f)
+		}
+	}
+	if !replaced {
+		out = append(out, "dbname="+name)
+	}
+	return strings.Join(out, " ")
+}
+
+func createTempPGDatabase(t *testing.T, baseDSN string) (string, string) {
+	t.Helper()
+	buf := make([]byte, 8)
+	_, _ = rand.Read(buf)
+	name := "mnemos_pg_test_" + hex.EncodeToString(buf)
+	admin, err := sql.Open("pgx", baseDSN)
+	if err != nil {
+		t.Fatalf("open database admin: %v", err)
+	}
+	if _, err := admin.Exec(`CREATE DATABASE ` + name); err != nil {
+		_ = admin.Close()
+		t.Fatalf("create temp database: %v", err)
+	}
+	t.Cleanup(func() {
+		if _, err := admin.Exec(`DROP DATABASE IF EXISTS ` + name); err != nil {
+			t.Errorf("drop temp database %s: %v", name, err)
+		}
+		_ = admin.Close()
+	})
+	return name, pgDatabaseDSN(t, baseDSN, name)
 }
 
 func pgSchemaDSN(t *testing.T, dsn, schema string) string {
@@ -44,6 +171,7 @@ func openPGTestDB(t *testing.T) *DB {
 func openPGTestDBWithOptions(t *testing.T, opts Options) *DB {
 	t.Helper()
 	dsn := pgTestDSN(t)
+	wantDB := pgCurrentDatabase(t, dsn)
 	buf := make([]byte, 5)
 	_, _ = rand.Read(buf)
 	schema := "t_" + hex.EncodeToString(buf)
@@ -61,12 +189,7 @@ func openPGTestDBWithOptions(t *testing.T, opts Options) *DB {
 	})
 	opts.Driver = "postgres"
 	opts.DSN = pgSchemaDSN(t, dsn, schema)
-	db, err := OpenConfigured(context.Background(), opts)
-	if err != nil {
-		t.Fatalf("open configured postgres: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	return db
+	return openPostgresTestFatal(t, opts, wantDB, schema)
 }
 
 func TestPostgresSmokeCRUDAndSearch(t *testing.T) {

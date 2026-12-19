@@ -416,6 +416,10 @@ func (s *obsStore) Search(ctx context.Context, in memory.SearchInput) ([]memory.
 		sb.WriteString(` AND ` + s.db.tagExistsPredicate("o"))
 		args = append(args, tag)
 	}
+	for _, pat := range literalLikePatterns(in.Query) {
+		sb.WriteString(` AND (o.title LIKE ? ESCAPE '\' OR o.content LIKE ? ESCAPE '\' OR o.tags LIKE ? ESCAPE '\')`)
+		args = append(args, pat, pat, pat)
+	}
 
 	sb.WriteString(` ORDER BY score LIMIT ?`)
 	args = append(args, limit)

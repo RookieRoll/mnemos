@@ -217,7 +217,7 @@ CREATE INDEX idx_continuity_workspace ON session_continuity_bindings(workspace_k
 CREATE TABLE session_checkpoints (
     session_id        TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
     revision          INTEGER NOT NULL CHECK (revision > 0),
-    payload           JSONB CHECK (payload IS NULL OR octet_length(payload::text) <= 16384),
+    payload           TEXT CHECK (payload IS NULL OR octet_length(payload) <= 16384),
     visibility        TEXT NOT NULL CHECK (visibility IN ('owner','workspace')),
     updated_at        TIMESTAMPTZ NOT NULL,
     last_request_id   TEXT NOT NULL,

@@ -145,6 +145,11 @@ func (s *nativeStore) Search(ctx context.Context, query string, roots []string, 
 		args = append(args, limit)
 	} else {
 		args = []any{nameWeight, descriptionWeight, bodyWeight, ftsEscape(query)}
+		literalFilter := ""
+		for _, pat := range literalLikePatterns(query) {
+			literalFilter += ` AND (d.name LIKE ? ESCAPE '\' OR d.description LIKE ? ESCAPE '\' OR d.body LIKE ? ESCAPE '\')`
+			args = append(args, pat, pat, pat)
+		}
 		args = append(args, stringArgs(roots)...)
 		filter := ""
 		if !crossProject {
@@ -158,7 +163,7 @@ func (s *nativeStore) Search(ctx context.Context, query string, roots []string, 
 		       snippet(native_docs_fts, 2, '', '', '…', 24) AS snip
 		  FROM native_docs_fts
 		  JOIN native_docs d ON d.rowid = native_docs_fts.rowid
-		 WHERE native_docs_fts MATCH ?
+		 WHERE native_docs_fts MATCH ?` + literalFilter + `
 		   AND d.root IN (` + placeholders(len(roots)) + `)` + filter + `
 		 ORDER BY score LIMIT ?`
 	}

@@ -23,10 +23,10 @@ import (
 
 // Default PostgreSQL connection-pool settings.
 const (
-	DefaultPGMaxOpenConns      = 8
-	DefaultPGMaxIdleConns      = 2
-	DefaultPGConnMaxLifetime   = 30 * time.Minute
-	DefaultPGConnectTimeout    = 5 * time.Second
+	DefaultPGMaxOpenConns        = 8
+	DefaultPGMaxIdleConns        = 2
+	DefaultPGConnMaxLifetime     = 30 * time.Minute
+	DefaultPGConnectTimeout      = 5 * time.Second
 	DefaultPGMaintenanceMaxConns = 2
 )
 
@@ -71,7 +71,10 @@ func OpenConfigured(ctx context.Context, opts Options) (*DB, error) {
 }
 
 func openPostgres(ctx context.Context, opts Options) (*DB, error) {
-	dsn := ResolvePostgresDSN(opts.DSN)
+	return openPostgresResolved(ctx, opts, ResolvePostgresDSN(opts.DSN))
+}
+
+func openPostgresResolved(ctx context.Context, opts Options, dsn string) (*DB, error) {
 	if dsn == "" {
 		return nil, fmt.Errorf("storage: postgres dsn is empty")
 	}
@@ -158,6 +161,38 @@ func enablePGTrgm(ctx context.Context, db *sql.DB) bool {
 		}
 	}
 	return true
+}
+
+// OpenPostgresReadOnly opens an independent read-only PostgreSQL pool. It
+// never runs migrations or creates extensions/indexes; callers use it for
+// diagnostics such as review-evidence that must not mutate the database.
+func OpenPostgresReadOnly(ctx context.Context, opts Options) (*sql.DB, error) {
+	dsn := ResolvePostgresDSN(opts.DSN)
+	if dsn == "" {
+		return nil, fmt.Errorf("storage: postgres dsn is empty")
+	}
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("storage: parse postgres dsn: %w", scrubSecret(err, dsn))
+	}
+	if cfg.RuntimeParams == nil {
+		cfg.RuntimeParams = map[string]string{}
+	}
+	cfg.RuntimeParams["default_transaction_read_only"] = "on"
+	timeout := opts.ConnectTimeout
+	if timeout <= 0 {
+		timeout = DefaultPGConnectTimeout
+	}
+	db := sql.OpenDB(rebindConnector{base: stdlib.GetConnector(*cfg)})
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	pingCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if err := db.PingContext(pingCtx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("storage: postgres read-only ping: %w", scrubSecret(err, dsn))
+	}
+	return db, nil
 }
 
 // RedactDSN exposes credential-free target rendering for CLI diagnostics.
