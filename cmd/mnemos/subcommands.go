@@ -7,6 +7,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/polyxmedia/mnemos/internal/storage"
 	"github.com/polyxmedia/mnemos/internal/vault"
 )
 
@@ -124,7 +125,7 @@ func runVaultWatch(ctx context.Context, args []string) error {
 	}
 
 	ex := vault.NewExporter(vault.Config{
-		Root: root, StorePath: d.cfg.Storage.Path, Obs: d.db.Observations(),
+		Root: root, StorePath: storageLocation(d.cfg), Obs: d.db.Observations(),
 		Sessions: d.db.Sessions(), Skills: d.db.Skills(),
 	})
 	fmt.Fprintf(os.Stderr, "vault watch: %s every %s (ctrl-c to stop)\n", root, every)
@@ -163,7 +164,7 @@ func runVaultExport(ctx context.Context, args []string) error {
 	}
 
 	ex := vault.NewExporter(vault.Config{
-		Root: root, StorePath: d.cfg.Storage.Path, Obs: d.db.Observations(),
+		Root: root, StorePath: storageLocation(d.cfg), Obs: d.db.Observations(),
 		Sessions: d.db.Sessions(), Skills: d.db.Skills(),
 	})
 	stats, err := ex.ExportAll(ctx)
@@ -194,11 +195,19 @@ func runVaultStatus(ctx context.Context, args []string) error {
 	if err != nil || interval <= 0 {
 		interval = 5 * time.Minute
 	}
-	status := vault.InspectStatus(ctx, vault.StatusOptions{
-		Root:      cfg.Vault.Path,
-		StorePath: cfg.Storage.Path,
-		Interval:  interval,
-	})
+	statusOpts := vault.StatusOptions{
+		Root:     cfg.Vault.Path,
+		Interval: interval,
+	}
+	if isPostgresStorage(cfg) {
+		dsn := storage.ResolvePostgresDSN(cfg.Storage.DSN)
+		statusOpts.CounterForIDs = func(ids []string) vault.ObservationCounter {
+			return vault.PGStoreCounter{DSN: dsn, ExportedIDs: ids}
+		}
+	} else {
+		statusOpts.StorePath = cfg.Storage.Path
+	}
+	status := vault.InspectStatus(ctx, statusOpts)
 	fmt.Printf("vault path: %s\n", status.Root)
 	if !status.DirExists {
 		fmt.Println("directory:  missing")

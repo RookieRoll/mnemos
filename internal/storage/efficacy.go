@@ -164,7 +164,7 @@ func (d *DB) channelEfficacy(ctx context.Context, since time.Time) ([]ChannelEff
 func (d *DB) memoryEfficacy(ctx context.Context, since time.Time, limit int) ([]MemoryEfficacy, error) {
 	rows, err := d.sql.QueryContext(ctx, `
 		SELECT i.kind, i.ref_id,
-		       COALESCE(o.title, sk.name, '') AS title,
+		       COALESCE(MAX(o.title), MAX(sk.name), '') AS title,
 		       COUNT(*) AS surfacings,
 		       COUNT(DISTINCT s.id) AS sessions,
 		       COUNT(DISTINCT CASE WHEN s.status = 'ok' THEN s.id END) AS ok_sessions

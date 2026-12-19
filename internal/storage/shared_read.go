@@ -109,7 +109,7 @@ func appendGraphValidityPredicate(sb *strings.Builder, args []any, alias string,
 
 // appendNeighborSearchPredicate mirrors expansionVisible's non-scope filters
 // before the per-parent cap so filtered neighbours cannot consume slots.
-func appendNeighborSearchPredicate(sb *strings.Builder, args []any, alias string, in memory.SearchInput) []any {
+func appendNeighborSearchPredicate(sb *strings.Builder, args []any, db *dbHandle, alias string, in memory.SearchInput) []any {
 	prefix := ""
 	if alias != "" {
 		prefix = alias + "."
@@ -130,7 +130,7 @@ func appendNeighborSearchPredicate(sb *strings.Builder, args []any, alias string
 		args = append(args, in.MinImportance)
 	}
 	for _, tag := range in.Tags {
-		sb.WriteString(" AND EXISTS (SELECT 1 FROM json_each(" + prefix + "tags) je WHERE je.value = ?)")
+		sb.WriteString(" AND " + db.tagExistsPredicate(alias))
 		args = append(args, tag)
 	}
 	return args

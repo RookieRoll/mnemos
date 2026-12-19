@@ -53,6 +53,9 @@ func doctorWorkspaceMode(ctx context.Context, args []string, output io.Writer) (
 	if err != nil {
 		return true, fmt.Errorf("doctor: read-only config: %w", err)
 	}
+	if isPostgresStorage(cfg) {
+		return true, fmt.Errorf("doctor: workspace diagnostics require sqlite storage")
+	}
 	budget := cfg.Diagnostics.Workspaces
 	timeout, err := time.ParseDuration(budget.Timeout)
 	if err != nil {
@@ -126,6 +129,9 @@ func reportStaleDatabases(ctx context.Context, output io.Writer) error {
 			return nil
 		}
 		cfg = config.Default()
+	}
+	if isPostgresStorage(cfg) {
+		return nil
 	}
 	roots := staleScanRoots(configPath)
 	if len(roots) == 0 {

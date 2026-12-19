@@ -38,7 +38,7 @@ func (s *obsStore) ExportEvolutionSnapshot(ctx context.Context) ([]memory.Observ
 		return nil, nil, fmt.Errorf("storage: begin fidelity snapshot: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	rows, err := tx.QueryContext(ctx, selectObsSQL+" ORDER BY created_at,id")
+	rows, err := tx.QueryContext(ctx, s.db.selectObsSQL()+" ORDER BY created_at,id")
 	if err != nil {
 		return nil, nil, fmt.Errorf("storage: export snapshot owners: %w", err)
 	}
@@ -74,7 +74,7 @@ func (s *obsStore) ExportHistoricalLinks(ctx context.Context) ([]memory.LinkEdge
 	return links, nil
 }
 
-func validateRestoreTx(ctx context.Context, tx *sql.Tx, owners []memory.Observation, links []memory.LinkEdge, requireExisting bool) error {
+func validateRestoreTx(ctx context.Context, tx *sql.Tx, d *dbHandle, owners []memory.Observation, links []memory.LinkEdge, requireExisting bool) error {
 	byID := map[string]memory.Observation{}
 	for _, raw := range owners {
 		o, err := normalizeRestoreOwner(raw)
@@ -88,7 +88,7 @@ func validateRestoreTx(ctx context.Context, tx *sql.Tx, owners []memory.Observat
 			return fmt.Errorf("storage: duplicate restore owner %q: %w", o.ID, memory.ErrConflict)
 		}
 		byID[o.ID] = o
-		existing, err := scanObs(tx.QueryRowContext(ctx, selectObsSQL+" WHERE id=?", o.ID))
+		existing, err := scanObs(tx.QueryRowContext(ctx, d.selectObsSQL()+" WHERE id=?", o.ID))
 		if err == nil {
 			if !sameOwnerIdentity(*existing, o) {
 				return fmt.Errorf("storage: restore owner %q identity differs: %w", o.ID, memory.ErrConflict)
@@ -196,7 +196,7 @@ func (s *obsStore) ValidateRestoreMetadata(ctx context.Context, owners []memory.
 		return fmt.Errorf("storage: begin restore preflight: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := validateRestoreTx(ctx, tx, owners, links, false); err != nil {
+	if err := validateRestoreTx(ctx, tx, s.db, owners, links, false); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -208,12 +208,12 @@ func (s *obsStore) ValidateRestoreMetadata(ctx context.Context, owners []memory.
 // RestoreEvolutionSnapshot restores the observation portion of a fidelity dump
 // atomically: validate existing identities, insert all owners, then refs and links.
 func (s *obsStore) RestoreEvolutionSnapshot(ctx context.Context, owners []memory.Observation, links []memory.LinkEdge) (int, error) {
-	tx, err := startEvolutionWrite(ctx, s.db)
+	tx, err := startEvolutionWrite(ctx, s.db.DB)
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := validateRestoreTx(ctx, tx, owners, links, false); err != nil {
+	if err := validateRestoreTx(ctx, tx, s.db, owners, links, false); err != nil {
 		return 0, err
 	}
 	inserted := 0
@@ -228,7 +228,7 @@ func (s *obsStore) RestoreEvolutionSnapshot(ctx context.Context, owners []memory
 		}
 		if present == 0 {
 			o.Evidence = nil
-			if err := writeObservationTx(ctx, tx, &o); err != nil {
+			if err := writeObservationTx(ctx, tx, s.db, &o); err != nil {
 				return 0, err
 			}
 			inserted++

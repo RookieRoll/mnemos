@@ -2,7 +2,6 @@ package storage
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"strings"
 	"time"
@@ -13,7 +12,7 @@ import (
 // Touches returns the file-heat-map store backed by this DB.
 func (d *DB) Touches() memory.TouchStore { return &touchStore{db: d.sql} }
 
-type touchStore struct{ db *sql.DB }
+type touchStore struct{ db *dbHandle }
 
 func (s *touchStore) Record(ctx context.Context, in memory.TouchInput) error {
 	if in.Path == "" {
@@ -23,10 +22,18 @@ func (s *touchStore) Record(ctx context.Context, in memory.TouchInput) error {
 	if agent == "" {
 		agent = "default"
 	}
-	_, err := s.db.ExecContext(ctx, `
+	query := `
 		INSERT OR REPLACE INTO file_touches (
 			project, agent_id, path, session_id, note, touched_at
-		) VALUES (?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?)`
+	if s.db.isPostgres() {
+		query = `
+		INSERT INTO file_touches (
+			project, agent_id, path, session_id, note, touched_at
+		) VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT (project, agent_id, path, session_id, touched_at) DO UPDATE SET note = EXCLUDED.note`
+	}
+	_, err := s.db.ExecContext(ctx, query,
 		in.Project, agent, in.Path,
 		nullableStr(in.SessionID), nullableStr(in.Note), time.Now().UTC(),
 	)
@@ -89,13 +96,18 @@ func (s *touchStore) hot(ctx context.Context, where []string, args []any, limit 
 	var out []memory.HotFile
 	for rows.Next() {
 		var hf memory.HotFile
-		// MAX(touched_at) arrives from SQLite as a string in modernc's driver;
-		// scan into a string and parse once we have it.
-		var lastTouched string
+		var lastTouched any
 		if err := rows.Scan(&hf.Project, &hf.AgentID, &hf.Path, &hf.TouchCount, &lastTouched); err != nil {
 			return nil, fmt.Errorf("scan hot: %w", err)
 		}
-		hf.LastTouched = parseSQLiteTime(lastTouched)
+		switch v := lastTouched.(type) {
+		case time.Time:
+			hf.LastTouched = v.UTC()
+		case string:
+			hf.LastTouched = parseSQLiteTime(v)
+		case []byte:
+			hf.LastTouched = parseSQLiteTime(string(v))
+		}
 		out = append(out, hf)
 	}
 	return out, rows.Err()

@@ -101,7 +101,7 @@ func (s *obsStore) ReadScoped(ctx context.Context, in memory.ScopedReadInput) ([
 		marks[i] = "?"
 		args = append(args, id)
 	}
-	rows, err := s.db.QueryContext(ctx, selectObsSQL+" WHERE "+where+" AND id IN ("+strings.Join(marks, ",")+")", args...)
+	rows, err := s.db.QueryContext(ctx, s.db.selectObsSQL()+" WHERE "+where+" AND id IN ("+strings.Join(marks, ",")+")", args...)
 	if err != nil {
 		return nil, fmt.Errorf("storage: read scoped batch: %w", err)
 	}
@@ -129,7 +129,7 @@ func (s *obsStore) ReadNeighborhoodSnapshot(ctx context.Context, in memory.Neigh
 	}
 	defer tx.Rollback()
 	anchorArgs := append(append([]any{}, args...), in.ID)
-	anchor, err := scanObs(tx.QueryRowContext(ctx, selectObsSQL+" WHERE "+where+" AND id = ?", anchorArgs...))
+	anchor, err := scanObs(tx.QueryRowContext(ctx, s.db.selectObsSQL()+" WHERE "+where+" AND id = ?", anchorArgs...))
 	out := &memory.NeighborhoodSnapshot{}
 	if errors.Is(err, sql.ErrNoRows) {
 		if err := tx.Commit(); err != nil {
@@ -147,7 +147,7 @@ func (s *obsStore) ReadNeighborhoodSnapshot(ctx context.Context, in memory.Neigh
 			if before {
 				comparison, order = "<", "DESC"
 			}
-			query := selectObsSQL + " WHERE " + where + " AND session_id = ? AND (created_at " + comparison + " ? OR (created_at = ? AND id " + comparison + " ?)) ORDER BY created_at " + order + ", id " + order + " LIMIT ?"
+			query := s.db.selectObsSQL() + " WHERE " + where + " AND session_id = ? AND (created_at " + comparison + " ? OR (created_at = ? AND id " + comparison + " ?)) ORDER BY created_at " + order + ", id " + order + " LIMIT ?"
 			bind := append(append([]any{}, args...), anchor.SessionID, anchor.CreatedAt.UTC(), anchor.CreatedAt.UTC(), anchor.ID, limit+1)
 			rows, err := tx.QueryContext(ctx, query, bind...)
 			if err != nil {

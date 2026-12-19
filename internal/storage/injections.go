@@ -13,7 +13,7 @@ import (
 // Injections returns the injection-event store backed by this DB.
 func (d *DB) Injections() injection.Store { return &injStore{db: d.sql} }
 
-type injStore struct{ db *sql.DB }
+type injStore struct{ db *dbHandle }
 
 const injColumns = `id, kind, ref_id, channel, agent_id, project, session_id, created_at`
 

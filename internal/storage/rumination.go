@@ -15,7 +15,7 @@ import (
 // Rumination returns the rumination candidate store backed by this DB.
 func (d *DB) Rumination() rumination.Store { return &ruminationStore{db: d.sql} }
 
-type ruminationStore struct{ db *sql.DB }
+type ruminationStore struct{ db *dbHandle }
 
 // Upsert inserts or updates a candidate keyed by (monitor_name, target_kind,
 // target_id). On conflict it refreshes the volatile fields (severity, reason,
@@ -64,7 +64,7 @@ func (s *ruminationStore) upsert(ctx context.Context, fence *maintenance.Fence, 
 	}
 	defer func() { _ = tx.Rollback() }()
 	if fence != nil {
-		if err := checkMaintenanceFence(ctx, tx, *fence); err != nil {
+		if err := checkMaintenanceFence(ctx, tx, s.db, *fence); err != nil {
 			return false, err
 		}
 	}
@@ -90,7 +90,7 @@ func (s *ruminationStore) upsert(ctx context.Context, fence *maintenance.Fence, 
 			return false, fmt.Errorf("insert candidate: %w", err)
 		}
 		if fence != nil {
-			if err := checkMaintenanceFence(ctx, tx, *fence); err != nil {
+			if err := checkMaintenanceFence(ctx, tx, s.db, *fence); err != nil {
 				return false, err
 			}
 		}
@@ -113,7 +113,7 @@ func (s *ruminationStore) upsert(ctx context.Context, fence *maintenance.Fence, 
 			return false, fmt.Errorf("update candidate: %w", err)
 		}
 		if fence != nil {
-			if err := checkMaintenanceFence(ctx, tx, *fence); err != nil {
+			if err := checkMaintenanceFence(ctx, tx, s.db, *fence); err != nil {
 				return false, err
 			}
 		}
@@ -246,7 +246,7 @@ func (s *ruminationStore) ResolveFenced(ctx context.Context, fence maintenance.F
 		return fmt.Errorf("storage: begin fenced resolve: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := checkMaintenanceFence(ctx, tx, fence); err != nil {
+	if err := checkMaintenanceFence(ctx, tx, s.db, fence); err != nil {
 		return err
 	}
 	var status, existingResolvedBy sql.NullString
@@ -273,7 +273,7 @@ func (s *ruminationStore) ResolveFenced(ctx context.Context, fence maintenance.F
 	default:
 		return fmt.Errorf("rumination: cannot resolve candidate in status=%s (resolved_by=%q)", status.String, existingResolvedBy.String)
 	}
-	if err := checkMaintenanceFence(ctx, tx, fence); err != nil {
+	if err := checkMaintenanceFence(ctx, tx, s.db, fence); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

@@ -2,7 +2,6 @@ package storage
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -13,7 +12,7 @@ import (
 // Deliveries returns the decision-event store backed by this database.
 func (d *DB) Deliveries() delivery.Store { return &deliveryStore{db: d.sql} }
 
-type deliveryStore struct{ db *sql.DB }
+type deliveryStore struct{ db *dbHandle }
 
 func (s *deliveryStore) RecordDecision(ctx context.Context, event delivery.Decision) error {
 	candidates, err := json.Marshal(event.CandidateIDs)

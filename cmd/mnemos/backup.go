@@ -38,6 +38,9 @@ func runBackup(ctx context.Context, args []string) error {
 		if errors.Is(err, storage.ErrBackupTargetExists) {
 			return fmt.Errorf("backup: %s already exists; refusing to overwrite it: %w", dest, err)
 		}
+		if errors.Is(err, storage.ErrBackupPGUnsupported) {
+			return fmt.Errorf("backup: postgres storage is not backed up as a SQLite snapshot; use pg_dump (export) and pg_restore (restore): %w", err)
+		}
 		return fmt.Errorf("backup: %w", err)
 	}
 	fmt.Printf("wrote a consistent snapshot to %s (%d bytes)\n", dest, size)

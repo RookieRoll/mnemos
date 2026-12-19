@@ -223,7 +223,7 @@ func runServeWithHost(ctx context.Context, args []string, hostSession func(*http
 	logger := slog.New(slog.NewTextHandler(logOutput, &slog.HandlerOptions{Level: logLevel}))
 	slog.SetDefault(logger)
 
-	db, err := storage.Open(ctx, cfg.Storage.Path)
+	db, err := openStorageDB(ctx, cfg)
 	if err != nil {
 		return fmt.Errorf("open storage: %w", err)
 	}
@@ -302,7 +302,7 @@ func runServeWithHost(ctx context.Context, args []string, hostSession func(*http
 			"identities", httpMCP.Identities(),
 			"routing_mode", httpMCP.RoutingMode(),
 			"session_timeout", mcpHTTPSessionTimeout.String(),
-			"db", cfg.Storage.Path)
+			"db", storageLocation(cfg))
 		if err := httpMCP.Serve(ctx); err != nil {
 			return fmt.Errorf("serve mcp-http: %w", err)
 		}
@@ -352,7 +352,7 @@ func runServeWithHost(ctx context.Context, args []string, hostSession func(*http
 	}
 	srv := mcp.NewServer(srvCfg)
 
-	logger.Info("mnemos serve (stdio)", "version", version.Version, "db", cfg.Storage.Path)
+	logger.Info("mnemos serve (stdio)", "version", version.Version, "db", storageLocation(cfg))
 	if err := srv.ServeStdio(ctx); err != nil {
 		return fmt.Errorf("serve: %w", err)
 	}
@@ -373,6 +373,10 @@ func buildAPIServer(cfg config.Config, db *storage.DB, mem *memory.Service, sess
 		// the MCP surfaces no longer take one (they read memory.Stats.StorageBytes
 		// instead), and that dead field is gone from mcp.Config.
 		StorageSize: func() (int64, error) {
+			if isPostgresStorage(cfg) {
+				st, err := db.Observations().Stats(context.Background())
+				return st.StorageBytes, err
+			}
 			fi, err := os.Stat(cfg.Storage.Path)
 			if err != nil {
 				return 0, err

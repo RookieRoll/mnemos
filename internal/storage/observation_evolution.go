@@ -12,7 +12,7 @@ import (
 	"github.com/polyxmedia/mnemos/internal/memory"
 )
 
-func writeObservationTx(ctx context.Context, tx *sql.Tx, o *memory.Observation) error {
+func writeObservationTx(ctx context.Context, tx *sql.Tx, d *dbHandle, o *memory.Observation) error {
 	if o.AgentID == "" {
 		o.AgentID = "default"
 	}
@@ -79,12 +79,12 @@ func (s *obsStore) insertWithEvidence(ctx context.Context, o *memory.Observation
 		return err
 	}
 	o.TopicKey = topic
-	tx, err := startEvolutionWrite(ctx, s.db)
+	tx, err := startEvolutionWrite(ctx, s.db.DB)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := writeObservationTx(ctx, tx, o); err != nil {
+	if err := writeObservationTx(ctx, tx, s.db, o); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -115,12 +115,12 @@ func (s *obsStore) restoreWithEvidence(ctx context.Context, input *memory.Observ
 	if err != nil {
 		return false, err
 	}
-	tx, err := startEvolutionWrite(ctx, s.db)
+	tx, err := startEvolutionWrite(ctx, s.db.DB)
 	if err != nil {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	existing, err := scanObs(tx.QueryRowContext(ctx, selectObsSQL+" WHERE id=?", o.ID))
+	existing, err := scanObs(tx.QueryRowContext(ctx, s.db.selectObsSQL()+" WHERE id=?", o.ID))
 	inserted := false
 	if err == nil {
 		if !sameOwnerIdentity(*existing, o) {
@@ -130,7 +130,7 @@ func (s *obsStore) restoreWithEvidence(ctx context.Context, input *memory.Observ
 			return false, fmt.Errorf("storage: restored evidence identity differs: %w", memory.ErrConflict)
 		}
 	} else if errors.Is(err, sql.ErrNoRows) {
-		if err := writeObservationTx(ctx, tx, &o); err != nil {
+		if err := writeObservationTx(ctx, tx, s.db, &o); err != nil {
 			return false, err
 		}
 		inserted = true
@@ -170,7 +170,7 @@ func sameEvidenceIdentity(a, b []memory.EvidenceReference) bool {
 // normalized-identical row outside the window is reported as a hint and the
 // save inserts.
 func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (*memory.SaveResult, error) {
-	tx, err := startEvolutionWrite(ctx, s.db)
+	tx, err := startEvolutionWrite(ctx, s.db.DB)
 	if err != nil {
 		return nil, err
 	}
@@ -178,6 +178,9 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 	if in.Event != nil {
 		if in.Event.Domain == "" || in.Event.SubjectID == "" || in.Event.ProjectID == "" || in.Event.Key == "" || in.Event.PayloadHash == "" {
 			return nil, fmt.Errorf("storage: invalid observation save event")
+		}
+		if err := lockScopedReceipt(ctx, tx, s.db, in.Event.Domain, in.Event.SubjectID, in.Event.ProjectID, in.Event.Key); err != nil {
+			return nil, err
 		}
 		var priorHash, resultJSON string
 		err := tx.QueryRowContext(ctx, `SELECT payload_hash,result_json FROM scoped_event_receipts WHERE domain=? AND subject_id=? AND project_id=? AND event_key=?`, in.Event.Domain, in.Event.SubjectID, in.Event.ProjectID, in.Event.Key).Scan(&priorHash, &resultJSON)
@@ -224,13 +227,13 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 			if count != 1 || hash == "" || hash != in.RequestHash {
 				return nil, fmt.Errorf("storage: competing replacement: %w", memory.ErrConflict)
 			}
-			existing, err := scanObs(tx.QueryRowContext(ctx, selectObsSQL+" WHERE id=?", successor))
+			existing, err := scanObs(tx.QueryRowContext(ctx, s.db.selectObsSQL()+" WHERE id=?", successor))
 			if err != nil {
 				return nil, fmt.Errorf("storage: read replay result: %w", err)
 			}
 			return commitEvolutionSave(ctx, tx, in, &memory.SaveResult{Observation: existing, Deduped: true})
 		}
-		old, err := scanObs(tx.QueryRowContext(ctx, selectObsSQL+" WHERE id=?", in.ReplacesID))
+		old, err := scanObs(tx.QueryRowContext(ctx, s.db.selectObsSQL()+" WHERE id=?", in.ReplacesID))
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("storage: replacement target unavailable: %w", memory.ErrConflict)
 		}
@@ -241,7 +244,7 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 			return nil, err
 		}
 	} else {
-		rows, err := tx.QueryContext(ctx, selectObsSQL+` WHERE agent_id=? AND COALESCE(project,'')=? AND content_hash=? AND COALESCE(topic_key,'')=? AND invalidated_at IS NULL AND (valid_until IS NULL OR valid_until>?) AND (expires_at IS NULL OR expires_at>?) ORDER BY created_at,id`, o.AgentID, o.Project, o.ContentHash, o.TopicKey, in.Now, in.Now)
+		rows, err := tx.QueryContext(ctx, s.db.selectObsSQL()+` WHERE agent_id=? AND COALESCE(project,'')=? AND content_hash=? AND COALESCE(topic_key,'')=? AND invalidated_at IS NULL AND (valid_until IS NULL OR valid_until>?) AND (expires_at IS NULL OR expires_at>?) ORDER BY created_at,id`, o.AgentID, o.Project, o.ContentHash, o.TopicKey, in.Now, in.Now)
 		if err != nil {
 			return nil, fmt.Errorf("storage: read dedup candidates: %w", err)
 		}
@@ -259,7 +262,7 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 				if _, err := tx.ExecContext(ctx, "UPDATE observations SET access_count=access_count+1,last_accessed_at=? WHERE id=?", in.Now, existing.ID); err != nil {
 					return nil, fmt.Errorf("storage: bump dedup access: %w", err)
 				}
-				if err := writeCuesTx(ctx, tx, existing.ID, in.Cues, in.Now); err != nil {
+				if err := writeCuesTx(ctx, tx, s.db, existing.ID, in.Cues, in.Now); err != nil {
 					return nil, err
 				}
 				return commitEvolutionSave(ctx, tx, in, &memory.SaveResult{Observation: &existing, Deduped: true})
@@ -268,21 +271,21 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 		// Near-duplicate layers, in design order and only after the exact hash
 		// missed. Lookup, merge, and commit stay in this transaction: a fold is
 		// one write decision, never a read here and an insert there.
-		if hit, err := resolveNearDupTx(ctx, tx, o, in.NearDupWindow, in.Now); err != nil {
+		if hit, err := resolveNearDupTx(ctx, tx, s.db, o, in.NearDupWindow, in.Now); err != nil {
 			return nil, err
 		} else if hit != nil {
 			merge, err := foldNearDupTx(ctx, tx, hit.survivor.ID, o, hit.reason, in.Now)
 			if err != nil {
 				return nil, err
 			}
-			if err := writeCuesTx(ctx, tx, hit.survivor.ID, in.Cues, in.Now); err != nil {
+			if err := writeCuesTx(ctx, tx, s.db, hit.survivor.ID, in.Cues, in.Now); err != nil {
 				return nil, err
 			}
 			return commitEvolutionSave(ctx, tx, in, &memory.SaveResult{Observation: hit.survivor, Deduped: true, NearDup: merge})
 		}
 		// Miss path only: report a normalized-identical row outside the window
 		// as a hint. The save below still inserts; nothing is merged.
-		hint, err := nearDupOutsideWindowTx(ctx, tx, o, in.NearDupWindow, in.Now)
+		hint, err := nearDupOutsideWindowTx(ctx, tx, s.db, o, in.NearDupWindow, in.Now)
 		if err != nil {
 			return nil, err
 		}
@@ -290,10 +293,10 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 			nearDupHint = hint.ID
 		}
 	}
-	if err := writeObservationTx(ctx, tx, o); err != nil {
+	if err := writeObservationTx(ctx, tx, s.db, o); err != nil {
 		return nil, err
 	}
-	if err := writeCuesTx(ctx, tx, o.ID, in.Cues, in.Now); err != nil {
+	if err := writeCuesTx(ctx, tx, s.db, o.ID, in.Cues, in.Now); err != nil {
 		return nil, err
 	}
 	if in.ReplacesID != "" {
@@ -345,7 +348,7 @@ func (s *obsStore) SupersedeAtomic(ctx context.Context, newID, oldID string, at 
 	if newID == oldID {
 		return fmt.Errorf("storage: self supersession: %w", memory.ErrConflict)
 	}
-	tx, err := startEvolutionWrite(ctx, s.db)
+	tx, err := startEvolutionWrite(ctx, s.db.DB)
 	if err != nil {
 		return err
 	}
@@ -369,14 +372,14 @@ func (s *obsStore) SupersedeAtomic(ctx context.Context, newID, oldID string, at 
 	if count > 0 {
 		return fmt.Errorf("storage: conflicting successor: %w", memory.ErrConflict)
 	}
-	next, err := scanObs(tx.QueryRowContext(ctx, selectObsSQL+" WHERE id=?", newID))
+	next, err := scanObs(tx.QueryRowContext(ctx, s.db.selectObsSQL()+" WHERE id=?", newID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return memory.ErrNotFound
 	}
 	if err != nil {
 		return fmt.Errorf("storage: read source version: %w", err)
 	}
-	old, err := scanObs(tx.QueryRowContext(ctx, selectObsSQL+" WHERE id=?", oldID))
+	old, err := scanObs(tx.QueryRowContext(ctx, s.db.selectObsSQL()+" WHERE id=?", oldID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return memory.ErrNotFound
 	}
@@ -404,7 +407,7 @@ func (s *obsStore) SupersedeAtomic(ctx context.Context, newID, oldID string, at 
 // CheckEvidenceState updates only the latest caller marker after validating its
 // immutable fingerprint baseline in the same write transaction.
 func (s *obsStore) CheckEvidenceState(ctx context.Context, in memory.EvidenceCheckInput, at time.Time) (*memory.EvidenceReference, error) {
-	tx, err := startEvolutionWrite(ctx, s.db)
+	tx, err := startEvolutionWrite(ctx, s.db.DB)
 	if err != nil {
 		return nil, err
 	}

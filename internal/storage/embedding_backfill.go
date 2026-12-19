@@ -30,7 +30,7 @@ func (s *obsStore) ListEmbeddingBackfill(ctx context.Context, in memory.Embeddin
 	if in.RebuildIncompatible && (in.Model == "" || in.Dimension <= 0) {
 		return nil, fmt.Errorf("embedding backfill: rebuilding requires model and dimension")
 	}
-	query := selectObsSQL + ` WHERE id > ? AND id <= ? AND (`
+	query := s.db.selectObsSQL() + ` WHERE id > ? AND id <= ? AND (`
 	args := []any{in.AfterID, in.ThroughID}
 	query += `embedding IS NULL OR length(embedding)=0`
 	if in.RebuildIncompatible {

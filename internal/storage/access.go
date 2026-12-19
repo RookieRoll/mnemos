@@ -12,7 +12,7 @@ import (
 // Access returns the persistence adapter for host-authorized session policies.
 func (d *DB) Access() access.Repository { return accessStore{db: d.sql} }
 
-type accessStore struct{ db *sql.DB }
+type accessStore struct{ db *dbHandle }
 
 func (accessStore) AtomicPolicyWrite() {}
 

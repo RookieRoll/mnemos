@@ -125,7 +125,7 @@ func (d *DB) groupCount(ctx context.Context, query string, since time.Time) ([]K
 func (d *DB) topSurfaced(ctx context.Context, since time.Time, limit int) ([]SurfacedCount, error) {
 	rows, err := d.sql.QueryContext(ctx, `
 		SELECT i.kind, i.ref_id,
-		       COALESCE(o.title, s.name, '') AS title,
+		       COALESCE(MAX(o.title), MAX(s.name), '') AS title,
 		       COUNT(*) AS n
 		  FROM injections i
 		  LEFT JOIN observations o ON i.kind = 'observation' AND o.id = i.ref_id

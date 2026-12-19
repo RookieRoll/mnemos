@@ -81,7 +81,7 @@ func runContinuity(ctx context.Context, args []string) error {
 	if managed && bindErr != nil {
 		return continuityCLIError(bindErr)
 	}
-	db, err := storage.Open(ctx, cfg.Storage.Path)
+	db, err := openStorageDB(ctx, cfg)
 	if err != nil {
 		return continuityCLIError(err)
 	}

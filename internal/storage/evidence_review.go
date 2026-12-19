@@ -44,7 +44,20 @@ func ReadEvidenceReview(ctx context.Context, path, project, agent string, at tim
 		return nil, fmt.Errorf("storage: evidence review: %w", err)
 	}
 	defer db.Close()
+	return readEvidenceReview(ctx, db, project, agent, at, limit)
+}
 
+// ReadEvidenceReview reads evidence review items from an open backend,
+// including PostgreSQL, without writing to the store.
+func (d *DB) ReadEvidenceReview(ctx context.Context, project, agent string, at time.Time, limit int) ([]EvidenceReviewItem, error) {
+	return readEvidenceReview(ctx, d.sql, project, agent, at, limit)
+}
+
+type evidenceReviewQueryer interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func readEvidenceReview(ctx context.Context, db evidenceReviewQueryer, project, agent string, at time.Time, limit int) ([]EvidenceReviewItem, error) {
 	at = at.UTC()
 	rows, err := db.QueryContext(ctx, `
 		SELECT o.id, e.evidence_key, e.locator, e.relation, e.revision,

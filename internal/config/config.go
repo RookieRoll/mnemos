@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -38,9 +39,17 @@ type Config struct {
 	Diagnostics  DiagnosticsConfig  `toml:"diagnostics"`
 }
 
-// StorageConfig controls the SQLite database location.
+// StorageConfig controls the storage backend and connection pool. SQLite is
+// the default; PostgreSQL activates when Driver is "postgres".
 type StorageConfig struct {
-	Path string `toml:"path"`
+	Path            string `toml:"path"`
+	Driver          string `toml:"driver"`
+	DSN             string `toml:"dsn"`
+	MaxOpenConns    int    `toml:"max_open_conns"`
+	MaxIdleConns    int    `toml:"max_idle_conns"`
+	ConnMaxLifetime string `toml:"conn_max_lifetime"`
+	ConnectTimeout  string `toml:"connect_timeout"`
+	PGTrgm          bool   `toml:"pg_trgm"`
 }
 
 // SearchConfig tunes retrieval and ranking.
@@ -207,7 +216,11 @@ const (
 // Default returns the baked-in defaults — what you get on first run.
 func Default() Config {
 	return Config{
-		Storage: StorageConfig{Path: defaultDBPath()},
+		Storage: StorageConfig{
+			Path: defaultDBPath(), Driver: "sqlite",
+			MaxOpenConns: 8, MaxIdleConns: 2,
+			ConnMaxLifetime: "30m", ConnectTimeout: "5s", PGTrgm: true,
+		},
 		Search: SearchConfig{
 			DecayRate:        0.05,
 			DefaultLimit:     20,
@@ -311,6 +324,10 @@ func load(path string, create bool) (Config, error) {
 		}
 		return p
 	}
+	if strings.TrimSpace(cfg.Storage.Driver) == "" {
+		cfg.Storage.Driver = "sqlite"
+	}
+	cfg.Storage.Driver = strings.ToLower(strings.TrimSpace(cfg.Storage.Driver))
 	cfg.Storage.Path = resolve(cfg.Storage.Path)
 	cfg.Vault.Path = resolve(cfg.Vault.Path)
 	cfg.Clients.ClaudeConfigDir = resolve(cfg.Clients.ClaudeConfigDir)
@@ -408,8 +425,23 @@ const DefaultMCPHTTPSessionTimeout = "30m"
 
 func applyDefaults(cfg *Config) {
 	d := Default()
-	if cfg.Storage.Path == "" {
+	if cfg.Storage.Driver == "" {
+		cfg.Storage.Driver = d.Storage.Driver
+	}
+	if cfg.Storage.Path == "" && cfg.Storage.Driver != "postgres" {
 		cfg.Storage.Path = d.Storage.Path
+	}
+	if cfg.Storage.MaxOpenConns == 0 {
+		cfg.Storage.MaxOpenConns = d.Storage.MaxOpenConns
+	}
+	if cfg.Storage.MaxIdleConns == 0 {
+		cfg.Storage.MaxIdleConns = d.Storage.MaxIdleConns
+	}
+	if cfg.Storage.ConnMaxLifetime == "" {
+		cfg.Storage.ConnMaxLifetime = d.Storage.ConnMaxLifetime
+	}
+	if cfg.Storage.ConnectTimeout == "" {
+		cfg.Storage.ConnectTimeout = d.Storage.ConnectTimeout
 	}
 	if cfg.Search.DecayRate == 0 {
 		cfg.Search.DecayRate = d.Search.DecayRate
@@ -530,8 +562,26 @@ func validate(cfg Config) error {
 	if (cfg.Experiment.CollectPrompts || cfg.Experiment.CollectCommands || cfg.Experiment.CollectPaths) && !cfg.Experiment.Enabled {
 		return errors.New("config: experiment.enabled is required for raw input collection")
 	}
-	if cfg.Storage.Path == "" {
-		return errors.New("config: storage.path is empty")
+	switch cfg.Storage.Driver {
+	case "", "sqlite":
+		if cfg.Storage.Path == "" {
+			return errors.New("config: storage.path is empty")
+		}
+	case "postgres":
+	default:
+		return fmt.Errorf("config: storage.driver must be 'sqlite' or 'postgres', got %q", cfg.Storage.Driver)
+	}
+	if cfg.Storage.MaxOpenConns <= 0 {
+		return errors.New("config: storage.max_open_conns must be positive")
+	}
+	if cfg.Storage.MaxIdleConns < 0 || cfg.Storage.MaxIdleConns > cfg.Storage.MaxOpenConns {
+		return errors.New("config: storage.max_idle_conns must be between 0 and max_open_conns")
+	}
+	if lifetime, err := time.ParseDuration(cfg.Storage.ConnMaxLifetime); err != nil || lifetime <= 0 {
+		return fmt.Errorf("config: storage.conn_max_lifetime must be a positive duration, got %q", cfg.Storage.ConnMaxLifetime)
+	}
+	if timeout, err := time.ParseDuration(cfg.Storage.ConnectTimeout); err != nil || timeout <= 0 {
+		return fmt.Errorf("config: storage.connect_timeout must be a positive duration, got %q", cfg.Storage.ConnectTimeout)
 	}
 	if window, err := time.ParseDuration(cfg.Search.NearDupWindow); err != nil || window < 0 {
 		return fmt.Errorf("config: search.near_dup_window must be a non-negative duration, got %q", cfg.Search.NearDupWindow)

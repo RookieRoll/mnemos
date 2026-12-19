@@ -15,7 +15,7 @@ import (
 func (d *DB) Cues() *CueStore { return &CueStore{db: d.sql} }
 
 // CueStore stores and queries observation action cues.
-type CueStore struct{ db *sql.DB }
+type CueStore struct{ db *dbHandle }
 
 // HasBindings reports whether a logical export would omit action cue bindings.
 func (s *CueStore) HasBindings(ctx context.Context) (bool, error) {
@@ -26,13 +26,13 @@ func (s *CueStore) HasBindings(ctx context.Context) (bool, error) {
 	return found, nil
 }
 
-func writeCuesTx(ctx context.Context, tx *sql.Tx, observationID string, cues []string, now time.Time) error {
+func writeCuesTx(ctx context.Context, tx *sql.Tx, d *dbHandle, observationID string, cues []string, now time.Time) error {
 	for _, raw := range cues {
 		parsed, err := cue.Parse(raw)
 		if err != nil {
 			return fmt.Errorf("storage: invalid cue: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO observation_cues(observation_id,cue,created_at) VALUES(?,?,?)`, observationID, parsed.String(), now.UTC()); err != nil {
+		if _, err := tx.ExecContext(ctx, d.insertIgnoreSQL(`INSERT OR IGNORE INTO observation_cues(observation_id,cue,created_at) VALUES(?,?,?)`), observationID, parsed.String(), now.UTC()); err != nil {
 			return fmt.Errorf("storage: write cue for %s: %w", observationID, err)
 		}
 	}
@@ -58,7 +58,7 @@ func (s *CueStore) AddMany(ctx context.Context, agentID, project string, binding
 		if !exists {
 			return fmt.Errorf("storage: cue owner %s unavailable in scope: %w", binding.ObservationID, memory.ErrNotFound)
 		}
-		if err := writeCuesTx(ctx, tx, binding.ObservationID, []string{binding.Cue}, now); err != nil {
+		if err := writeCuesTx(ctx, tx, s.db, binding.ObservationID, []string{binding.Cue}, now); err != nil {
 			return err
 		}
 	}
@@ -129,7 +129,7 @@ func (s *CueStore) ListLive(ctx context.Context, agentID, project string, now ti
 			out[len(out)-1].Cues = append(out[len(out)-1].Cues, one.cue)
 			continue
 		}
-		o, err := scanObs(s.db.QueryRowContext(ctx, selectObsSQL+` WHERE id = ?`, one.id))
+		o, err := scanObs(s.db.QueryRowContext(ctx, s.db.selectObsSQL()+` WHERE id = ?`, one.id))
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				continue

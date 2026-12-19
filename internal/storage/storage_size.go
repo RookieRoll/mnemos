@@ -1,6 +1,10 @@
 package storage
 
-import "os"
+import (
+	"context"
+	"os"
+	"time"
+)
 
 // databaseStorageBytes reports the on-disk size of the SQLite database at path:
 // the main file plus, when present, its write-ahead log.
@@ -29,4 +33,19 @@ func regularFileSize(path string) int64 {
 		return 0
 	}
 	return info.Size()
+}
+
+// storageBytes reports a backend-appropriate database size. PostgreSQL uses
+// pg_database_size for the connected database; failures degrade to zero.
+func (d *dbHandle) storageBytes(ctx context.Context) int64 {
+	if d.isPostgres() {
+		queryCtx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		var size int64
+		if err := d.QueryRowContext(queryCtx, `SELECT pg_database_size(current_database())`).Scan(&size); err != nil {
+			return 0
+		}
+		return size
+	}
+	return databaseStorageBytes(d.path)
 }

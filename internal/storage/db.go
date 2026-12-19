@@ -19,8 +19,8 @@ import (
 // DB wraps a *sql.DB with the concrete store implementations. One DB value
 // backs all three domains (observations, sessions, skills).
 type DB struct {
-	sql         *sql.DB
-	maintenance *sql.DB
+	sql         *dbHandle
+	maintenance *dbHandle
 	// path is the database file as given to Open, kept so filesystem
 	// diagnostics such as Stats().StorageBytes can measure it. An in-memory
 	// database has no file and reports zero.
@@ -63,14 +63,15 @@ func Open(ctx context.Context, path string) (*DB, error) {
 		return nil, fmt.Errorf("storage: migrate: %w", err)
 	}
 
-	maintenanceDB := sqlDB
+	sqlHandle := &dbHandle{DB: sqlDB, kind: driverSQLite, path: path}
+	maintenanceHandle := sqlHandle
 	if !isMemoryDatabasePath(path) {
 		// Claims and renewals use a separate, short-wait pool. The primary
 		// pool deliberately has one connection; a long stage read must not
 		// make its own lease heartbeat wait behind that connection. This pool
 		// points at the same file and never runs migrations.
 		maintenanceDSN := fmt.Sprintf("file:%s?_pragma=busy_timeout(75)&_txlock=immediate", path)
-		maintenanceDB, err = sql.Open("sqlite", maintenanceDSN)
+		maintenanceDB, err := sql.Open("sqlite", maintenanceDSN)
 		if err != nil {
 			_ = sqlDB.Close()
 			return nil, fmt.Errorf("storage: open maintenance connection: %w", err)
@@ -81,9 +82,10 @@ func Open(ctx context.Context, path string) (*DB, error) {
 			_ = sqlDB.Close()
 			return nil, fmt.Errorf("storage: ping maintenance connection: %w", err)
 		}
+		maintenanceHandle = &dbHandle{DB: maintenanceDB, kind: driverSQLite, path: path}
 	}
 
-	return &DB{sql: sqlDB, maintenance: maintenanceDB, path: path}, nil
+	return &DB{sql: sqlHandle, maintenance: maintenanceHandle, path: path}, nil
 }
 
 func isMemoryDatabasePath(path string) bool {
@@ -156,15 +158,15 @@ func pingSQLite(ctx context.Context, pinger sqlitePinger, window time.Duration) 
 // Close releases the database handle.
 func (d *DB) Close() error {
 	if d.maintenance == nil || d.maintenance == d.sql {
-		return d.sql.Close()
+		return d.sql.DB.Close()
 	}
-	maintenanceErr := d.maintenance.Close()
-	primaryErr := d.sql.Close()
+	maintenanceErr := d.maintenance.DB.Close()
+	primaryErr := d.sql.DB.Close()
 	return errors.Join(primaryErr, maintenanceErr)
 }
 
 // SQL returns the underlying *sql.DB. Exposed for tests and advanced tooling
 // (e.g., export/import). Normal code should use the Store interfaces.
 func (d *DB) SQL() *sql.DB {
-	return d.sql
+	return d.sql.DB
 }

@@ -15,7 +15,7 @@ import (
 // Sessions returns the session store backed by this DB.
 func (d *DB) Sessions() session.Store { return &sessStore{db: d.sql} }
 
-type sessStore struct{ db *sql.DB }
+type sessStore struct{ db *dbHandle }
 
 const sessColumns = `id, agent_id, project, goal, summary, reflection, status, outcome_tags, started_at, ended_at, host_session_id, EXISTS(SELECT 1 FROM session_continuity_bindings b WHERE b.session_id=sessions.id)`
 
@@ -133,10 +133,10 @@ func (s *sessStore) Restore(ctx context.Context, sess *session.Session) (bool, e
 	if err != nil {
 		return false, fmt.Errorf("marshal outcome_tags: %w", err)
 	}
-	res, err := s.db.ExecContext(ctx, `
+	res, err := s.db.ExecContext(ctx, s.db.insertIgnoreSQL(`
 		INSERT OR IGNORE INTO sessions
 			(id, agent_id, project, goal, summary, reflection, status, outcome_tags, started_at, ended_at, host_session_id)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+		VALUES (?,?,?,?,?,?,?,?,?,?,?)`),
 		sess.ID,
 		agentID,
 		nullableStr(sess.Project),

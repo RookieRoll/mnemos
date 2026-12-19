@@ -18,7 +18,7 @@ func (s *experimentStore) Assign(ctx context.Context, a experiment.Assignment) (
 		return "", fmt.Errorf("storage: begin experiment assignment: %w", err)
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO experiment_assignments(harness_kind,host_session_id,experiment_version,arm,assigned_at) VALUES(?,?,?,?,?)`, a.HarnessKind, a.HostSessionID, a.Version, a.Arm, a.AssignedAt.UTC()); err != nil {
+	if _, err := tx.ExecContext(ctx, s.db.sql.insertIgnoreSQL(`INSERT OR IGNORE INTO experiment_assignments(harness_kind,host_session_id,experiment_version,arm,assigned_at) VALUES(?,?,?,?,?)`), a.HarnessKind, a.HostSessionID, a.Version, a.Arm, a.AssignedAt.UTC()); err != nil {
 		return "", fmt.Errorf("storage: insert experiment assignment: %w", err)
 	}
 	var arm string

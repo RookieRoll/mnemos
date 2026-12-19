@@ -325,7 +325,17 @@ func runEvidenceReview(ctx context.Context, args []string) error {
 		return writeMaintenanceError("storage_unavailable", err.Error())
 	}
 	const limit = 25
-	items, err := storage.ReadEvidenceReview(ctx, cfg.Storage.Path, *project, *agent, time.Now(), limit+1)
+	var items []storage.EvidenceReviewItem
+	if isPostgresStorage(cfg) {
+		db, openErr := openStorageDB(ctx, cfg)
+		if openErr != nil {
+			return writeMaintenanceError("storage_unavailable", openErr.Error())
+		}
+		defer db.Close()
+		items, err = db.ReadEvidenceReview(ctx, *project, *agent, time.Now(), limit+1)
+	} else {
+		items, err = storage.ReadEvidenceReview(ctx, cfg.Storage.Path, *project, *agent, time.Now(), limit+1)
+	}
 	if err != nil {
 		return writeMaintenanceError("storage_unavailable", err.Error())
 	}

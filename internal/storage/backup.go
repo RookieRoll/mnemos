@@ -9,6 +9,10 @@ import (
 	"strings"
 )
 
+// ErrBackupPGUnsupported reports that PostgreSQL storage cannot produce a
+// SQLite snapshot; operators should use pg_dump and pg_restore instead.
+var ErrBackupPGUnsupported = errors.New("storage: postgres backup requires pg_dump and pg_restore")
+
 // ErrBackupTargetExists reports that a backup destination is already occupied.
 // Backups never overwrite: an existing file is either an earlier snapshot the
 // operator still wants or an unrelated file that must survive the command.
@@ -29,6 +33,9 @@ var ErrBackupTargetExists = errors.New("storage: backup target already exists")
 // with the path, so a caller can exit non-zero without retrying and without
 // touching the file. Missing parent directories are created, matching Open.
 func (d *DB) Backup(ctx context.Context, dest string) (int64, error) {
+	if d.sql.isPostgres() {
+		return 0, fmt.Errorf("%w: run pg_dump for export and pg_restore for restore", ErrBackupPGUnsupported)
+	}
 	if strings.TrimSpace(dest) == "" {
 		return 0, fmt.Errorf("storage: backup target path required")
 	}

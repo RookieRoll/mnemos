@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/polyxmedia/mnemos/internal/native"
@@ -13,7 +14,7 @@ import (
 // Native returns the native-note index backed by this DB.
 func (d *DB) Native() native.Store { return &nativeStore{db: d.sql} }
 
-type nativeStore struct{ db *sql.DB }
+type nativeStore struct{ db *dbHandle }
 
 func (s *nativeStore) ClearRoot(ctx context.Context, root string) error {
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM native_docs WHERE root=?`, root); err != nil {
@@ -97,23 +98,71 @@ func (s *nativeStore) Search(ctx context.Context, query string, roots []string, 
 	if len(roots) == 0 {
 		return nil, nil
 	}
-	args := []any{nameWeight, descriptionWeight, bodyWeight, ftsEscape(query)}
-	args = append(args, stringArgs(roots)...)
-	filter := ""
-	if !crossProject {
-		filter = " AND d.project=?"
-		args = append(args, project)
-	}
-	args = append(args, limit)
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT `+nativeColumns+`,
+	var querySQL string
+	var args []any
+	var pgSearchTokens []string
+	if s.db.isPostgres() {
+		pgSearchTokens = pgTokens(query)
+		if len(pgSearchTokens) == 0 {
+			return nil, nil
+		}
+		var scoreParts, matchParts []string
+		for _, tok := range pgSearchTokens {
+			pat := "%" + escapeLike(tok) + "%"
+			scoreParts = append(scoreParts, `(CASE WHEN d.name ILIKE ? ESCAPE '\' THEN 6.0 ELSE 0 END + CASE WHEN d.description ILIKE ? ESCAPE '\' THEN 4.0 ELSE 0 END + CASE WHEN d.body ILIKE ? ESCAPE '\' THEN 1.0 ELSE 0 END)`)
+			args = append(args, pat, pat, pat)
+		}
+		tsq := pgTSQuery(pgSearchTokens)
+		if tsq != "" {
+			scoreParts = append(scoreParts, `ts_rank_cd(d.search_vector, to_tsquery('simple', ?)) * 6.0`)
+			args = append(args, tsq)
+		}
+		for _, tok := range pgSearchTokens {
+			pat := "%" + escapeLike(tok) + "%"
+			matchParts = append(matchParts, `(d.name ILIKE ? ESCAPE '\' OR d.description ILIKE ? ESCAPE '\' OR d.body ILIKE ? ESCAPE '\')`)
+			args = append(args, pat, pat, pat)
+		}
+		if tsq != "" {
+			matchParts = append(matchParts, `d.search_vector @@ to_tsquery('simple', ?)`)
+			args = append(args, tsq)
+		}
+		filter := ""
+		if !crossProject {
+			filter = " AND d.project=?"
+		}
+		querySQL = `
+		SELECT ` + nativeColumns + `,
+		       -(` + strings.Join(scoreParts, " + ") + `) AS score,
+		       '' AS snip
+		  FROM native_docs d
+		 WHERE (` + strings.Join(matchParts, " OR ") + `)
+		   AND d.root IN (` + placeholders(len(roots)) + `)` + filter + `
+		 ORDER BY score ASC LIMIT ?`
+		args = append(args, stringArgs(roots)...)
+		if !crossProject {
+			args = append(args, project)
+		}
+		args = append(args, limit)
+	} else {
+		args = []any{nameWeight, descriptionWeight, bodyWeight, ftsEscape(query)}
+		args = append(args, stringArgs(roots)...)
+		filter := ""
+		if !crossProject {
+			filter = " AND d.project=?"
+			args = append(args, project)
+		}
+		args = append(args, limit)
+		querySQL = `
+		SELECT ` + nativeColumns + `,
 		       bm25(native_docs_fts, ?, ?, ?) AS score,
 		       snippet(native_docs_fts, 2, '', '', '…', 24) AS snip
 		  FROM native_docs_fts
 		  JOIN native_docs d ON d.rowid = native_docs_fts.rowid
 		 WHERE native_docs_fts MATCH ?
-		   AND d.root IN (`+placeholders(len(roots))+`)`+filter+`
-		 ORDER BY score LIMIT ?`, args...)
+		   AND d.root IN (` + placeholders(len(roots)) + `)` + filter + `
+		 ORDER BY score LIMIT ?`
+	}
+	rows, err := s.db.QueryContext(ctx, querySQL, args...)
 	if err != nil {
 		return nil, fmt.Errorf("native search: %w", err)
 	}
@@ -127,6 +176,9 @@ func (s *nativeStore) Search(ctx context.Context, query string, roots []string, 
 			return nil, fmt.Errorf("scan native hit: %w", err)
 		}
 		h.Score = -h.Score // bm25() is negative, lower is better
+		if h.Snippet == "" && len(pgSearchTokens) > 0 {
+			h.Snippet = pgSnippet(h.Name, h.Body, pgSearchTokens, 120)
+		}
 		out = append(out, h)
 	}
 	return out, rows.Err()

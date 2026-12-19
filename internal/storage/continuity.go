@@ -17,7 +17,18 @@ import (
 // Continuity returns the atomic persistence adapter for session progress.
 func (d *DB) Continuity() continuity.Store { return &continuityStore{db: d.sql} }
 
-type continuityStore struct{ db *sql.DB }
+type continuityStore struct{ db *dbHandle }
+
+func lockContinuityStart(ctx context.Context, tx *sql.Tx, d *dbHandle, agent, workspaceKey, harness, startKey string) error {
+	if !d.isPostgres() {
+		return nil
+	}
+	key := agent + "\x1f" + workspaceKey + "\x1f" + harness + "\x1f" + startKey
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, key); err != nil {
+		return fmt.Errorf("storage: lock continuity start: %w", err)
+	}
+	return nil
+}
 
 func (s *continuityStore) Open(ctx context.Context, in continuity.OpenRecord) (*continuity.OpenResult, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -25,6 +36,10 @@ func (s *continuityStore) Open(ctx context.Context, in continuity.OpenRecord) (*
 		return nil, fmt.Errorf("storage: begin continuity open: %w", err)
 	}
 	defer tx.Rollback()
+	if err := lockContinuityStart(ctx, tx, s.db, in.Input.AgentID, in.Workspace.Key, in.Input.HarnessKind, in.Input.StartKey); err != nil {
+		return nil, err
+	}
+	now := s.db.normalizeTime(in.Now)
 	result := &continuity.OpenResult{ProtocolVersion: 1, AgentID: in.Input.AgentID, Project: in.Input.Project, WorkspaceKey: in.Workspace.Key, WorkspaceRoot: in.Workspace.Root}
 	var hash string
 	var ended sql.NullTime
@@ -35,14 +50,14 @@ func (s *continuityStore) Open(ctx context.Context, in continuity.OpenRecord) (*
 		}
 		result.Status = "replayed"
 	} else if errors.Is(err, sql.ErrNoRows) {
-		if _, err = tx.ExecContext(ctx, `INSERT INTO sessions(id,agent_id,project,goal,status,outcome_tags,started_at,host_session_id) VALUES(?,?,?,?,'ok','[]',?,?)`, in.SessionID, in.Input.AgentID, nullableStr(in.Input.Project), nullableStr(in.Input.Goal), in.Now, nullableStr(in.Input.HostSessionID)); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO sessions(id,agent_id,project,goal,status,outcome_tags,started_at,host_session_id) VALUES(?,?,?,?,'ok','[]',?,?)`, in.SessionID, in.Input.AgentID, nullableStr(in.Input.Project), nullableStr(in.Input.Goal), now, nullableStr(in.Input.HostSessionID)); err != nil {
 			return nil, fmt.Errorf("storage: insert continuity session: %w", err)
 		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO session_continuity_bindings(session_id,agent_id,workspace_key,workspace_root,harness_kind,host_session_id,start_key,start_request_hash) VALUES(?,?,?,?,?,?,?,?)`, in.SessionID, in.Input.AgentID, in.Workspace.Key, in.Workspace.Root, in.Input.HarnessKind, in.Input.HostSessionID, in.Input.StartKey, in.RequestHash); err != nil {
 			return nil, fmt.Errorf("storage: insert session binding: %w", err)
 		}
 		result.SessionID = in.SessionID
-		result.StartedAt = in.Now
+		result.StartedAt = now
 		result.Status = "applied"
 	} else {
 		return nil, fmt.Errorf("storage: lookup continuity start: %w", err)
@@ -90,6 +105,10 @@ func (s *continuityStore) OpenManaged(ctx context.Context, in continuity.OpenRec
 		return nil, fmt.Errorf("storage: begin managed continuity open: %w", err)
 	}
 	defer tx.Rollback()
+	if err := lockContinuityStart(ctx, tx, s.db, in.Input.AgentID, in.Workspace.Key, in.Input.HarnessKind, in.Input.StartKey); err != nil {
+		return nil, err
+	}
+	now := s.db.normalizeTime(in.Now)
 	existing, err := lookupContinuityOpen(ctx, tx, in)
 	if err != nil {
 		return nil, err
@@ -134,7 +153,7 @@ func (s *continuityStore) OpenManaged(ctx context.Context, in continuity.OpenRec
 	if _, err := access.Resolve(policy, access.RequestScope{SubjectID: in.Input.AgentID, ProjectID: in.Input.Project}); err != nil {
 		return nil, err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO sessions(id,agent_id,project,goal,status,outcome_tags,started_at,host_session_id) VALUES(?,?,?,?,'ok','[]',?,?)`, in.SessionID, in.Input.AgentID, nullableStr(in.Input.Project), nullableStr(in.Input.Goal), in.Now, nullableStr(in.Input.HostSessionID)); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO sessions(id,agent_id,project,goal,status,outcome_tags,started_at,host_session_id) VALUES(?,?,?,?,'ok','[]',?,?)`, in.SessionID, in.Input.AgentID, nullableStr(in.Input.Project), nullableStr(in.Input.Goal), now, nullableStr(in.Input.HostSessionID)); err != nil {
 		return nil, fmt.Errorf("storage: insert continuity session: %w", err)
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO session_continuity_bindings(session_id,agent_id,workspace_key,workspace_root,harness_kind,host_session_id,start_key,start_request_hash) VALUES(?,?,?,?,?,?,?,?)`, in.SessionID, in.Input.AgentID, in.Workspace.Key, in.Workspace.Root, in.Input.HarnessKind, in.Input.HostSessionID, in.Input.StartKey, in.RequestHash); err != nil {
@@ -147,7 +166,7 @@ func (s *continuityStore) OpenManaged(ctx context.Context, in continuity.OpenRec
 		return nil, fmt.Errorf("storage: commit managed continuity open: %w", err)
 	}
 	return &continuity.OpenResult{
-		ProtocolVersion: 1, Status: "applied", SessionID: in.SessionID, StartedAt: in.Now,
+		ProtocolVersion: 1, Status: "applied", SessionID: in.SessionID, StartedAt: now,
 		AgentID: in.Input.AgentID, Project: in.Input.Project, WorkspaceKey: in.Workspace.Key, WorkspaceRoot: in.Workspace.Root,
 	}, nil
 }
@@ -162,10 +181,16 @@ func (s *continuityStore) Checkpoint(ctx context.Context, in continuity.Mutation
 		return nil, fmt.Errorf("storage: begin checkpoint: %w", err)
 	}
 	defer tx.Rollback()
+	if s.db.isPostgres() {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "checkpoint:"+in.Input.SessionID); err != nil {
+			return nil, fmt.Errorf("storage: lock checkpoint: %w", err)
+		}
+	}
 	var ended, updated sql.NullTime
 	var revision sql.NullInt64
 	var id, hash sql.NullString
-	err = tx.QueryRowContext(ctx, `SELECT s.ended_at,c.revision,c.last_request_id,c.last_request_hash,c.updated_at FROM sessions s JOIN session_continuity_bindings b ON b.session_id=s.id LEFT JOIN session_checkpoints c ON c.session_id=s.id WHERE s.id=? AND s.agent_id=? AND b.agent_id=? AND b.workspace_key=?`, in.Input.SessionID, in.Input.AgentID, in.Input.AgentID, in.Workspace.Key).Scan(&ended, &revision, &id, &hash, &updated)
+	now := s.db.normalizeTime(in.Now)
+	err = tx.QueryRowContext(ctx, `SELECT s.ended_at,c.revision,c.last_request_id,c.last_request_hash,c.updated_at FROM sessions s JOIN session_continuity_bindings b ON b.session_id=s.id LEFT JOIN session_checkpoints c ON c.session_id=s.id WHERE s.id=? AND s.agent_id=? AND b.agent_id=? AND b.workspace_key=?`+s.db.forUpdateOf("s"), in.Input.SessionID, in.Input.AgentID, in.Input.AgentID, in.Workspace.Key).Scan(&ended, &revision, &id, &hash, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, continuity.ErrUnavailable
 	}
@@ -202,13 +227,13 @@ func (s *continuityStore) Checkpoint(ctx context.Context, in continuity.Mutation
 			payload = string(data)
 			visibility = in.Input.Visibility
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO session_checkpoints(session_id,revision,payload,visibility,updated_at,last_request_id,last_request_hash) VALUES(?,?,?,?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET revision=excluded.revision,payload=excluded.payload,visibility=excluded.visibility,updated_at=excluded.updated_at,last_request_id=excluded.last_request_id,last_request_hash=excluded.last_request_hash`, in.Input.SessionID, current+1, payload, visibility, in.Now, in.Input.RequestID, in.RequestHash)
+		_, err = tx.ExecContext(ctx, `INSERT INTO session_checkpoints(session_id,revision,payload,visibility,updated_at,last_request_id,last_request_hash) VALUES(?,?,?,?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET revision=excluded.revision,payload=excluded.payload,visibility=excluded.visibility,updated_at=excluded.updated_at,last_request_id=excluded.last_request_id,last_request_hash=excluded.last_request_hash`, in.Input.SessionID, current+1, payload, visibility, now, in.Input.RequestID, in.RequestHash)
 		if err != nil {
 			return nil, fmt.Errorf("storage: replace checkpoint: %w", err)
 		}
 		result.Status = "applied"
 		result.Revision = current + 1
-		result.UpdatedAt = in.Now
+		result.UpdatedAt = now
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("storage: commit checkpoint: %w", err)
@@ -274,7 +299,7 @@ func (s *continuityStore) Read(ctx context.Context, in continuity.ReadScope) (*c
 		query += ` AND s.id!=?`
 		args = append(args, in.SessionID)
 		if in.Task != "" {
-			query += ` AND c.payload IS NOT NULL AND json_extract(c.payload,'$.task')=?`
+			query += ` AND c.payload IS NOT NULL AND ` + s.db.jsonTaskPath("c") + `=?`
 			args = append(args, in.Task)
 		}
 	}
@@ -333,7 +358,7 @@ func (s *continuityStore) Read(ctx context.Context, in continuity.ReadScope) (*c
 		var ended, updated sql.NullTime
 		var summary, payload, visibility sql.NullString
 		var revision sql.NullInt64
-		row := tx.QueryRowContext(ctx, `SELECT s.id,s.agent_id,b.harness_kind,s.ended_at,CASE WHEN c.session_id IS NULL THEN substr(CAST(s.summary AS BLOB),1,4099) ELSE NULL END,c.revision,c.payload,c.visibility,c.updated_at FROM sessions s JOIN session_continuity_bindings b ON b.session_id=s.id LEFT JOIN session_checkpoints c ON c.session_id=s.id WHERE s.id=?`, candidate.id)
+		row := tx.QueryRowContext(ctx, `SELECT s.id,s.agent_id,b.harness_kind,s.ended_at,CASE WHEN c.session_id IS NULL THEN `+s.db.boundedSummaryExpr("s")+` ELSE NULL END,c.revision,c.payload,c.visibility,c.updated_at FROM sessions s JOIN session_continuity_bindings b ON b.session_id=s.id LEFT JOIN session_checkpoints c ON c.session_id=s.id WHERE s.id=?`, candidate.id)
 		if err := row.Scan(&source.SessionID, &source.AgentID, &source.HarnessKind, &ended, &summary, &revision, &payload, &visibility, &updated); err != nil {
 			return nil, fmt.Errorf("storage: read continuity window body: %w", err)
 		}
@@ -380,7 +405,7 @@ func boundedSummary(s string, maxBytes int) string {
 
 // HasContinuity reports whether a logical export would omit local continuity state.
 func (d *DB) HasContinuity(ctx context.Context) (bool, error) {
-	var found int
+	var found bool
 	err := d.sql.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM session_continuity_bindings)`).Scan(&found)
-	return found != 0, err
+	return found, err
 }

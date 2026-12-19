@@ -257,8 +257,11 @@ type StatusOptions struct {
 	// Now overrides the comparison clock in tests. Zero means time.Now().
 	Now time.Time
 	// Counter overrides the store probe in tests. Nil uses
-	// StoreCounter{Path: StorePath}.
+	// StoreCounter{Path: StorePath} or CounterForIDs when set.
 	Counter ObservationCounter
+	// CounterForIDs builds a counter for a manifest snapshot, used by
+	// PostgreSQL status reads so the SQLite path is never opened.
+	CounterForIDs func(exportedIDs []string) ObservationCounter
 }
 
 // Status is the read-only projection rendered by `mnemos vault status`.
@@ -334,7 +337,11 @@ func InspectStatus(ctx context.Context, opts StatusOptions) Status {
 	if status.ManifestError == "" {
 		counter := opts.Counter
 		if counter == nil {
-			counter = StoreCounter{Path: opts.StorePath, ExportedIDs: manifest.ObservationIDs}
+			if opts.CounterForIDs != nil {
+				counter = opts.CounterForIDs(manifest.ObservationIDs)
+			} else {
+				counter = StoreCounter{Path: opts.StorePath, ExportedIDs: manifest.ObservationIDs}
+			}
 		}
 		pending, err := counter.CountObservationsSince(ctx, status.LastExportedAt)
 		if err != nil {

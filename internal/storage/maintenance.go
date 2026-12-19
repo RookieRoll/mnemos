@@ -17,7 +17,7 @@ const dbUnixSeconds = "((julianday('now') - 2440587.5) * 86400.0)"
 // MaintenanceStore coordinates deterministic maintenance against one SQLite
 // database. DB owns its connection pool and closes it with the parent DB.
 type MaintenanceStore struct {
-	db *sql.DB
+	db *dbHandle
 }
 
 // Maintenance returns the coordinator store backed by this DB. File-backed
@@ -75,8 +75,8 @@ func (s *MaintenanceStore) TryClaim(ctx context.Context, req maintenance.ClaimRe
 	var decayApplied bool
 	var nowSeconds float64
 	if err := tx.QueryRowContext(claimCtx, `SELECT last_success, owner_token, lease_until,
-		cycle_id, decay_applied, `+dbUnixSeconds+`
-		FROM maintenance_coordinator WHERE singleton = 1`).Scan(
+		cycle_id, decay_applied, `+s.db.unixSecondsExpr()+`
+		FROM maintenance_coordinator WHERE singleton = 1`+s.db.forUpdate()).Scan(
 		&lastSuccess, &ownerToken, &leaseUntil, &cycleID, &decayApplied, &nowSeconds); err != nil {
 		return claimFailure("read maintenance state", err)
 	}
@@ -94,7 +94,7 @@ func (s *MaintenanceStore) TryClaim(ctx context.Context, req maintenance.ClaimRe
 		decayApplied = false
 	}
 	if _, err := tx.ExecContext(claimCtx, `UPDATE maintenance_coordinator
-		SET owner_token = ?, lease_until = `+dbUnixSeconds+` + ?, cycle_id = ?, decay_applied = ?
+		SET owner_token = ?, lease_until = `+s.db.unixSecondsExpr()+` + ?, cycle_id = ?, decay_applied = ?
 		WHERE singleton = 1`, req.OwnerToken, req.LeaseDuration.Seconds(), cycle, decayApplied); err != nil {
 		return claimFailure("claim maintenance cycle", err)
 	}
@@ -130,16 +130,16 @@ func (s *MaintenanceStore) Renew(ctx context.Context, fence maintenance.Fence, l
 		return time.Time{}, fmt.Errorf("storage: begin maintenance renewal: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := checkMaintenanceFence(ctx, tx, fence); err != nil {
+	if err := checkMaintenanceFence(ctx, tx, s.db, fence); err != nil {
 		return time.Time{}, err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE maintenance_coordinator
-		SET lease_until = `+dbUnixSeconds+` + ?
-		WHERE singleton = 1 AND owner_token = ? AND cycle_id = ? AND lease_until > `+dbUnixSeconds,
+		SET lease_until = `+s.db.unixSecondsExpr()+` + ?
+		WHERE singleton = 1 AND owner_token = ? AND cycle_id = ? AND lease_until > `+s.db.unixSecondsExpr(),
 		lease.Seconds(), fence.OwnerToken, fence.CycleID); err != nil {
 		return time.Time{}, fmt.Errorf("storage: update maintenance lease: %w", err)
 	}
-	if err := checkMaintenanceFence(ctx, tx, fence); err != nil {
+	if err := checkMaintenanceFence(ctx, tx, s.db, fence); err != nil {
 		return time.Time{}, err
 	}
 	var until float64
@@ -161,13 +161,13 @@ func (s *MaintenanceStore) Complete(ctx context.Context, fence maintenance.Fence
 		return fmt.Errorf("storage: begin maintenance completion: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := checkMaintenanceFence(ctx, tx, fence); err != nil {
+	if err := checkMaintenanceFence(ctx, tx, s.db, fence); err != nil {
 		return err
 	}
 	res, err := tx.ExecContext(ctx, `UPDATE maintenance_coordinator
-		SET last_success = `+dbUnixSeconds+`, owner_token = NULL, lease_until = NULL,
-		cycle_id = NULL, decay_applied = 0
-		WHERE singleton = 1 AND owner_token = ? AND cycle_id = ? AND lease_until > `+dbUnixSeconds,
+		SET last_success = `+s.db.unixSecondsExpr()+`, owner_token = NULL, lease_until = NULL,
+		cycle_id = NULL, decay_applied = `+s.db.boolFalse()+`
+		WHERE singleton = 1 AND owner_token = ? AND cycle_id = ? AND lease_until > `+s.db.unixSecondsExpr(),
 		fence.OwnerToken, fence.CycleID)
 	if err != nil {
 		return fmt.Errorf("storage: complete maintenance cycle: %w", err)
@@ -192,7 +192,7 @@ func (s *obsStore) PruneFenced(ctx context.Context, fence maintenance.Fence, now
 		return 0, fmt.Errorf("storage: begin fenced prune: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := checkMaintenanceFence(ctx, tx, fence); err != nil {
+	if err := checkMaintenanceFence(ctx, tx, s.db, fence); err != nil {
 		return 0, err
 	}
 	res, err := tx.ExecContext(ctx,
@@ -205,7 +205,7 @@ func (s *obsStore) PruneFenced(ctx context.Context, fence maintenance.Fence, now
 	if err != nil {
 		return 0, fmt.Errorf("storage: fenced prune rows affected: %w", err)
 	}
-	if err := checkMaintenanceFence(ctx, tx, fence); err != nil {
+	if err := checkMaintenanceFence(ctx, tx, s.db, fence); err != nil {
 		return 0, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -222,7 +222,7 @@ func (s *obsStore) DecayImportanceFenced(ctx context.Context, fence maintenance.
 		return 0, fmt.Errorf("storage: begin fenced decay: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := checkMaintenanceFence(ctx, tx, fence); err != nil {
+	if err := checkMaintenanceFence(ctx, tx, s.db, fence); err != nil {
 		return 0, err
 	}
 	var applied bool
@@ -231,7 +231,7 @@ func (s *obsStore) DecayImportanceFenced(ctx context.Context, fence maintenance.
 		return 0, fmt.Errorf("storage: read decay marker: %w", err)
 	}
 	if applied {
-		if err := checkMaintenanceFence(ctx, tx, fence); err != nil {
+		if err := checkMaintenanceFence(ctx, tx, s.db, fence); err != nil {
 			return 0, err
 		}
 		if err := tx.Commit(); err != nil {
@@ -243,7 +243,7 @@ func (s *obsStore) DecayImportanceFenced(ctx context.Context, fence maintenance.
 	if staleDays > 0 && amount > 0 {
 		cutoff := time.Now().UTC().AddDate(0, 0, -staleDays)
 		res, err := tx.ExecContext(ctx, `UPDATE observations
-			SET importance = MAX(1, importance - ?)
+			SET importance = `+s.db.maxScalar("1", "importance - ?")+`
 			WHERE importance > 1 AND pinned = 0
 			AND COALESCE(last_accessed_at, created_at) < ?`, amount, cutoff)
 		if err != nil {
@@ -255,12 +255,12 @@ func (s *obsStore) DecayImportanceFenced(ctx context.Context, fence maintenance.
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE maintenance_coordinator
-		SET decay_applied = 1
-		WHERE singleton = 1 AND owner_token = ? AND cycle_id = ? AND lease_until > `+dbUnixSeconds,
+		SET decay_applied = `+s.db.boolTrue()+`
+		WHERE singleton = 1 AND owner_token = ? AND cycle_id = ? AND lease_until > `+s.db.unixSecondsExpr(),
 		fence.OwnerToken, fence.CycleID); err != nil {
 		return 0, fmt.Errorf("storage: mark fenced decay applied: %w", err)
 	}
-	if err := checkMaintenanceFence(ctx, tx, fence); err != nil {
+	if err := checkMaintenanceFence(ctx, tx, s.db, fence); err != nil {
 		return 0, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -283,10 +283,10 @@ func (s *obsStore) SaveDreamJournalFenced(ctx context.Context, fence maintenance
 		return nil, fmt.Errorf("storage: begin fenced dream journal: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := checkMaintenanceFence(ctx, tx, fence); err != nil {
+	if err := checkMaintenanceFence(ctx, tx, s.db, fence); err != nil {
 		return nil, err
 	}
-	existing, err := scanObs(tx.QueryRowContext(ctx, selectObsSQL+` WHERE id = ?`, fence.CycleID))
+	existing, err := scanObs(tx.QueryRowContext(ctx, s.db.selectObsSQL()+` WHERE id = ?`, fence.CycleID))
 	if err == nil {
 		cycleTag := "dream-cycle:" + fence.CycleID
 		matches := existing.Type == memory.TypeDream
@@ -297,7 +297,7 @@ func (s *obsStore) SaveDreamJournalFenced(ctx context.Context, fence maintenance
 		if !matches || !hasCycleTag {
 			return nil, fmt.Errorf("storage: dream journal ID %q belongs to another observation: %w", fence.CycleID, memory.ErrConflict)
 		}
-		if err := checkMaintenanceFence(ctx, tx, fence); err != nil {
+		if err := checkMaintenanceFence(ctx, tx, s.db, fence); err != nil {
 			return nil, err
 		}
 		if err := tx.Commit(); err != nil {
@@ -308,10 +308,10 @@ func (s *obsStore) SaveDreamJournalFenced(ctx context.Context, fence maintenance
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("storage: read dream journal cycle: %w", err)
 	}
-	if err := writeObservationTx(ctx, tx, o); err != nil {
+	if err := writeObservationTx(ctx, tx, s.db, o); err != nil {
 		return nil, fmt.Errorf("storage: insert dream journal: %w", err)
 	}
-	if err := checkMaintenanceFence(ctx, tx, fence); err != nil {
+	if err := checkMaintenanceFence(ctx, tx, s.db, fence); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -322,20 +322,19 @@ func (s *obsStore) SaveDreamJournalFenced(ctx context.Context, fence maintenance
 
 var _ memory.FencedJournalStore = (*obsStore)(nil)
 
-func checkMaintenanceFence(ctx context.Context, tx *sql.Tx, fence maintenance.Fence) error {
+func checkMaintenanceFence(ctx context.Context, tx *sql.Tx, d *dbHandle, fence maintenance.Fence) error {
 	if fence.OwnerToken == "" || fence.CycleID == "" {
 		return maintenance.ErrFenceLost
 	}
-	var owned bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM maintenance_coordinator
-		WHERE singleton = 1 AND owner_token = ? AND cycle_id = ? AND lease_until > `+dbUnixSeconds+`
-	)`, fence.OwnerToken, fence.CycleID).Scan(&owned)
+	var owned int
+	err := tx.QueryRowContext(ctx, `SELECT 1 FROM maintenance_coordinator
+		WHERE singleton = 1 AND owner_token = ? AND cycle_id = ? AND lease_until > `+d.unixSecondsExpr()+d.forUpdate(),
+		fence.OwnerToken, fence.CycleID).Scan(&owned)
+	if errors.Is(err, sql.ErrNoRows) {
+		return maintenance.ErrFenceLost
+	}
 	if err != nil {
 		return fmt.Errorf("storage: check maintenance fence: %w", err)
-	}
-	if !owned {
-		return maintenance.ErrFenceLost
 	}
 	return nil
 }

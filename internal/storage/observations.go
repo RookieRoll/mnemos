@@ -26,7 +26,7 @@ func (d *DB) FencedObservations() memory.FencedMaintenance {
 // obsStore carries the database path next to the handle because Stats reports
 // the on-disk size, which is a filesystem fact rather than a SQL one.
 type obsStore struct {
-	db   *sql.DB
+	db   *dbHandle
 	path string
 }
 
@@ -40,14 +40,6 @@ const obsColumns = `
 	embedding, embedding_model, last_exported_at,
 	source_kind, trust_tier, derived_from,
 	pinned, topic_key, content_hash_normalized`
-
-const evidenceProjection = `COALESCE((SELECT json_group_array(json_object('key', e.evidence_key, 'locator', e.locator, 'relation', e.relation, 'revision', e.revision, 'selector', e.selector, 'fingerprint', e.fingerprint, 'status', e.status, 'checked_at', e.checked_at)) FROM (SELECT * FROM observation_evidence ORDER BY evidence_key) e WHERE e.observation_id = %s.id), '[]')`
-
-const selectObsSQL = `SELECT ` + obsColumns + `, COALESCE((SELECT json_group_array(json_object('key', e.evidence_key, 'locator', e.locator, 'relation', e.relation, 'revision', e.revision, 'selector', e.selector, 'fingerprint', e.fingerprint, 'status', e.status, 'checked_at', e.checked_at)) FROM (SELECT * FROM observation_evidence ORDER BY evidence_key) e WHERE e.observation_id = observations.id), '[]') FROM observations`
-
-func observationProjection(alias string) string {
-	return prefixed(alias, obsColumns) + ", " + fmt.Sprintf(evidenceProjection, alias)
-}
 
 func liveObsSQL(alias string) string {
 	prefix := ""
@@ -80,7 +72,7 @@ func (s *obsStore) Restore(ctx context.Context, o *memory.Observation) (bool, er
 // holds a cursor open across a second query, which would deadlock the
 // single-connection pool. Used by the fidelity export path.
 func (s *obsStore) Export(ctx context.Context) ([]memory.Observation, error) {
-	rows, err := s.db.QueryContext(ctx, selectObsSQL+` ORDER BY created_at ASC`)
+	rows, err := s.db.QueryContext(ctx, s.db.selectObsSQL()+` ORDER BY created_at ASC`)
 	if err != nil {
 		return nil, fmt.Errorf("export observations: %w", err)
 	}
@@ -89,7 +81,7 @@ func (s *obsStore) Export(ctx context.Context) ([]memory.Observation, error) {
 }
 
 func (s *obsStore) Get(ctx context.Context, id string) (*memory.Observation, error) {
-	row := s.db.QueryRowContext(ctx, selectObsSQL+` WHERE id = ?`, id)
+	row := s.db.QueryRowContext(ctx, s.db.selectObsSQL()+` WHERE id = ?`, id)
 	o, err := scanObs(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -105,7 +97,7 @@ func (s *obsStore) Get(ctx context.Context, id string) (*memory.Observation, err
 
 // GetUntracked reads one observation without changing access metadata.
 func (s *obsStore) GetUntracked(ctx context.Context, id string) (*memory.Observation, error) {
-	o, err := scanObs(s.db.QueryRowContext(ctx, selectObsSQL+` WHERE id = ?`, id))
+	o, err := scanObs(s.db.QueryRowContext(ctx, s.db.selectObsSQL()+` WHERE id = ?`, id))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, memory.ErrNotFound
@@ -361,10 +353,13 @@ func (s *obsStore) Search(ctx context.Context, in memory.SearchInput) ([]memory.
 	if strings.TrimSpace(in.Query) == "" {
 		return nil, fmt.Errorf("search: query is required")
 	}
+	if s.db.isPostgres() {
+		return s.searchPostgres(ctx, in, limit, asOf)
+	}
 
 	args := []any{ftsEscape(in.Query)}
 	var sb strings.Builder
-	sb.WriteString(`SELECT ` + observationProjection("o") + `,
+	sb.WriteString(`SELECT ` + s.db.observationProjection("o") + `,
 	       bm25(observations_fts) AS score,
 	       snippet(observations_fts, 1, '', '', '…', 16) AS snip
 	  FROM observations_fts
@@ -418,8 +413,8 @@ func (s *obsStore) Search(ctx context.Context, in memory.SearchInput) ([]memory.
 		sb.WriteString(` AND o.trust_tier != 'raw'`)
 	}
 	for _, tag := range in.Tags {
-		sb.WriteString(` AND o.tags LIKE ?`)
-		args = append(args, "%"+jsonQuote(tag)+"%")
+		sb.WriteString(` AND ` + s.db.tagExistsPredicate("o"))
+		args = append(args, tag)
 	}
 
 	sb.WriteString(` ORDER BY score LIMIT ?`)
@@ -451,9 +446,9 @@ func (s *obsStore) Search(ctx context.Context, in memory.SearchInput) ([]memory.
 }
 
 func (s *obsStore) Link(ctx context.Context, sourceID, targetID string, linkType memory.LinkType) error {
-	_, err := s.db.ExecContext(ctx, `
+	_, err := s.db.ExecContext(ctx, s.db.insertIgnoreSQL(`
 		INSERT OR IGNORE INTO observation_links(source_id, target_id, link_type)
-		VALUES (?, ?, ?)`, sourceID, targetID, string(linkType))
+		VALUES (?, ?, ?)`), sourceID, targetID, string(linkType))
 	if err != nil {
 		return fmt.Errorf("link: %w", err)
 	}
@@ -523,7 +518,7 @@ func (s *obsStore) ListPinned(ctx context.Context, agentID, project string, limi
 		limit = 50
 	}
 	now := time.Now().UTC()
-	query := selectObsSQL + ` WHERE pinned = 1 AND trust_tier != 'raw' AND ` + liveObsSQL("")
+	query := s.db.selectObsSQL() + ` WHERE pinned = 1 AND trust_tier != 'raw' AND ` + liveObsSQL("")
 	args := []any{now, now}
 	if agentID != "" {
 		query += ` AND agent_id = ?`
@@ -558,7 +553,7 @@ func (s *obsStore) ListByTrustTier(ctx context.Context, agentID string, tier mem
 	}
 	now := time.Now().UTC()
 	args := []any{string(tier), now, now}
-	query := selectObsSQL + ` WHERE trust_tier = ? AND ` + liveObsSQL("")
+	query := s.db.selectObsSQL() + ` WHERE trust_tier = ? AND ` + liveObsSQL("")
 	if agentID != "" {
 		query += ` AND agent_id = ?`
 		args = append(args, agentID)
@@ -611,7 +606,7 @@ func (s *obsStore) Stats(ctx context.Context) (memory.Stats, error) {
 	}
 	st.TopTags = collectTopTags(ctx, s.db)
 	st.RecentSessions = collectRecentSessions(ctx, s.db, 5)
-	st.StorageBytes = databaseStorageBytes(s.path)
+	st.StorageBytes = s.db.storageBytes(ctx)
 	return st, nil
 }
 
@@ -619,8 +614,11 @@ func (s *obsStore) ListByTitleSimilarity(ctx context.Context, agentID, title str
 	if limit <= 0 {
 		limit = 10
 	}
+	if s.db.isPostgres() {
+		return s.listByTitleSimilarityPostgres(ctx, agentID, title, limit)
+	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT `+observationProjection("o")+`
+		SELECT `+s.db.observationProjection("o")+`
 		  FROM observations o
 		  JOIN observations_fts fts ON fts.rowid = o.rowid
 		 WHERE o.agent_id = ? AND observations_fts MATCH ?
@@ -643,7 +641,7 @@ func (s *obsStore) DecayImportance(ctx context.Context, staleDays int, amount in
 	cutoff := time.Now().UTC().AddDate(0, 0, -staleDays)
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE observations
-		   SET importance = MAX(1, importance - ?)
+		   SET importance = `+s.db.maxScalar("1", "importance - ?")+`
 		 WHERE importance > 1
 		   AND pinned = 0
 		   AND COALESCE(last_accessed_at, created_at) < ?`,
@@ -660,7 +658,7 @@ func (s *obsStore) FindByContentHash(ctx context.Context, agentID, project, hash
 		return nil, nil
 	}
 	args := []any{nullableStr(agentID), hash}
-	query := selectObsSQL + ` WHERE agent_id = COALESCE(?, agent_id) AND content_hash = ? AND COALESCE(topic_key,'') = '' AND NOT EXISTS (SELECT 1 FROM observation_evidence e WHERE e.observation_id = observations.id)`
+	query := s.db.selectObsSQL() + ` WHERE agent_id = COALESCE(?, agent_id) AND content_hash = ? AND COALESCE(topic_key,'') = '' AND NOT EXISTS (SELECT 1 FROM observation_evidence e WHERE e.observation_id = observations.id)`
 	if project != "" {
 		query += ` AND project = ?`
 		args = append(args, project)
@@ -684,7 +682,7 @@ func (s *obsStore) ListBySession(ctx context.Context, sessionID string) ([]memor
 	// Replay needs this so it can flag which session-observations were
 	// superseded after the fact.
 	rows, err := s.db.QueryContext(ctx,
-		selectObsSQL+` WHERE session_id = ? ORDER BY created_at ASC`, sessionID)
+		s.db.selectObsSQL()+` WHERE session_id = ? ORDER BY created_at ASC`, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("list by session: %w", err)
 	}
@@ -698,7 +696,7 @@ func (s *obsStore) ListByProject(ctx context.Context, agentID, project string, o
 	}
 	now := time.Now().UTC()
 	args := []any{now, now}
-	query := selectObsSQL + ` WHERE ` + liveObsSQL("")
+	query := s.db.selectObsSQL() + ` WHERE ` + liveObsSQL("")
 	if project != "" {
 		query += ` AND project = ?`
 		args = append(args, project)
@@ -742,7 +740,7 @@ func (s *obsStore) ListMissingEmbeddings(ctx context.Context, limit int) ([]memo
 	}
 	now := time.Now().UTC()
 	rows, err := s.db.QueryContext(ctx,
-		selectObsSQL+` WHERE embedding IS NULL AND `+liveObsSQL("")+` ORDER BY created_at DESC LIMIT ?`,
+		s.db.selectObsSQL()+` WHERE embedding IS NULL AND `+liveObsSQL("")+` ORDER BY created_at DESC LIMIT ?`,
 		now, now, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list missing embeddings: %w", err)
@@ -766,7 +764,7 @@ func (s *obsStore) ListEmbeddings(ctx context.Context, in memory.SearchInput) ([
 		asOf = time.Now().UTC()
 	}
 	var sb strings.Builder
-	sb.WriteString(selectObsSQL + ` WHERE embedding IS NOT NULL`)
+	sb.WriteString(s.db.selectObsSQL() + ` WHERE embedding IS NOT NULL`)
 	args := []any{}
 	if sharedReadEnabled(ctx, in.Project, in.AgentID, in.IncludeRaw, in.IncludeStale, in.AsOf) {
 		sb.WriteString(` AND project = ? AND (agent_id = ? OR `)
@@ -808,8 +806,8 @@ func (s *obsStore) ListEmbeddings(ctx context.Context, in memory.SearchInput) ([
 		sb.WriteString(` AND trust_tier != 'raw'`)
 	}
 	for _, tag := range in.Tags {
-		sb.WriteString(` AND tags LIKE ?`)
-		args = append(args, "%"+jsonQuote(tag)+"%")
+		sb.WriteString(` AND ` + s.db.tagExistsPredicate(""))
+		args = append(args, tag)
 	}
 	sb.WriteString(` ORDER BY created_at DESC, id`)
 
@@ -852,7 +850,7 @@ func (s *obsStore) ListNeighborsForSearch(ctx context.Context, ids []string, in 
 	ph := placeholders(len(ids))
 	var query strings.Builder
 	query.WriteString(`
-		SELECT e.parent_id, ` + observationProjection("o") + `
+		SELECT e.parent_id, ` + s.db.observationProjection("o") + `
 		  FROM (
 		        SELECT l.source_id AS parent_id, l.target_id AS nb_id
 		          FROM observation_links l
@@ -863,11 +861,11 @@ func (s *obsStore) ListNeighborsForSearch(ctx context.Context, ids []string, in 
 		         WHERE l.link_type = ? AND l.target_id IN (` + ph + `)
 		        UNION
 		        SELECT c.id, je.value
-		          FROM observations c, json_each(c.derived_from) je
+		          FROM observations c, ` + s.db.derivedFromElem("c") + `
 		         WHERE c.id IN (` + ph + `)
 		        UNION
 		        SELECT je.value, d.id
-		          FROM observations d, json_each(d.derived_from) je
+		          FROM observations d, ` + s.db.derivedFromElem("d") + `
 		         WHERE je.value IN (` + ph + `)
 		       ) e
 		  JOIN observations o ON o.id = e.nb_id
@@ -889,7 +887,7 @@ func (s *obsStore) ListNeighborsForSearch(ctx context.Context, ids []string, in 
 	}
 	args = appendSearchScopePredicate(&query, args, "o", ctx, in, at)
 	args = appendGraphValidityPredicate(&query, args, "o", in, at)
-	args = appendNeighborSearchPredicate(&query, args, "o", in)
+	args = appendNeighborSearchPredicate(&query, args, s.db, "o", in)
 	query.WriteString(`
 		 ORDER BY e.parent_id, o.created_at, o.id`)
 
@@ -942,7 +940,7 @@ func (s *obsStore) ListContradictorsForSearch(ctx context.Context, ids []string,
 	ph := placeholders(len(ids))
 	var query strings.Builder
 	query.WriteString(`
-		SELECT e.candidate_id, ` + observationProjection("o") + `
+		SELECT e.candidate_id, ` + s.db.observationProjection("o") + `
 		  FROM (
 		        SELECT source_id AS candidate_id, target_id AS other_id
 		          FROM observation_links
@@ -1158,8 +1156,12 @@ func coalesceSliceStr(s []string) []string {
 	return s
 }
 
-func collectTopTags(ctx context.Context, db *sql.DB) []memory.TagCount {
-	rows, err := db.QueryContext(ctx, `SELECT tags FROM observations WHERE tags <> '[]'`)
+func collectTopTags(ctx context.Context, db *dbHandle) []memory.TagCount {
+	tagFilter := `tags <> '[]'`
+	if db.isPostgres() {
+		tagFilter = `tags <> '[]'::jsonb`
+	}
+	rows, err := db.QueryContext(ctx, `SELECT tags FROM observations WHERE `+tagFilter)
 	if err != nil {
 		return nil
 	}
@@ -1197,7 +1199,7 @@ func collectTopTags(ctx context.Context, db *sql.DB) []memory.TagCount {
 	return out
 }
 
-func collectRecentSessions(ctx context.Context, db *sql.DB, limit int) []memory.RecentSession {
+func collectRecentSessions(ctx context.Context, db *dbHandle, limit int) []memory.RecentSession {
 	rows, err := db.QueryContext(ctx,
 		`SELECT id, project, goal, started_at, ended_at
 		   FROM sessions ORDER BY started_at DESC LIMIT ?`, limit)

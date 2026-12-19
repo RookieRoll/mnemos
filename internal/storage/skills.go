@@ -18,7 +18,7 @@ import (
 // Skills returns the skill store backed by this DB.
 func (d *DB) Skills() skills.Store { return &skillStore{db: d.sql} }
 
-type skillStore struct{ db *sql.DB }
+type skillStore struct{ db *dbHandle }
 
 func (s *skillStore) Upsert(ctx context.Context, in skills.SaveInput) (*skills.Skill, error) {
 	return s.upsert(ctx, nil, in)
@@ -55,8 +55,13 @@ func (s *skillStore) upsert(ctx context.Context, fence *maintenance.Fence, in sk
 		return nil, fmt.Errorf("begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if s.db.isPostgres() {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "skill:"+agent+"\x1f"+in.Name); err != nil {
+			return nil, fmt.Errorf("lock skill upsert: %w", err)
+		}
+	}
 	if fence != nil {
-		if err := checkMaintenanceFence(ctx, tx, *fence); err != nil {
+		if err := checkMaintenanceFence(ctx, tx, s.db, *fence); err != nil {
 			return nil, err
 		}
 	}
@@ -88,7 +93,7 @@ func (s *skillStore) upsert(ctx context.Context, fence *maintenance.Fence, in sk
 			return nil, fmt.Errorf("insert skill: %w", err)
 		}
 		if fence != nil {
-			if err := checkMaintenanceFence(ctx, tx, *fence); err != nil {
+			if err := checkMaintenanceFence(ctx, tx, s.db, *fence); err != nil {
 				return nil, err
 			}
 		}
@@ -107,7 +112,7 @@ func (s *skillStore) upsert(ctx context.Context, fence *maintenance.Fence, in sk
 			return nil, fmt.Errorf("update skill: %w", err)
 		}
 		if fence != nil {
-			if err := checkMaintenanceFence(ctx, tx, *fence); err != nil {
+			if err := checkMaintenanceFence(ctx, tx, s.db, *fence); err != nil {
 				return nil, err
 			}
 		}
@@ -154,7 +159,7 @@ func (s *skillStore) Merge(ctx context.Context, in skills.MergeWriteInput) (*ski
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	keeper, err := scanSkill(tx.QueryRowContext(ctx, selectSkillSQL+` WHERE id = ?`, in.KeeperID))
+	keeper, err := scanSkill(tx.QueryRowContext(ctx, selectSkillSQL+` WHERE id = ?`+s.db.forUpdate(), in.KeeperID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("storage: merge skills: keeper %q gone: %w", in.KeeperID, skills.ErrMergeConflict)
 	}
@@ -291,11 +296,11 @@ func (s *skillStore) Restore(ctx context.Context, sk *skills.Skill) (bool, error
 	if err != nil {
 		return false, fmt.Errorf("marshal sources: %w", err)
 	}
-	res, err := s.db.ExecContext(ctx, `
+	res, err := s.db.ExecContext(ctx, s.db.insertIgnoreSQL(`
 		INSERT OR IGNORE INTO skills
 			(id, agent_id, name, description, procedure, pitfalls, tags, source_sessions,
 			 use_count, success_count, effectiveness, version, created_at, updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`),
 		sk.ID, agent, sk.Name, sk.Description, sk.Procedure,
 		nullableStr(sk.Pitfalls), string(tags), string(sources),
 		sk.UseCount, sk.SuccessCount, sk.Effectiveness, version,
@@ -340,8 +345,54 @@ func (s *skillStore) Match(ctx context.Context, in skills.MatchInput) ([]skills.
 		in.Project = project
 	}
 
-	args := []any{ftsEscape(in.Query)}
-	q := `
+	var q string
+	var args []any
+	if s.db.isPostgres() {
+		tokens := pgTokens(in.Query)
+		if len(tokens) == 0 {
+			return nil, nil
+		}
+		var scoreParts, matchParts []string
+		for _, tok := range tokens {
+			pat := "%" + escapeLike(tok) + "%"
+			scoreParts = append(scoreParts, `(CASE WHEN s.name ILIKE ? ESCAPE '\' THEN 6.0 ELSE 0 END + CASE WHEN s.description ILIKE ? ESCAPE '\' THEN 3.0 ELSE 0 END + CASE WHEN s.procedure ILIKE ? ESCAPE '\' THEN 2.0 ELSE 0 END + CASE WHEN s.tags::text ILIKE ? ESCAPE '\' THEN 1.0 ELSE 0 END)`)
+			args = append(args, pat, pat, pat, pat)
+		}
+		tsq := pgTSQuery(tokens)
+		if tsq != "" {
+			scoreParts = append(scoreParts, `ts_rank_cd(s.search_vector, to_tsquery('simple', ?)) * 3.0`)
+			args = append(args, tsq)
+		}
+		for _, tok := range tokens {
+			pat := "%" + escapeLike(tok) + "%"
+			matchParts = append(matchParts, `(s.name ILIKE ? ESCAPE '\' OR s.description ILIKE ? ESCAPE '\' OR s.procedure ILIKE ? ESCAPE '\' OR s.tags::text ILIKE ? ESCAPE '\')`)
+			args = append(args, pat, pat, pat, pat)
+		}
+		if tsq != "" {
+			matchParts = append(matchParts, `s.search_vector @@ to_tsquery('simple', ?)`)
+			args = append(args, tsq)
+		}
+		q = `
+		SELECT s.id, s.agent_id, s.name, s.description, s.procedure,
+		       s.pitfalls, s.tags, s.source_sessions,
+		       s.use_count, s.success_count, s.effectiveness, s.version,
+		       s.created_at, s.updated_at,
+		       -(` + strings.Join(scoreParts, " + ") + `) AS score
+		  FROM skills s
+		 WHERE (` + strings.Join(matchParts, " OR ") + `)`
+		if in.AgentID != "" {
+			q += ` AND s.agent_id = ?`
+			args = append(args, in.AgentID)
+		}
+		if in.Project != "" {
+			q += ` AND ` + s.db.skillProjectSubquery("s") + ` = ?`
+			args = append(args, "project:"+in.Project)
+		}
+		q += ` ORDER BY score ASC LIMIT ?`
+		args = append(args, limit)
+	} else {
+		args = []any{ftsEscape(in.Query)}
+		q = `
 		SELECT s.id, s.agent_id, s.name, s.description, s.procedure,
 		       s.pitfalls, s.tags, s.source_sessions,
 		       s.use_count, s.success_count, s.effectiveness, s.version,
@@ -350,16 +401,17 @@ func (s *skillStore) Match(ctx context.Context, in skills.MatchInput) ([]skills.
 		  FROM skills_fts
 		  JOIN skills s ON s.rowid = skills_fts.rowid
 		 WHERE skills_fts MATCH ?`
-	if in.AgentID != "" {
-		q += ` AND s.agent_id = ?`
-		args = append(args, in.AgentID)
+		if in.AgentID != "" {
+			q += ` AND s.agent_id = ?`
+			args = append(args, in.AgentID)
+		}
+		if in.Project != "" {
+			q += ` AND ` + s.db.skillProjectSubquery("s") + ` = ?`
+			args = append(args, "project:"+in.Project)
+		}
+		q += ` ORDER BY score LIMIT ?`
+		args = append(args, limit)
 	}
-	if in.Project != "" {
-		q += ` AND (SELECT je.value FROM json_each(s.tags) je WHERE substr(je.value, 1, 8) = 'project:' ORDER BY je.key LIMIT 1) = ?`
-		args = append(args, "project:"+in.Project)
-	}
-	q += ` ORDER BY score LIMIT ?`
-	args = append(args, limit)
 
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -425,11 +477,15 @@ func (s *skillStore) RecordUse(ctx context.Context, in skills.FeedbackInput) err
 	if in.Success {
 		delta = 1
 	}
+	realType := "REAL"
+	if s.db.isPostgres() {
+		realType = "DOUBLE PRECISION"
+	}
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE skills
 		   SET use_count     = use_count + 1,
 		       success_count = success_count + ?,
-		       effectiveness = CAST(success_count + ? AS REAL) / (use_count + 1),
+		       effectiveness = CAST(success_count + ? AS `+realType+`) / (use_count + 1),
 		       updated_at    = CURRENT_TIMESTAMP
 		 WHERE id = ?`, delta, delta, in.ID)
 	if err != nil {

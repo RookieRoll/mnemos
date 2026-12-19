@@ -81,7 +81,7 @@ func canonicalWorkspaceKey(ctx context.Context, cwd string) (string, error) {
 }
 
 func openHostScopeDeps(ctx context.Context, cfg config.Config) (*storage.DB, *session.Service, error) {
-	db, err := storage.Open(ctx, cfg.Storage.Path)
+	db, err := openStorageDB(ctx, cfg)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open storage: %w", err)
 	}

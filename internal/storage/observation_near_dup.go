@@ -76,13 +76,13 @@ func nearDupEligible(o *memory.Observation) bool {
 // session/title rule, whose index is (session_id, title, created_at). Both are
 // inclusive at the cutoff: a candidate touched exactly one window ago still
 // merges.
-func resolveNearDupTx(ctx context.Context, tx *sql.Tx, o *memory.Observation, window time.Duration, now time.Time) (*nearDupHit, error) {
+func resolveNearDupTx(ctx context.Context, tx *sql.Tx, d *dbHandle, o *memory.Observation, window time.Duration, now time.Time) (*nearDupHit, error) {
 	if window <= 0 || !nearDupEligible(o) || !o.ValidFrom.Equal(o.CreatedAt) || o.ValidUntil != nil {
 		return nil, nil
 	}
 	cutoff := now.UTC().Add(-window)
 	if o.ContentHashNormalized != "" {
-		survivor, err := nearDupByNormalizedHashTx(ctx, tx, o, cutoff, now)
+		survivor, err := nearDupByNormalizedHashTx(ctx, tx, d, o, cutoff, now)
 		if err != nil {
 			return nil, err
 		}
@@ -91,7 +91,7 @@ func resolveNearDupTx(ctx context.Context, tx *sql.Tx, o *memory.Observation, wi
 		}
 	}
 	if o.SessionID != "" && o.Title != "" {
-		survivor, err := nearDupBySessionTitleTx(ctx, tx, o, cutoff, now)
+		survivor, err := nearDupBySessionTitleTx(ctx, tx, d, o, cutoff, now)
 		if err != nil {
 			return nil, err
 		}
@@ -109,13 +109,13 @@ func resolveNearDupTx(ctx context.Context, tx *sql.Tx, o *memory.Observation, wi
 // respects: topics group assertions, projects separate scopes, and trust tiers
 // are the quarantine boundary — folding curated content into a raw survivor (or
 // the reverse) would move an assertion across that boundary silently.
-func nearDupByNormalizedHashTx(ctx context.Context, tx *sql.Tx, o *memory.Observation, cutoff, now time.Time) (*memory.Observation, error) {
-	rows, err := tx.QueryContext(ctx, selectObsSQL+` WHERE agent_id = ?
+func nearDupByNormalizedHashTx(ctx context.Context, tx *sql.Tx, d *dbHandle, o *memory.Observation, cutoff, now time.Time) (*memory.Observation, error) {
+	rows, err := tx.QueryContext(ctx, d.selectObsSQL()+` WHERE agent_id = ?
 		   AND COALESCE(project, '') = ?
 		   AND COALESCE(topic_key, '') = ?
 		   AND trust_tier = ?
 		   AND obs_type = ? AND pinned = ?
-		   AND expires_at IS ?
+		   AND `+d.nullSafeEq("expires_at")+`
 		   AND content_hash_normalized = ?
 		   AND `+nearDupLivePredicate+`
 		   AND COALESCE(last_accessed_at, created_at) >= ?
@@ -161,15 +161,15 @@ func firstNormalizedObs(rows *sql.Rows, content, what string) (*memory.Observati
 // a survivor by any route. The content-hash rule excludes those rows on its own
 // (NULL never equals a digest); this guard gives the session/title rule — which
 // never looks at the key — the same guarantee.
-func nearDupBySessionTitleTx(ctx context.Context, tx *sql.Tx, o *memory.Observation, cutoff, now time.Time) (*memory.Observation, error) {
-	rows, err := tx.QueryContext(ctx, selectObsSQL+` WHERE session_id = ?
+func nearDupBySessionTitleTx(ctx context.Context, tx *sql.Tx, d *dbHandle, o *memory.Observation, cutoff, now time.Time) (*memory.Observation, error) {
+	rows, err := tx.QueryContext(ctx, d.selectObsSQL()+` WHERE session_id = ?
 		   AND title = ?
 		   AND agent_id = ?
 		   AND COALESCE(project, '') = ?
 		   AND COALESCE(topic_key, '') = ?
 		   AND trust_tier = ?
 		   AND obs_type = ? AND pinned = ?
-		   AND expires_at IS ?
+		   AND `+d.nullSafeEq("expires_at")+`
 		   AND content_hash_normalized IS NOT NULL
 		   AND `+nearDupLivePredicate+`
 		   AND created_at >= ?
@@ -225,17 +225,17 @@ func numericTokens(content string) []string {
 // so the save proceeds and the result names the candidate. The probe runs only
 // on the miss path, so the cost is one index lookup on a save that already
 // looked twice.
-func nearDupOutsideWindowTx(ctx context.Context, tx *sql.Tx, o *memory.Observation, window time.Duration, now time.Time) (*memory.Observation, error) {
+func nearDupOutsideWindowTx(ctx context.Context, tx *sql.Tx, d *dbHandle, o *memory.Observation, window time.Duration, now time.Time) (*memory.Observation, error) {
 	if window <= 0 || o.ContentHashNormalized == "" || !nearDupEligible(o) {
 		return nil, nil
 	}
 	cutoff := now.UTC().Add(-window)
-	rows, err := tx.QueryContext(ctx, selectObsSQL+` WHERE agent_id = ?
+	rows, err := tx.QueryContext(ctx, d.selectObsSQL()+` WHERE agent_id = ?
 		   AND COALESCE(project, '') = ?
 		   AND COALESCE(topic_key, '') = ?
 		   AND trust_tier = ?
 		   AND obs_type = ? AND pinned = ?
-		   AND expires_at IS ?
+		   AND `+d.nullSafeEq("expires_at")+`
 		   AND content_hash_normalized = ?
 		   AND `+nearDupLivePredicate+`
 		   AND COALESCE(last_accessed_at, created_at) < ?

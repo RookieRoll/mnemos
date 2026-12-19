@@ -40,7 +40,7 @@ func loadDeps(ctx context.Context) (*deps, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load config: %w", err)
 	}
-	db, err := storage.Open(ctx, cfg.Storage.Path)
+	db, err := openStorageDB(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("open storage: %w", err)
 	}
@@ -181,7 +181,7 @@ func runStats(ctx context.Context, args []string) error {
 	// storage_bytes comes from the typed stats value, the same number the MCP
 	// stats surfaces render, so the CLI cannot disagree with them by stat'ing
 	// a different file set.
-	fmt.Printf("database:          %s (%d bytes)\n", d.cfg.Storage.Path, st.StorageBytes)
+	fmt.Printf("database:          %s (%d bytes)\n", storageLocation(d.cfg), st.StorageBytes)
 	fmt.Printf("observations:      %d (%d live)\n", st.Observations, st.LiveObservations)
 	fmt.Printf("sessions:          %d\n", st.Sessions)
 	// The backlog line is one session-service read (session.Service.OpenBacklog)
@@ -699,14 +699,14 @@ func runDoctor(ctx context.Context, args []string) error {
 	check(true, "config: %s", config.PathFromContext(ctx))
 	opts := installerOptions(cfg)
 
-	db, err := storage.Open(ctx, cfg.Storage.Path)
+	db, err := openStorageDB(ctx, cfg)
 	if err != nil {
 		check(false, "storage open: %v", err)
 		return fmt.Errorf("doctor: %w", err)
 	}
 	defer db.Close()
 	st, _ := db.Observations().Stats(ctx)
-	check(true, "storage: %s (%d observations)", cfg.Storage.Path, st.Observations)
+	check(true, "storage: %s (%d observations)", storageLocation(cfg), st.Observations)
 
 	targets := installer.DetectTargets(opts)
 	if len(targets) == 0 {
