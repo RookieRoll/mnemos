@@ -130,8 +130,8 @@ func appendNeighborSearchPredicate(sb *strings.Builder, args []any, alias string
 		args = append(args, in.MinImportance)
 	}
 	for _, tag := range in.Tags {
-		sb.WriteString(" AND " + prefix + "tags LIKE ?")
-		args = append(args, "%"+jsonQuote(tag)+"%")
+		sb.WriteString(" AND EXISTS (SELECT 1 FROM json_each(" + prefix + "tags) je WHERE je.value = ?)")
+		args = append(args, tag)
 	}
 	return args
 }
