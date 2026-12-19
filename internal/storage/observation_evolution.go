@@ -200,7 +200,7 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 		}
 	}
 	o := in.Observation
-	if err := lockObservationDedupScope(ctx, tx, s.db, o.AgentID, o.Project, o.ContentHash, o.TopicKey); err != nil {
+	if err := lockObservationDedupScope(ctx, tx, s.db, o.AgentID, o.Project, o.TopicKey); err != nil {
 		return nil, err
 	}
 	// nearDupHint is set when a normalized-identical observation exists outside
@@ -311,12 +311,15 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 }
 
 // lockObservationDedupScope serializes the check-then-insert exact/near dedup
-// path for one fact scope on PostgreSQL. SQLite already serializes writers.
-func lockObservationDedupScope(ctx context.Context, tx *sql.Tx, d *dbHandle, agent, project, contentHash, topicKey string) error {
+// path on PostgreSQL. The common scope of all dedup rules (exact content hash,
+// normalized content hash and session/title) is agent+project+topic, so locking
+// it also orders waiters after the prior commit before their probes run.
+// SQLite already serializes writers.
+func lockObservationDedupScope(ctx context.Context, tx *sql.Tx, d *dbHandle, agent, project, topicKey string) error {
 	if d == nil || !d.isPostgres() {
 		return nil
 	}
-	key := agent + "\x1f" + project + "\x1f" + contentHash + "\x1f" + topicKey
+	key := "obs-dedup\x1f" + agent + "\x1f" + project + "\x1f" + topicKey
 	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, key); err != nil {
 		return fmt.Errorf("storage: lock observation dedup scope: %w", err)
 	}

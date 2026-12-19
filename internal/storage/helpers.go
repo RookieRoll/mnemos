@@ -47,19 +47,59 @@ func jsonQuote(s string) string {
 	return b.String()
 }
 
-// literalLikePatterns returns escaped LIKE patterns for query tokens that
-// carry literal LIKE metacharacters. SQLite FTS tokenizes those characters
-// away, so callers AND these substring predicates to keep e.g. 100% from
-// matching 100 and a_b from matching ab.
-func literalLikePatterns(query string) []string {
-	var out []string
-	for _, tok := range pgTokens(query) {
-		tok = strings.Trim(tok, "?,.;!")
-		if tok != "" && strings.ContainsAny(tok, `%_\`) {
-			out = append(out, "%"+escapeLike(tok)+"%")
+func rawQueryTerms(q string) []string {
+	return strings.FieldsFunc(q, func(r rune) bool {
+		return r == ' ' || r == '\t' || r == '\n'
+	})
+}
+
+func stripFtsOperators(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case '"', '(', ')', ':', '*':
+			return -1
 		}
+		return r
+	}, s)
+}
+
+// sqliteLiteralFilter keeps the original token-level OR: plain tokens use an
+// FTS branch, while each literal token (% _ \) is constrained only by its own
+// substring branch. SQLite FTS tokenizes those characters away, so e.g. 100%
+// must not match 100 and a_b must not match ab, without requiring two distinct
+// literal tokens to appear together in one row.
+func sqliteLiteralFilter(query, ftsTable, rowidExpr string, columns []string) (string, []any) {
+	var patterns, plain []string
+	for _, raw := range rawQueryTerms(query) {
+		tok := stripFtsOperators(raw)
+		if tok == "" {
+			continue
+		}
+		trimmed := strings.Trim(raw, "?,.;!\"'()*")
+		if trimmed != "" && strings.ContainsAny(trimmed, `%_\`) {
+			patterns = append(patterns, "%"+escapeLike(trimmed)+"%")
+			continue
+		}
+		plain = append(plain, tok)
 	}
-	return out
+	if len(patterns) == 0 {
+		return "", nil
+	}
+	branches := make([]string, 0, len(patterns)+1)
+	var args []any
+	if len(plain) > 0 {
+		branches = append(branches, rowidExpr+" IN (SELECT rowid FROM "+ftsTable+" WHERE "+ftsTable+" MATCH ?)")
+		args = append(args, ftsEscape(strings.Join(plain, " ")))
+	}
+	for _, pat := range patterns {
+		likes := make([]string, 0, len(columns))
+		for _, col := range columns {
+			likes = append(likes, col+" LIKE ? ESCAPE '\\'")
+			args = append(args, pat)
+		}
+		branches = append(branches, "("+strings.Join(likes, " OR ")+")")
+	}
+	return " AND (" + strings.Join(branches, " OR ") + ")", args
 }
 
 // ftsEscape prepares a raw user query for FTS5 MATCH. Bare words are ORed;
@@ -67,29 +107,13 @@ func literalLikePatterns(query string) []string {
 // is wrapped as a prefix query to match partial words.
 func ftsEscape(q string) string {
 	var out []string
-	var cur strings.Builder
-	flush := func() {
-		if cur.Len() == 0 {
-			return
-		}
-		tok := cur.String()
-		cur.Reset()
+	for _, raw := range rawQueryTerms(q) {
+		tok := stripFtsOperators(raw)
 		if tok == "" {
-			return
+			continue
 		}
 		out = append(out, `"`+strings.ReplaceAll(tok, `"`, `""`)+`"`+`*`)
 	}
-	for _, r := range q {
-		switch r {
-		case ' ', '\t', '\n':
-			flush()
-		case '"', '(', ')', ':', '*':
-			// drop operator-ish characters from user input
-		default:
-			cur.WriteRune(r)
-		}
-	}
-	flush()
 	if len(out) == 0 {
 		return `""`
 	}

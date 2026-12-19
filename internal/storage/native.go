@@ -145,11 +145,8 @@ func (s *nativeStore) Search(ctx context.Context, query string, roots []string, 
 		args = append(args, limit)
 	} else {
 		args = []any{nameWeight, descriptionWeight, bodyWeight, ftsEscape(query)}
-		literalFilter := ""
-		for _, pat := range literalLikePatterns(query) {
-			literalFilter += ` AND (d.name LIKE ? ESCAPE '\' OR d.description LIKE ? ESCAPE '\' OR d.body LIKE ? ESCAPE '\')`
-			args = append(args, pat, pat, pat)
-		}
+		literalFilter, filterArgs := sqliteLiteralFilter(query, "native_docs_fts", "d.rowid", []string{"d.name", "d.description", "d.body"})
+		args = append(args, filterArgs...)
 		args = append(args, stringArgs(roots)...)
 		filter := ""
 		if !crossProject {

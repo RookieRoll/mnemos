@@ -401,9 +401,9 @@ func (s *skillStore) Match(ctx context.Context, in skills.MatchInput) ([]skills.
 		  FROM skills_fts
 		  JOIN skills s ON s.rowid = skills_fts.rowid
 		 WHERE skills_fts MATCH ?`
-		for _, pat := range literalLikePatterns(in.Query) {
-			q += ` AND (s.name LIKE ? ESCAPE '\' OR s.description LIKE ? ESCAPE '\' OR s.procedure LIKE ? ESCAPE '\' OR s.tags LIKE ? ESCAPE '\')`
-			args = append(args, pat, pat, pat, pat)
+		if filterSQL, filterArgs := sqliteLiteralFilter(in.Query, "skills_fts", "s.rowid", []string{"s.name", "s.description", "s.procedure", "s.tags"}); filterSQL != "" {
+			q += filterSQL
+			args = append(args, filterArgs...)
 		}
 		if in.AgentID != "" {
 			q += ` AND s.agent_id = ?`

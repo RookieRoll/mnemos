@@ -416,9 +416,9 @@ func (s *obsStore) Search(ctx context.Context, in memory.SearchInput) ([]memory.
 		sb.WriteString(` AND ` + s.db.tagExistsPredicate("o"))
 		args = append(args, tag)
 	}
-	for _, pat := range literalLikePatterns(in.Query) {
-		sb.WriteString(` AND (o.title LIKE ? ESCAPE '\' OR o.content LIKE ? ESCAPE '\' OR o.tags LIKE ? ESCAPE '\')`)
-		args = append(args, pat, pat, pat)
+	if filterSQL, filterArgs := sqliteLiteralFilter(in.Query, "observations_fts", "o.rowid", []string{"o.title", "o.content", "o.tags"}); filterSQL != "" {
+		sb.WriteString(filterSQL)
+		args = append(args, filterArgs...)
 	}
 
 	sb.WriteString(` ORDER BY score LIMIT ?`)
