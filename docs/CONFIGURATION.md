@@ -47,6 +47,12 @@ api_key = ""
 [mcp]
 profile = "core"
 
+[mcp_http]
+enabled = false
+listen_addr = "127.0.0.1:18765"
+session_timeout = "30m"
+# allowed_agents 默认是 17 个现役 OpenMausBot Bot UUID；显式配置时必须是互不重复的小写规范 UUID。
+
 [maintenance]
 enabled = true
 interval = "24h"
@@ -165,6 +171,10 @@ Omitting a field uses the default shown above. Boolean `false`, empty strings an
 | `diagnostics.workspaces.max_roots` | `1000` | `doctor --workspaces` 最多读取/探测的已有根数量；至少 1。 |
 | `diagnostics.workspaces.max_candidates` | `200` | 最多输出的候选数量；只有找到额外候选或其他预算耗尽时报告 partial。 |
 | `diagnostics.workspaces.timeout` | `10s` | 工作区诊断总时间预算，Go duration 格式且必须为正数。 |
+| `mcp_http.enabled` | `false` | 为 true 时 `mnemos serve` 启动 loopback Streamable HTTP MCP；也可用 `serve --mcp-http ADDR` 显式启用。该模式不接受 `access.managed = true`。 |
+| `mcp_http.listen_addr` | `127.0.0.1:18765` | 只接受显式 `127.0.0.1:<port>`；通配地址、主机名与 IPv6 监听在加载/启动时拒绝。 |
+| `mcp_http.session_timeout` | `30m` | 有状态 Streamable HTTP 传输空闲超时，必须为正 Go duration；业务会话记录不会因此被关闭。 |
+| `mcp_http.allowed_agents` | 17 个现役 OpenMausBot Bot UUID | 每个 UUID 在 `/mcp/<UUID>` 获得独立固定身份 `FixedAgentID`；重复、空值、`default` 或非小写规范 UUID 在加载/启动时拒绝。未登记、空路径与 `default` 路径返回 HTTP 404。 |
 
 原生笔记的同步、作用域、读取校验和生命周期隔离见 [NATIVE_MEMORY.md](NATIVE_MEMORY.md)。
 默认知识项目与 checkpoint/resume 工作区身份的区别见 [PROJECT_IDENTITY.md](PROJECT_IDENTITY.md)。

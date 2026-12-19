@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/oklog/ulid/v2"
 	"github.com/polyxmedia/mnemos/internal/access"
@@ -40,6 +41,7 @@ func runServe(ctx context.Context, args []string) error {
 func runServeWithHost(ctx context.Context, args []string, hostSession func(*http.Request) (access.Identity, bool, error)) error {
 	fs := newCommandFlagSet("serve")
 	httpAddr := fs.String("http", "", "start HTTP server on ADDR instead of stdio (e.g. :8080)")
+	mcpHTTPAddrFlag := fs.String("mcp-http", "", "start the Streamable HTTP MCP server on loopback ADDR (default 127.0.0.1:18765 when enabled by config)")
 	cfgPath := fs.String("config", "", "path to config file")
 	if err := parseFlags(fs, args); err != nil {
 		return err
@@ -60,6 +62,25 @@ func runServeWithHost(ctx context.Context, args []string, hostSession func(*http
 	cfg, err := loadOperationConfig(ctx)
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
+	}
+
+	mcpHTTPAddr := *mcpHTTPAddrFlag
+	if mcpHTTPAddr == "" && cfg.MCPHTTP.Enabled {
+		mcpHTTPAddr = cfg.MCPHTTP.ListenAddr
+	}
+	mcpHTTPMode := mcpHTTPAddr != ""
+	var mcpHTTPSessionTimeout time.Duration
+	if mcpHTTPMode {
+		if err := mcp.ValidateLoopbackAddr(mcpHTTPAddr); err != nil {
+			return err
+		}
+		mcpHTTPSessionTimeout, err = time.ParseDuration(cfg.MCPHTTP.SessionTimeout)
+		if err != nil || mcpHTTPSessionTimeout <= 0 {
+			return fmt.Errorf("mcp-http: session_timeout must be a positive duration, got %q", cfg.MCPHTTP.SessionTimeout)
+		}
+		if cfg.Access.Managed {
+			return fmt.Errorf("mcp-http: access.managed is not supported with fixed HTTP identities")
+		}
 	}
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -102,6 +123,54 @@ func runServeWithHost(ctx context.Context, args []string, hostSession func(*http
 		Composer: pw, Maintenance: maintenance,
 		PrewarmMaxTokens: cfg.Search.PrewarmMaxTokens,
 	})
+
+	if mcpHTTPMode {
+		baseCfg := mcp.Config{
+			Flow:           continuitySvc,
+			Name:           "mnemos",
+			Version:        version.Version,
+			Profile:        cfg.MCP.Profile,
+			Memory:         mem,
+			Native:         nativeIndex,
+			Sessions:       sess,
+			Skills:         skl,
+			Touches:        db.Touches(),
+			Prewarm:        pw,
+			Rumination:     rum,
+			Logger:         logger,
+			DefaultProject: serverProject(),
+		}
+		httpMCP, err := mcp.NewHTTPServer(mcp.HTTPConfig{
+			Base:           baseCfg,
+			AllowedAgents:  cfg.MCPHTTP.AllowedAgents,
+			ListenAddr:     mcpHTTPAddr,
+			SessionTimeout: mcpHTTPSessionTimeout,
+			Logger:         logger,
+			HealthCheck: func(checkCtx context.Context) error {
+				return db.SQL().PingContext(checkCtx)
+			},
+			OpenBacklog: sess.OpenBacklog,
+		})
+		if err != nil {
+			return fmt.Errorf("build mcp http server: %w", err)
+		}
+		if backlog, backlogErr := sess.OpenBacklog(ctx); backlogErr == nil && backlog.Count > 0 {
+			logger.Warn("unclosed sessions detected at startup",
+				"open_sessions", backlog.Count,
+				"oldest_started_at", backlog.OldestStartedAt.UTC().Format(time.RFC3339),
+				"cleanup", "mnemos sessions close --stale 24h")
+		}
+		logger.Info("mnemos serve (mcp-http)",
+			"version", version.Version,
+			"addr", mcpHTTPAddr,
+			"identities", httpMCP.Identities(),
+			"session_timeout", mcpHTTPSessionTimeout.String(),
+			"db", cfg.Storage.Path)
+		if err := httpMCP.Serve(ctx); err != nil {
+			return fmt.Errorf("serve mcp-http: %w", err)
+		}
+		return nil
+	}
 
 	addr := *httpAddr
 	if addr != "" || cfg.Server.Transport == "http" {

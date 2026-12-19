@@ -7,8 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -23,6 +25,7 @@ type Config struct {
 	NativeMemory NativeMemoryConfig `toml:"native_memory"`
 	Server       ServerConfig       `toml:"server"`
 	MCP          MCPConfig          `toml:"mcp"`
+	MCPHTTP      MCPHTTPConfig      `toml:"mcp_http"`
 	Access       AccessConfig       `toml:"access"`
 	Maintenance  MaintenanceConfig  `toml:"maintenance"`
 	Embedding    EmbeddingConfig    `toml:"embedding"`
@@ -109,6 +112,15 @@ type WorkspaceDiagnosticsConfig struct {
 type MCPConfig struct {
 	Profile      string `toml:"profile"`
 	FixedAgentID string `toml:"fixed_agent_id"`
+}
+
+// MCPHTTPConfig configures the loopback Streamable HTTP MCP transport. Each
+// registered Bot UUID receives an independent fixed identity at /mcp/<UUID>.
+type MCPHTTPConfig struct {
+	Enabled        bool     `toml:"enabled"`
+	ListenAddr     string   `toml:"listen_addr"`
+	AllowedAgents  []string `toml:"allowed_agents"`
+	SessionTimeout string   `toml:"session_timeout"` // positive Go duration, e.g. "30m"
 }
 
 // AccessConfig sets independent capabilities for newly host-bound sessions.
@@ -209,7 +221,12 @@ func Default() Config {
 			Transport: "stdio",
 			HTTPAddr:  ":8080",
 		},
-		MCP:    MCPConfig{Profile: "core"},
+		MCP: MCPConfig{Profile: "core"},
+		MCPHTTP: MCPHTTPConfig{
+			ListenAddr:     DefaultMCPHTTPListenAddr,
+			AllowedAgents:  defaultMCPHTTPAllowedAgents(),
+			SessionTimeout: DefaultMCPHTTPSessionTimeout,
+		},
 		Access: AccessConfig{Mode: "read_write", Recall: true, Inject: true, Capture: true, Touch: true},
 		Maintenance: MaintenanceConfig{
 			Enabled: true, Interval: 24 * time.Hour,
@@ -382,6 +399,37 @@ func write(path string, cfg Config) error {
 	return toml.NewEncoder(f).Encode(cfg)
 }
 
+// DefaultMCPHTTPListenAddr is the loopback-only default Streamable HTTP MCP address.
+const DefaultMCPHTTPListenAddr = "127.0.0.1:18765"
+
+// DefaultMCPHTTPSessionTimeout is the idle transport-session timeout for the
+// stateful Streamable HTTP MCP endpoint.
+const DefaultMCPHTTPSessionTimeout = "30m"
+
+// defaultMCPHTTPAllowedAgents returns the 17 active OpenMausBot Bot UUIDs from
+// the approved deployment plan. Callers receive a fresh slice.
+func defaultMCPHTTPAllowedAgents() []string {
+	return []string{
+		"003911c4-577f-4f67-a8ae-9e13f6faf049", // 项目经理（其他项目）
+		"7a0973ac-9ad7-41ef-a80d-2c6cefca2e84", // 开发工程师(codex)
+		"381c6bd9-4628-4a06-a110-5c62f11ae778", // 开发工程师（OpenCode）
+		"ba45cee6-1a28-420b-9b27-3c2f08750a29", // 开发工程师（Pi）
+		"eff1021c-b11d-4c2c-ad19-21949db4c7d4", // Bot 设计师
+		"b37c39b9-ea4c-4355-89de-1b24fd47da7b", // MausBot
+		"63d45891-525b-4daf-ad45-3444d0bdda46", // 档案管理员
+		"2e2b8d49-ed09-4be1-b708-8e19357806ec", // 测试验收员
+		"4bf4e689-6f23-46d2-8c29-9b451b50ccb3", // 代码审查员
+		"df68b720-21ec-42c0-bbfd-48947944c6eb", // 方案审核
+		"26a4d3d2-cc85-4c1f-92fb-9f18618a0d90", // 架构师
+		"83ecac5d-8537-4a4f-81fd-b97359411eff", // KPI助手
+		"2ce9da11-c257-41b0-a46a-2b14a3f005cc", // 汇报编辑
+		"b8e6d65b-0ca7-4b54-a7db-5cd379ba6a86", // 项目经理（基础框架）
+		"dfee7f42-96e3-4793-95b0-199f9a52b7fc", // 项目经理（导出服务与智能文档）
+		"43129410-9130-4cbb-98ed-533cc014bb24", // 项目经理（技术中台管理系统）
+		"32bcfef2-954c-47b4-9b1e-02d7a3909f5a", // 项目经理（PDLC）
+	}
+}
+
 func applyDefaults(cfg *Config) {
 	d := Default()
 	if cfg.Storage.Path == "" {
@@ -406,6 +454,15 @@ func applyDefaults(cfg *Config) {
 	}
 	if cfg.Server.HTTPAddr == "" {
 		cfg.Server.HTTPAddr = d.Server.HTTPAddr
+	}
+	if cfg.MCPHTTP.ListenAddr == "" {
+		cfg.MCPHTTP.ListenAddr = d.MCPHTTP.ListenAddr
+	}
+	if cfg.MCPHTTP.SessionTimeout == "" {
+		cfg.MCPHTTP.SessionTimeout = d.MCPHTTP.SessionTimeout
+	}
+	if cfg.MCPHTTP.AllowedAgents == nil {
+		cfg.MCPHTTP.AllowedAgents = d.MCPHTTP.AllowedAgents
 	}
 	if cfg.Access.Mode == "" {
 		cfg.Access.Mode = d.Access.Mode
@@ -516,6 +573,9 @@ func validate(cfg Config) error {
 	if cfg.Access.Managed && cfg.MCP.FixedAgentID != "" {
 		return errors.New("config: mcp.fixed_agent_id cannot be set with access.managed = true")
 	}
+	if err := validateMCPHTTP(cfg.MCPHTTP); err != nil {
+		return err
+	}
 	if cfg.Maintenance.Interval <= 0 || cfg.Maintenance.MaxPassDuration <= 0 || cfg.Maintenance.LeaseDuration <= 0 || cfg.Maintenance.RenewInterval <= 0 {
 		return errors.New("config: maintenance durations must be positive")
 	}
@@ -566,4 +626,59 @@ func validate(cfg Config) error {
 		return fmt.Errorf("config: rumination.raw_promote must be '%s' or '%s', got %q", RawPromoteNever, RawPromoteAuto, cfg.Rumination.RawPromote)
 	}
 	return nil
+}
+
+func validateMCPHTTP(cfg MCPHTTPConfig) error {
+	if cfg.ListenAddr != "" {
+		host, port, err := net.SplitHostPort(cfg.ListenAddr)
+		if err != nil {
+			return fmt.Errorf("config: mcp_http.listen_addr must be host:port: %w", err)
+		}
+		if host != "127.0.0.1" {
+			return fmt.Errorf("config: mcp_http.listen_addr must bind loopback 127.0.0.1, got %q", host)
+		}
+		p, err := strconv.Atoi(port)
+		if err != nil || p < 1 || p > 65535 {
+			return fmt.Errorf("config: mcp_http.listen_addr has invalid port %q", port)
+		}
+	}
+	if cfg.SessionTimeout != "" {
+		d, err := time.ParseDuration(cfg.SessionTimeout)
+		if err != nil || d <= 0 {
+			return fmt.Errorf("config: mcp_http.session_timeout must be a positive duration, got %q", cfg.SessionTimeout)
+		}
+	}
+	if cfg.Enabled && len(cfg.AllowedAgents) == 0 {
+		return errors.New("config: mcp_http.enabled requires at least one allowed_agents UUID")
+	}
+	seen := make(map[string]struct{}, len(cfg.AllowedAgents))
+	for _, id := range cfg.AllowedAgents {
+		if !isCanonicalAgentUUID(id) {
+			return fmt.Errorf("config: mcp_http.allowed_agents contains invalid Bot UUID %q", id)
+		}
+		if _, dup := seen[id]; dup {
+			return fmt.Errorf("config: mcp_http.allowed_agents contains duplicate UUID %q", id)
+		}
+		seen[id] = struct{}{}
+	}
+	return nil
+}
+
+func isCanonicalAgentUUID(id string) bool {
+	if len(id) != 36 {
+		return false
+	}
+	for i, c := range id {
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		default:
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+				return false
+			}
+		}
+	}
+	return true
 }

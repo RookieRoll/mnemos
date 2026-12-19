@@ -288,7 +288,10 @@ Global:
   -h, --help             Print this usage text and exit
 
 Commands:
-  serve [--http ADDR]    Start the MCP stdio server (or HTTP if --http given)
+  serve [--http ADDR] [--mcp-http ADDR]
+                         Start the MCP stdio server (or REST HTTP if --http given,
+                         or Streamable HTTP MCP on loopback if --mcp-http given or
+                         [mcp_http].enabled = true; default 127.0.0.1:18765)
   search <query>         Search observations from the terminal
   stats                  Show memory statistics
   digest [--since 24h]   Activity summary: saves, surfacing, sessions, dreams
