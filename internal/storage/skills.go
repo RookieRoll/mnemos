@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -352,7 +353,7 @@ func (s *skillStore) Match(ctx context.Context, in skills.MatchInput) ([]skills.
 		if len(tokens) == 0 {
 			return nil, nil
 		}
-		var scoreParts, matchParts []string
+		var scoreParts []string
 		for _, tok := range tokens {
 			pat := "%" + escapeLike(tok) + "%"
 			scoreParts = append(scoreParts, `(CASE WHEN s.name ILIKE ? ESCAPE '\' THEN 6.0 ELSE 0 END + CASE WHEN s.description ILIKE ? ESCAPE '\' THEN 3.0 ELSE 0 END + CASE WHEN s.procedure ILIKE ? ESCAPE '\' THEN 2.0 ELSE 0 END + CASE WHEN s.tags::text ILIKE ? ESCAPE '\' THEN 1.0 ELSE 0 END)`)
@@ -363,14 +364,15 @@ func (s *skillStore) Match(ctx context.Context, in skills.MatchInput) ([]skills.
 			scoreParts = append(scoreParts, `ts_rank_cd(s.search_vector, to_tsquery('simple', ?)) * 3.0`)
 			args = append(args, tsq)
 		}
+		// One pass over the joined fields keeps the per-token OR semantics;
+		// pgTokens splits on spaces, so tokens cannot match across field separators.
+		quoted := make([]string, 0, len(tokens))
 		for _, tok := range tokens {
-			pat := "%" + escapeLike(tok) + "%"
-			matchParts = append(matchParts, `(s.name ILIKE ? ESCAPE '\' OR s.description ILIKE ? ESCAPE '\' OR s.procedure ILIKE ? ESCAPE '\' OR s.tags::text ILIKE ? ESCAPE '\')`)
-			args = append(args, pat, pat, pat, pat)
+			quoted = append(quoted, regexp.QuoteMeta(tok))
 		}
-		if tsq != "" {
-			matchParts = append(matchParts, `s.search_vector @@ to_tsquery('simple', ?)`)
-			args = append(args, tsq)
+		re := strings.Join(quoted, "|")
+		if len(quoted) > 1 {
+			re = "(" + re + ")"
 		}
 		q = `
 		SELECT s.id, s.agent_id, s.name, s.description, s.procedure,
@@ -379,7 +381,13 @@ func (s *skillStore) Match(ctx context.Context, in skills.MatchInput) ([]skills.
 		       s.created_at, s.updated_at,
 		       -(` + strings.Join(scoreParts, " + ") + `) AS score
 		  FROM skills s
-		 WHERE (` + strings.Join(matchParts, " OR ") + `)`
+		 WHERE ((s.name || ' ' || s.description || ' ' || s.procedure || ' ' || s.tags::text) ~* ?`
+		args = append(args, re)
+		if tsq != "" {
+			q += ` OR s.search_vector @@ to_tsquery('simple', ?)`
+			args = append(args, tsq)
+		}
+		q += `)`
 		if in.AgentID != "" {
 			q += ` AND s.agent_id = ?`
 			args = append(args, in.AgentID)
