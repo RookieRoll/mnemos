@@ -203,6 +203,14 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 	if err := lockObservationDedupScope(ctx, tx, s.db, o.AgentID, o.Project, o.TopicKey); err != nil {
 		return nil, err
 	}
+	// A waiting save sampled Now before it acquired the write/dedup lock. Once
+	// the lock is held, re-sample the same injectable clock so SQL and Go exact,
+	// near-duplicate, expiry and window decisions share the post-lock time, and
+	// bump/provenance/receipt updates cannot move timestamps backwards behind a
+	// prior committer. The observation's own lifecycle fields stay untouched.
+	if in.Clock != nil {
+		in.Now = in.Clock().UTC()
+	}
 	// nearDupHint is set when a normalized-identical observation exists outside
 	// the merge window: the save still inserts, and the result names the
 	// candidate without touching it.

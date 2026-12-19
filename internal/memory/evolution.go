@@ -57,6 +57,12 @@ type EvolutionSave struct {
 	ValidFromExplicit bool
 	RequestHash       string
 	Now               time.Time
+	// Clock, when non-nil, re-samples the service's injectable clock after the
+	// store has acquired its write/dedup lock. Dedup SQL and Go visibility,
+	// expiry and window checks, and post-lock write timestamps use the refreshed
+	// Now. Observation lifecycle fields (CreatedAt, ValidFrom, ValidUntil,
+	// ExpiresAt) keep the request's original time.
+	Clock func() time.Time
 	// NearDupWindow is the near-duplicate merge window the store applies after
 	// the exact content-hash dedup misses. Zero disables near-duplicate merging
 	// (exact dedup only). The store resolves it inside the same write

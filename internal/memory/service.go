@@ -320,7 +320,7 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (*SaveResult, error) {
 				return nil, err
 			}
 		}
-		return evolution.SaveEvolution(ctx, EvolutionSave{Observation: o, Event: event, Cues: in.Cues, ReplacesID: in.ReplacesID, UnpinReplacement: in.UnpinReplacement, TopicExplicit: topic != "", ValidFromExplicit: in.ValidFrom != nil, RequestHash: requestHash, Now: now, NearDupWindow: s.nearDupWindow})
+		return evolution.SaveEvolution(ctx, EvolutionSave{Observation: o, Event: event, Cues: in.Cues, ReplacesID: in.ReplacesID, UnpinReplacement: in.UnpinReplacement, TopicExplicit: topic != "", ValidFromExplicit: in.ValidFrom != nil, RequestHash: requestHash, Now: now, Clock: s.clock, NearDupWindow: s.nearDupWindow})
 	}
 	if err := s.store.Insert(ctx, o); err != nil {
 		return nil, err
