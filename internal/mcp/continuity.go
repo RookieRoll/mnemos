@@ -76,6 +76,7 @@ type checkpointArgs struct {
 	AgentID          string             `json:"agent_id,omitempty"`
 	CWD              string             `json:"cwd,omitempty"`
 	WorkspaceRoot    string             `json:"workspace_root,omitempty"`
+	Project          string             `json:"project,omitempty" jsonschema:"optional project label; when supplied it must match the session's bound project"`
 	SessionID        string             `json:"session_id"`
 	Action           string             `json:"action"`
 	ExpectedRevision *int64             `json:"expected_revision"`
@@ -124,7 +125,7 @@ func (s *Server) handleCheckpoint(ctx context.Context, req *mcpsdk.CallToolReque
 		return continuityFixedConflict()
 	}
 	if s.fixedAgentEnabled() {
-		if _, err := s.verifyFixedSession(ctx, req, in.SessionID); err != nil {
+		if _, err := s.verifyFixedSessionProject(ctx, req, in.SessionID, in.Project); err != nil {
 			return continuityFixedUnavailable()
 		}
 	}
@@ -157,7 +158,7 @@ func (s *Server) handleResumeContext(ctx context.Context, req *mcpsdk.CallToolRe
 		return continuityFixedConflict()
 	}
 	if s.fixedAgentEnabled() {
-		sess, err := s.verifyFixedSession(ctx, req, in.SessionID)
+		sess, err := s.verifyFixedSessionProject(ctx, req, in.SessionID, in.Project)
 		if err != nil {
 			return continuityFixedUnavailable()
 		}

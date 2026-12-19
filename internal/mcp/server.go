@@ -44,14 +44,18 @@ type Config struct {
 	// FixedAgentID supplies the standalone stdio default subject ownership.
 	// Empty preserves the legacy independent-client behavior.
 	FixedAgentID string
-	Memory       *memory.Service
-	Native       *native.Service // optional, from an explicitly configured Claude root
-	Sessions     *session.Service
-	Skills       *skills.Service
-	Touches      memory.TouchStore
-	Prewarm      *prewarm.Service
-	Rumination   *rumination.Service // optional; enables the mnemos_ruminate_* tools
-	Logger       *slog.Logger
+	// FixedHTTP marks the per-identity fixed HTTP transport. It enables
+	// same-project shared reads, disables startup-directory default projects,
+	// and lets verified session IDs recover their bound project after reconnect.
+	FixedHTTP  bool
+	Memory     *memory.Service
+	Native     *native.Service // optional, from an explicitly configured Claude root
+	Sessions   *session.Service
+	Skills     *skills.Service
+	Touches    memory.TouchStore
+	Prewarm    *prewarm.Service
+	Rumination *rumination.Service // optional; enables the mnemos_ruminate_* tools
+	Logger     *slog.Logger
 	// DefaultProject is the project a write lands in when the tool call
 	// names none. serve sets it to the basename of the directory it was
 	// started in, which Claude Code and Codex both set to the project

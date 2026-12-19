@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/polyxmedia/mnemos/internal/access"
 	"github.com/polyxmedia/mnemos/internal/memory"
 	"github.com/polyxmedia/mnemos/internal/native"
 )
@@ -34,6 +35,9 @@ func (s *Server) handleGetMany(ctx context.Context, req *mcpsdk.CallToolRequest,
 			return nil, nil, memory.ErrInvalidReadInput
 		}
 		ctx = s.withFixedScope(ctx, a.Project)
+		if s.cfg.FixedHTTP {
+			ctx = access.WithSharedProjectRead(ctx)
+		}
 	}
 	if len(a.IDs) < 1 || len(a.IDs) > 32 {
 		return nil, nil, memory.ErrInvalidReadInput

@@ -45,6 +45,7 @@ type GetManyInput struct {
 type ReadResult struct {
 	ID          string       `json:"id"`
 	Status      ReadStatus   `json:"status"`
+	AgentID     string       `json:"agent_id,omitempty"`
 	Observation *Observation `json:"observation,omitempty"`
 }
 
@@ -250,15 +251,21 @@ func (s *Service) GetMany(ctx context.Context, in GetManyInput) (*GetManyResult,
 	}
 	out := &GetManyResult{Items: []ReadResult{}, MaxBytes: budget}
 	var accessed []string
+	sharedRead := access.SharedProjectReadFromContext(ctx)
 	for _, id := range scope.IDs {
 		item := ReadResult{ID: id, Status: ReadUnavailable}
 		if o, ok := byID[id]; ok {
+			// Shared records stay read-only: only the current Bot's own rows
+			// receive access-count bookkeeping.
+			own := !sharedRead || o.AgentID == in.AgentID
 			// Embeddings are retrieval internals, not progressive-read payloads.
 			o.Embedding = nil
 			o.EmbeddingModel = ""
-			o.AccessCount++
-			at := scope.Now
-			o.LastAccessedAt = &at
+			if own {
+				o.AccessCount++
+				at := scope.Now
+				o.LastAccessedAt = &at
+			}
 			encoded, err := json.Marshal(o)
 			if err != nil {
 				return nil, fmt.Errorf("memory: encode detail size: %w", err)
@@ -268,9 +275,12 @@ func (s *Service) GetMany(ctx context.Context, in GetManyInput) (*GetManyResult,
 				out.ContentLimited = true
 			} else {
 				item.Status = ReadOK
+				item.AgentID = o.AgentID
 				item.Observation = &o
 				out.BytesReturned += len(encoded)
-				accessed = append(accessed, id)
+				if own {
+					accessed = append(accessed, id)
+				}
 			}
 		}
 		out.Items = append(out.Items, item)

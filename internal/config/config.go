@@ -114,8 +114,9 @@ type MCPConfig struct {
 	FixedAgentID string `toml:"fixed_agent_id"`
 }
 
-// MCPHTTPConfig configures the loopback Streamable HTTP MCP transport. Each
-// registered readable Bot ID receives an independent fixed identity at /mcp/<Bot ID>.
+// MCPHTTPConfig configures the loopback Streamable HTTP MCP transport. An
+// empty AllowedAgents list enables dynamic /mcp/<Bot ID> routing for any valid
+// readable Bot ID; a non-empty list restricts routing to those identities.
 type MCPHTTPConfig struct {
 	Enabled        bool     `toml:"enabled"`
 	ListenAddr     string   `toml:"listen_addr"`
@@ -224,7 +225,6 @@ func Default() Config {
 		MCP: MCPConfig{Profile: "core"},
 		MCPHTTP: MCPHTTPConfig{
 			ListenAddr:     DefaultMCPHTTPListenAddr,
-			AllowedAgents:  defaultMCPHTTPAllowedAgents(),
 			SessionTimeout: DefaultMCPHTTPSessionTimeout,
 		},
 		Access: AccessConfig{Mode: "read_write", Recall: true, Inject: true, Capture: true, Touch: true},
@@ -405,30 +405,6 @@ const DefaultMCPHTTPListenAddr = "127.0.0.1:18765"
 // DefaultMCPHTTPSessionTimeout is the idle transport-session timeout for the
 // stateful Streamable HTTP MCP endpoint.
 const DefaultMCPHTTPSessionTimeout = "30m"
-
-// defaultMCPHTTPAllowedAgents returns the 17 active OpenMausBot Bot IDs from
-// the approved deployment plan. Callers receive a fresh slice.
-func defaultMCPHTTPAllowedAgents() []string {
-	return []string{
-		"pm-other",     // 项目经理（其他项目）
-		"dev-codex",    // 开发工程师(codex)
-		"dev-opencode", // 开发工程师（OpenCode）
-		"dev-pi",       // 开发工程师（Pi）
-		"bot-designer", // Bot 设计师
-		"mausbot",      // MausBot
-		"archive",      // 档案管理员
-		"qa",           // 测试验收员
-		"code-review",  // 代码审查员
-		"plan-review",  // 方案审核
-		"architect",    // 架构师
-		"kpi",          // KPI助手
-		"report",       // 汇报编辑
-		"pm-framework", // 项目经理（基础框架）
-		"pm-docs",      // 项目经理（导出服务与智能文档）
-		"pm-platform",  // 项目经理（技术中台管理系统）
-		"pm-pdlc",      // 项目经理（PDLC）
-	}
-}
 
 func applyDefaults(cfg *Config) {
 	d := Default()
@@ -647,9 +623,6 @@ func validateMCPHTTP(cfg MCPHTTPConfig) error {
 		if err != nil || d <= 0 {
 			return fmt.Errorf("config: mcp_http.session_timeout must be a positive duration, got %q", cfg.SessionTimeout)
 		}
-	}
-	if cfg.Enabled && len(cfg.AllowedAgents) == 0 {
-		return errors.New("config: mcp_http.enabled requires at least one allowed_agents Bot ID")
 	}
 	seen := make(map[string]struct{}, len(cfg.AllowedAgents))
 	for _, id := range cfg.AllowedAgents {

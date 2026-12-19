@@ -9,7 +9,7 @@ import (
 	"github.com/polyxmedia/mnemos/internal/config"
 )
 
-func TestMCPHTTPDefaultsExposeSeventeenActiveAgents(t *testing.T) {
+func TestMCPHTTPDefaultsUseDynamicRouting(t *testing.T) {
 	d := config.Default().MCPHTTP
 	if d.Enabled {
 		t.Fatal("mcp_http.enabled should default false")
@@ -20,39 +20,14 @@ func TestMCPHTTPDefaultsExposeSeventeenActiveAgents(t *testing.T) {
 	if d.SessionTimeout != "30m" {
 		t.Fatalf("session_timeout=%q", d.SessionTimeout)
 	}
-	if len(d.AllowedAgents) != 17 {
-		t.Fatalf("allowed_agents=%d, want 17", len(d.AllowedAgents))
+	if len(d.AllowedAgents) != 0 {
+		t.Fatalf("allowed_agents=%v, want empty dynamic default", d.AllowedAgents)
 	}
-	want := []string{
-		"pm-other", "dev-codex", "dev-opencode", "dev-pi", "bot-designer",
-		"mausbot", "archive", "qa", "code-review", "plan-review", "architect",
-		"kpi", "report", "pm-framework", "pm-docs", "pm-platform", "pm-pdlc",
-	}
-	if strings.Join(d.AllowedAgents, ",") != strings.Join(want, ",") {
-		t.Fatalf("allowed_agents=%v, want %v", d.AllowedAgents, want)
-	}
-	seen := map[string]bool{}
-	for _, id := range d.AllowedAgents {
-		if len(id) == 0 || len(id) > 64 || id == "default" {
-			t.Errorf("invalid default agent %q", id)
-		}
-		for i := 0; i < len(id); i++ {
-			c := id[i]
-			if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || (i > 0 && (c == '-' || c == '_')) {
-				continue
-			}
-			t.Errorf("invalid default agent character %q in %q", c, id)
-		}
-		if seen[id] {
-			t.Errorf("duplicate default agent %q", id)
-		}
-		seen[id] = true
-	}
-	// Default() must return a fresh slice so callers cannot mutate another Config.
+	// Default() must not share a hardcoded allowlist between configs.
 	other := config.Default()
-	other.MCPHTTP.AllowedAgents[0] = "mutated"
-	if config.Default().MCPHTTP.AllowedAgents[0] == "mutated" {
-		t.Error("Default shared AllowedAgents backing array")
+	other.MCPHTTP.AllowedAgents = []string{"mutated"}
+	if len(config.Default().MCPHTTP.AllowedAgents) != 0 {
+		t.Error("Default shared AllowedAgents with caller")
 	}
 }
 
@@ -88,8 +63,8 @@ allowed_agents = [
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(body), "[mcp_http]") || !strings.Contains(string(body), "dev-pi") {
-		t.Fatalf("auto config lacks mcp_http section: %s", body)
+	if !strings.Contains(string(body), "[mcp_http]") || strings.Contains(string(body), "dev-pi") {
+		t.Fatalf("auto config should use dynamic mcp_http defaults: %s", body)
 	}
 }
 
@@ -135,7 +110,6 @@ func TestMCPHTTPConfigRejectsInvalidValues(t *testing.T) {
 		{"leading underscore identity", "[mcp_http]\nallowed_agents = [\"_dev\"]\n"},
 		{"overlong identity", "[mcp_http]\nallowed_agents = [\"" + strings.Repeat("a", 65) + "\"]\n"},
 		{"duplicate identity", "[mcp_http]\nallowed_agents = [\"dev-pi\", \"dev-pi\"]\n"},
-		{"enabled empty allowlist", "[mcp_http]\nenabled = true\nallowed_agents = []\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -147,5 +121,28 @@ func TestMCPHTTPConfigRejectsInvalidValues(t *testing.T) {
 				t.Fatalf("Load accepted invalid %s", tc.name)
 			}
 		})
+	}
+}
+
+func TestMCPHTTPEnabledAcceptsEmptyAllowlistDynamicMode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "conf.toml")
+	raw := "[mcp_http]\nenabled = true\nallowed_agents = []\n"
+	if err := os.WriteFile(path, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("dynamic empty allowlist rejected: %v", err)
+	}
+	if !cfg.MCPHTTP.Enabled || len(cfg.MCPHTTP.AllowedAgents) != 0 {
+		t.Fatalf("loaded mcp_http=%+v", cfg.MCPHTTP)
+	}
+	raw = "[mcp_http]\nenabled = true\n"
+	if err := os.WriteFile(path, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = config.Load(path)
+	if err != nil || !cfg.MCPHTTP.Enabled || len(cfg.MCPHTTP.AllowedAgents) != 0 {
+		t.Fatalf("unset allowlist config=%+v err=%v", cfg.MCPHTTP, err)
 	}
 }

@@ -11,7 +11,10 @@ log cap before launch, then starts `mnemos --config <file> serve --mcp-http
 continuously rotates both its slog output and Go-level stdout/stderr at
 runtime (single active file cap 20 MiB, archives .1..N, default 5; LogLevel
 defaults to info and accepts debug|info|warn|error). It records the PID and
-waits for GET /healthz to return HTTP 200 with status "ok".
+waits for GET /healthz to return HTTP 200 with status "ok" and database "ok".
+In dynamic routing mode (empty allowed_agents) loaded identities may still be
+zero before the first request; allowlist mode additionally requires at least
+one configured identity.
 
 The defaults target the approved production paths. Isolated self-tests pass
 explicit -BinaryPath/-ConfigPath/-ListenAddr/-WorkDir/-PidFile/-LogPath under
@@ -71,7 +74,9 @@ function Test-Healthz {
         $resp = Invoke-WebRequest -UseBasicParsing -Uri "http://$Addr/healthz" -TimeoutSec 2
         if ($resp.StatusCode -ne 200) { return $false }
         $body = $resp.Content | ConvertFrom-Json
-        return ($body.status -eq 'ok' -and $body.database -eq 'ok' -and [int]$body.registered_identities -ge 1)
+        if ($body.status -ne 'ok' -or $body.database -ne 'ok') { return $false }
+        if ($body.routing_mode -eq 'dynamic') { return $true }
+        return ([int]$body.registered_identities -ge 1)
     } catch {
         return $false
     }

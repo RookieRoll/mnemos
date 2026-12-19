@@ -109,8 +109,15 @@ func TestStockHostPolicyThroughMCPServeSession(t *testing.T) {
 	if err != nil || replayed.IsError {
 		t.Fatalf("event replay result=%+v err=%v", replayed, err)
 	}
-	if got := replayed.Content[0].(*mcpsdk.TextContent).Text; got != firstText {
-		t.Fatalf("replay result differs from original\nfirst: %s\nreplay: %s", firstText, got)
+	var firstBody, replayBody map[string]any
+	if err := json.Unmarshal([]byte(firstText), &firstBody); err != nil {
+		t.Fatalf("decode first save: %v (%s)", err, firstText)
+	}
+	if err := json.Unmarshal([]byte(replayed.Content[0].(*mcpsdk.TextContent).Text), &replayBody); err != nil {
+		t.Fatalf("decode replay save: %v", err)
+	}
+	if replayBody["id"] != firstBody["id"] || replayBody["deduped"] != firstBody["deduped"] || firstBody["replayed"] != false || replayBody["replayed"] != true {
+		t.Fatalf("replay result changed identity/dedupe or missed replayed\nfirst: %s\nreplay: %v", firstText, replayBody)
 	}
 	assertCounts := func(wantObservations, wantReceipts int) {
 		t.Helper()
@@ -326,8 +333,18 @@ func TestMCPEventKeyIdempotentAcrossConnectionsAndRestart(t *testing.T) {
 		t.Fatalf("new connection reused session %s", sessionB)
 	}
 	replayed, failed := callStockTool(t, ctx, clientB, "mnemos_save", args)
-	if failed || replayed != first {
-		t.Fatalf("cross-connection replay failed=%v got=%s want=%s", failed, replayed, first)
+	if failed {
+		t.Fatalf("cross-connection replay failed: %s", replayed)
+	}
+	var firstBody, replayBody map[string]any
+	if err := json.Unmarshal([]byte(first), &firstBody); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(replayed), &replayBody); err != nil {
+		t.Fatal(err)
+	}
+	if replayBody["id"] != firstBody["id"] || replayBody["deduped"] != firstBody["deduped"] || firstBody["replayed"] != false || replayBody["replayed"] != true {
+		t.Fatalf("cross-connection replay changed identity/dedupe or missed replayed\nfirst: %s\nreplay: %s", first, replayed)
 	}
 	var observations, receipts int
 	assertCounts := func(wantObs, wantReceipts int) {
@@ -377,8 +394,31 @@ func TestMCPEventKeyIdempotentAcrossConnectionsAndRestart(t *testing.T) {
 			t.Fatalf("concurrent event save failed: %v", texts)
 		}
 	}
-	if len(texts) != 2 || texts[0] != texts[1] {
-		t.Fatalf("concurrent event replays differ: %v", texts)
+	if len(texts) != 2 {
+		t.Fatalf("concurrent event results=%d want 2", len(texts))
+	}
+	var bodies []map[string]any
+	for _, text := range texts {
+		var body map[string]any
+		if err := json.Unmarshal([]byte(text), &body); err != nil {
+			t.Fatalf("decode concurrent replay: %v (%s)", err, text)
+		}
+		bodies = append(bodies, body)
+	}
+	if bodies[0]["id"] != bodies[1]["id"] || bodies[0]["deduped"] != bodies[1]["deduped"] || bodies[0]["replayed"] == bodies[1]["replayed"] {
+		t.Fatalf("concurrent event replays differ: %v", bodies)
+	}
+	firstCount, replayCount := 0, 0
+	for _, body := range bodies {
+		switch body["replayed"] {
+		case false:
+			firstCount++
+		case true:
+			replayCount++
+		}
+	}
+	if firstCount != 1 || replayCount != 1 {
+		t.Fatalf("concurrent replay flags first=%d replay=%d want 1/1", firstCount, replayCount)
 	}
 	assertCounts(2, 2)
 	var concurrentRows int
@@ -408,8 +448,15 @@ func TestMCPEventKeyIdempotentAcrossConnectionsAndRestart(t *testing.T) {
 	defer serverE.Close()
 	startStockSession(t, ctx, clientE)
 	afterRestart, failed := callStockTool(t, ctx, clientE, "mnemos_save", args)
-	if failed || afterRestart != first {
-		t.Fatalf("restart replay failed=%v got=%s want=%s", failed, afterRestart, first)
+	if failed {
+		t.Fatalf("restart replay failed: %s", afterRestart)
+	}
+	var restartBody map[string]any
+	if err := json.Unmarshal([]byte(afterRestart), &restartBody); err != nil {
+		t.Fatal(err)
+	}
+	if restartBody["id"] != firstBody["id"] || restartBody["deduped"] != firstBody["deduped"] || restartBody["replayed"] != true {
+		t.Fatalf("restart replay changed identity/dedupe or missed replayed\nfirst: %s\nrestart: %s", first, afterRestart)
 	}
 	assertCounts(2, 2)
 }

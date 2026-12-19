@@ -386,14 +386,18 @@ func (s *Server) handleSearch(ctx context.Context, req *mcpsdk.CallToolRequest, 
 		return nil, nil, err
 	}
 	project := a.Project
-	if project == "" {
-		project = s.cfg.DefaultProject
-	}
 	if s.fixedAgentEnabled() {
-		if strings.TrimSpace(project) == "" {
-			return nil, nil, fmt.Errorf("%w: project is required", errFixedScopeUnavailable)
+		resolved, err := s.fixedResolvedProject(project, false)
+		if err != nil {
+			return nil, nil, err
 		}
+		project = resolved
 		ctx = s.withFixedScope(ctx, project)
+		if s.cfg.FixedHTTP {
+			ctx = access.WithSharedProjectRead(ctx)
+		}
+	} else if project == "" {
+		project = s.cfg.DefaultProject
 	}
 	in := memory.SearchInput{
 		Query: a.Query, Type: memory.ObsType(a.Type), Tags: a.Tags, TopicKey: a.TopicKey,
@@ -415,6 +419,7 @@ func (s *Server) handleSearch(ctx context.Context, req *mcpsdk.CallToolRequest, 
 	for _, r := range results {
 		hits = append(hits, map[string]any{
 			"id":                   r.Observation.ID,
+			"agent_id":             r.Observation.AgentID,
 			"title":                r.Observation.Title,
 			"type":                 string(r.Observation.Type),
 			"tags":                 r.Observation.Tags,
@@ -737,6 +742,7 @@ func (s *Server) startManagedLegacy(ctx context.Context, req *mcpsdk.CallToolReq
 type sessionEndArgs struct {
 	SessionID     string   `json:"session_id"`
 	HostSessionID string   `json:"host_session_id,omitempty" jsonschema:"for hook-started legacy sessions, copy mnemos_host_session_id from startup context"`
+	Project       string   `json:"project,omitempty" jsonschema:"optional project label; when supplied it must match the session's bound project"`
 	Summary       string   `json:"summary"`
 	Reflection    string   `json:"reflection,omitempty" jsonschema:"transferable lessons"`
 	Status        string   `json:"status,omitempty" jsonschema:"ok|failed|blocked|abandoned"`
@@ -759,9 +765,26 @@ func (s *Server) handleSessionEnd(ctx context.Context, req *mcpsdk.CallToolReque
 		return nil, nil, err
 	}
 	if s.fixedAgentEnabled() {
-		if _, err := s.verifyFixedSession(ctx, req, a.SessionID); err != nil {
+		verified, err := s.verifyFixedSessionProject(ctx, req, a.SessionID, a.Project)
+		if err != nil {
 			return sessionNotOwnedResult(&session.NotOwnedError{SessionID: a.SessionID})
 		}
+		inv := s.sessionEndInvocation(ctx)
+		inv.HostSessionID = a.HostSessionID
+		inv.CurrentSessionID = verified.ID
+		inv.Project = verified.Project
+		err = s.cfg.Sessions.EndOwned(ctx, closeInput, inv)
+		if err != nil {
+			var rejected *session.NotOwnedError
+			if errors.As(err, &rejected) {
+				return sessionNotOwnedResult(rejected)
+			}
+			return nil, nil, err
+		}
+		if req != nil {
+			s.clearCurrentSession(req.Session, a.SessionID)
+		}
+		return textResult("session " + a.SessionID + " closed (" + string(status) + ")")
 	}
 	inv := s.sessionEndInvocation(ctx)
 	inv.HostSessionID = a.HostSessionID
@@ -1202,6 +1225,7 @@ func (s *Server) handleConvention(ctx context.Context, req *mcpsdk.CallToolReque
 // The caller already has the submitted body; returning the match identity and
 // reason is enough to distinguish a fold from an exact repeated save.
 func saveResultJSON(res *memory.SaveResult, out map[string]any) (*mcpsdk.CallToolResult, any, error) {
+	out["replayed"] = res.Replayed
 	if res.NearDupHint != "" {
 		out["near_dup_hint"] = res.NearDupHint
 	}
@@ -1233,9 +1257,11 @@ func (s *Server) handleTouch(ctx context.Context, req *mcpsdk.CallToolRequest, a
 	}
 	project := s.writeProject(a.Project)
 	if s.fixedAgentEnabled() {
-		if strings.TrimSpace(project) == "" {
-			return nil, nil, fmt.Errorf("%w: project is required", errFixedScopeUnavailable)
+		resolved, err := s.fixedResolvedProject(a.Project, true)
+		if err != nil {
+			return nil, nil, err
 		}
+		project = resolved
 		ctx = s.withFixedScope(ctx, project)
 	}
 	var err error

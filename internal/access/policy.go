@@ -13,6 +13,10 @@ type contextKey struct{}
 // fixedScopeKey carries a standalone stdio fixed subject and project scope.
 type fixedScopeKey struct{}
 
+// sharedProjectReadKey marks a fixed-scope read that may include same-project
+// curated knowledge shared read-only by other Bots.
+type sharedProjectReadKey struct{}
+
 // fixedScope is the default ownership scope for standalone stdio requests.
 type fixedScope struct {
 	SubjectID string
@@ -34,6 +38,19 @@ func FixedScopeFromContext(ctx context.Context) (subjectID, projectID string, ok
 func HasFixedScope(ctx context.Context) bool {
 	_, _, ok := FixedScopeFromContext(ctx)
 	return ok
+}
+
+// WithSharedProjectRead marks a fixed-scope read as eligible for same-project
+// cross-Bot read-only sharing of curated formal knowledge.
+func WithSharedProjectRead(ctx context.Context) context.Context {
+	return context.WithValue(ctx, sharedProjectReadKey{}, true)
+}
+
+// SharedProjectReadFromContext reports whether ctx carries the sharing marker
+// inside a fixed scope.
+func SharedProjectReadFromContext(ctx context.Context) bool {
+	marked, _ := ctx.Value(sharedProjectReadKey{}).(bool)
+	return marked && HasFixedScope(ctx)
 }
 
 // WithEffective binds a validated host policy to a request context. Only a

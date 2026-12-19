@@ -189,6 +189,7 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 			if err := json.Unmarshal([]byte(resultJSON), &result); err != nil {
 				return nil, fmt.Errorf("storage: decode observation save replay: %w", err)
 			}
+			result.Replayed = true
 			return &result, nil
 		}
 		if !errors.Is(err, sql.ErrNoRows) {

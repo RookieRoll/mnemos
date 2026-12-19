@@ -288,6 +288,9 @@ type SaveResult struct {
 	// exact content-hash hit and a near-duplicate fold; NearDup tells the two
 	// apart.
 	Deduped bool
+	// Replayed is true only when a same-key, same-payload retry matched a
+	// stored scoped event receipt and returned its original result.
+	Replayed bool
 	// NearDup is non-nil when a near-duplicate rule folded this save into an
 	// existing observation. Observation then holds that survivor, no second
 	// live row exists, and NearDup retains the merged-away body so the caller

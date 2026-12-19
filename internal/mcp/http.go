@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -42,18 +43,22 @@ type HTTPConfig struct {
 }
 
 // HTTPServer routes /mcp/<Bot ID> to an independent fixed-identity MCP
-// server and stateful StreamableHTTPHandler. Every unregistered, empty,
-// default, or malformed path fails closed with HTTP 404.
+// server and stateful StreamableHTTPHandler. An explicit allowlist keeps strict
+// routing; an empty allowlist dynamically accepts every valid readable Bot ID
+// and loads its handler lazily under a lock. Malformed paths fail closed 404.
 type HTTPServer struct {
 	cfg      HTTPConfig
 	logger   *slog.Logger
+	mu       sync.RWMutex
 	allowed  []string
+	dynamic  bool
 	handlers map[string]*mcpsdk.StreamableHTTPHandler
 }
 
-// NewHTTPServer validates the allowlist and builds one fixed-identity MCP
-// server plus stateful StreamableHTTPHandler per registered Bot ID. All
-// identities share the same service pointers from cfg.Base.
+// NewHTTPServer builds one fixed-identity MCP server plus stateful
+// StreamableHTTPHandler per allowlisted Bot ID, or none for dynamic routing
+// when AllowedAgents is empty. All identities share cfg.Base's service
+// pointers. Dynamic identities load their handler on first valid request.
 func NewHTTPServer(cfg HTTPConfig) (*HTTPServer, error) {
 	if cfg.ListenAddr == "" {
 		cfg.ListenAddr = DefaultMCPHTTPListenAddr
@@ -73,50 +78,57 @@ func NewHTTPServer(cfg HTTPConfig) (*HTTPServer, error) {
 	if cfg.Base.Access != nil {
 		return nil, errors.New("mcp: http fixed identities do not support managed access")
 	}
-	if len(cfg.AllowedAgents) == 0 {
-		return nil, errors.New("mcp: http allowed agents must not be empty")
-	}
 	if cfg.Base.Version == "" {
 		cfg.Base.Version = "dev"
 	}
 
-	seen := make(map[string]struct{}, len(cfg.AllowedAgents))
+	dynamic := len(cfg.AllowedAgents) == 0
 	allowed := make([]string, 0, len(cfg.AllowedAgents))
-	handlers := make(map[string]*mcpsdk.StreamableHTTPHandler, len(cfg.AllowedAgents))
-	for _, id := range cfg.AllowedAgents {
-		if !validAgentID(id) {
-			return nil, fmt.Errorf("mcp: http allowed agent %q is not a valid readable Bot ID", id)
+	if !dynamic {
+		seen := make(map[string]struct{}, len(cfg.AllowedAgents))
+		for _, id := range cfg.AllowedAgents {
+			if !validAgentID(id) {
+				return nil, fmt.Errorf("mcp: http allowed agent %q is not a valid readable Bot ID", id)
+			}
+			if _, dup := seen[id]; dup {
+				return nil, fmt.Errorf("mcp: http allowed agent %q is duplicated", id)
+			}
+			seen[id] = struct{}{}
+			allowed = append(allowed, id)
 		}
-		if _, dup := seen[id]; dup {
-			return nil, fmt.Errorf("mcp: http allowed agent %q is duplicated", id)
-		}
-		seen[id] = struct{}{}
-		allowed = append(allowed, id)
-
-		// Per-identity Config copy: FixedAgentID is set once at construction
-		// and never mutated when requests arrive on another identity's path.
-		base := cfg.Base
-		base.FixedAgentID = id
-		base.Logger = cfg.Logger.With("agent_id", id)
-		srv := NewServer(base)
-		sdkServer := srv.SDK()
-		handler := mcpsdk.NewStreamableHTTPHandler(
-			func(*http.Request) *mcpsdk.Server { return sdkServer },
-			&mcpsdk.StreamableHTTPOptions{
-				Stateless:      false,
-				SessionTimeout: cfg.SessionTimeout,
-				Logger:         cfg.Logger,
-			},
-		)
-		handlers[id] = handler
 	}
 	cfg.AllowedAgents = allowed
-	return &HTTPServer{
+	h := &HTTPServer{
 		cfg:      cfg,
 		logger:   cfg.Logger,
 		allowed:  allowed,
-		handlers: handlers,
-	}, nil
+		dynamic:  dynamic,
+		handlers: make(map[string]*mcpsdk.StreamableHTTPHandler, len(allowed)),
+	}
+	for _, id := range allowed {
+		h.handlers[id] = h.newHandler(id)
+	}
+	return h, nil
+}
+
+// newHandler builds one isolated fixed-identity HTTP handler. HTTP mode never
+// inherits the server startup directory as a default project.
+func (h *HTTPServer) newHandler(id string) *mcpsdk.StreamableHTTPHandler {
+	base := h.cfg.Base
+	base.FixedAgentID = id
+	base.FixedHTTP = true
+	base.DefaultProject = ""
+	base.Logger = h.logger.With("agent_id", id)
+	srv := NewServer(base)
+	sdkServer := srv.SDK()
+	return mcpsdk.NewStreamableHTTPHandler(
+		func(*http.Request) *mcpsdk.Server { return sdkServer },
+		&mcpsdk.StreamableHTTPOptions{
+			Stateless:      false,
+			SessionTimeout: h.cfg.SessionTimeout,
+			Logger:         h.logger,
+		},
+	)
 }
 
 // ValidateLoopbackAddr accepts only an explicit 127.0.0.1 host with a numeric
@@ -156,15 +168,53 @@ func validAgentID(id string) bool {
 	return true
 }
 
-// Identities returns the number of registered Bot IDs.
-func (h *HTTPServer) Identities() int { return len(h.allowed) }
+// Identities returns the configured allowlist size, or the number of dynamic
+// identities loaded so far.
+func (h *HTTPServer) Identities() int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if h.dynamic {
+		return len(h.handlers)
+	}
+	return len(h.allowed)
+}
 
-// AllowedAgents returns a copy of the registered Bot IDs in configuration order.
+// RoutingMode reports "dynamic" for an empty allowlist or "allowlist" when an
+// explicit Bot ID list was configured.
+func (h *HTTPServer) RoutingMode() string {
+	if h.dynamic {
+		return "dynamic"
+	}
+	return "allowlist"
+}
+
+// AllowedAgents returns a copy of the configured allowlist in order. Dynamic
+// mode has no preconfigured list and returns nil.
 func (h *HTTPServer) AllowedAgents() []string {
 	return append([]string(nil), h.allowed...)
 }
 
-// ServeHTTP routes only exact registered MCP paths and GET/HEAD /healthz.
+func (h *HTTPServer) handlerFor(id string) (*mcpsdk.StreamableHTTPHandler, bool) {
+	h.mu.RLock()
+	handler, ok := h.handlers[id]
+	h.mu.RUnlock()
+	if ok {
+		return handler, true
+	}
+	if !h.dynamic || !validAgentID(id) {
+		return nil, false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if handler, ok := h.handlers[id]; ok {
+		return handler, true
+	}
+	handler = h.newHandler(id)
+	h.handlers[id] = handler
+	return handler, true
+}
+
+// ServeHTTP routes only valid allowlisted or dynamic MCP paths and GET/HEAD /healthz.
 func (h *HTTPServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.logger.Debug("mcp http request", "method", r.Method, "path", r.URL.Path)
 	if r.URL.Path == "/healthz" {
@@ -179,7 +229,12 @@ func (h *HTTPServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.HasPrefix(r.URL.Path, "/mcp/") {
 		id := strings.TrimPrefix(r.URL.Path, "/mcp/")
-		if handler, ok := h.handlers[id]; ok {
+		if h.dynamic && !validAgentID(id) {
+			drainRequestBody(w, r)
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		if handler, ok := h.handlerFor(id); ok {
 			handler.ServeHTTP(w, r)
 			return
 		}
@@ -212,7 +267,9 @@ type healthzResponse struct {
 	Status               string `json:"status"`
 	Version              string `json:"version"`
 	Database             string `json:"database"`
+	RoutingMode          string `json:"routing_mode"`
 	RegisteredIdentities int    `json:"registered_identities"`
+	LoadedIdentities     int    `json:"loaded_identities"`
 	OpenSessions         *int   `json:"open_sessions,omitempty"`
 	OldestOpenStartedAt  string `json:"oldest_open_session_started_at,omitempty"`
 }
@@ -220,11 +277,14 @@ type healthzResponse struct {
 func (h *HTTPServer) serveHealthz(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
+	identities := h.Identities()
 	resp := healthzResponse{
 		Status:               "ok",
 		Version:              h.cfg.Base.Version,
 		Database:             "ok",
-		RegisteredIdentities: len(h.allowed),
+		RoutingMode:          h.RoutingMode(),
+		RegisteredIdentities: identities,
+		LoadedIdentities:     identities,
 	}
 	status := http.StatusOK
 	if err := h.cfg.HealthCheck(ctx); err != nil {
@@ -266,7 +326,8 @@ func (h *HTTPServer) Serve(ctx context.Context) error {
 	g.Go(func() error {
 		h.logger.Info("mcp http listen",
 			"addr", h.cfg.ListenAddr,
-			"identities", len(h.allowed),
+			"identities", h.Identities(),
+			"routing_mode", h.RoutingMode(),
 			"session_timeout", h.cfg.SessionTimeout.String(),
 			"version", h.cfg.Base.Version)
 		err := srv.ListenAndServe()

@@ -263,19 +263,18 @@ func runServeWithHost(ctx context.Context, args []string, hostSession func(*http
 
 	if mcpHTTPMode {
 		baseCfg := mcp.Config{
-			Flow:           continuitySvc,
-			Name:           "mnemos",
-			Version:        version.Version,
-			Profile:        cfg.MCP.Profile,
-			Memory:         mem,
-			Native:         nativeIndex,
-			Sessions:       sess,
-			Skills:         skl,
-			Touches:        db.Touches(),
-			Prewarm:        pw,
-			Rumination:     rum,
-			Logger:         logger,
-			DefaultProject: serverProject(),
+			Flow:       continuitySvc,
+			Name:       "mnemos",
+			Version:    version.Version,
+			Profile:    cfg.MCP.Profile,
+			Memory:     mem,
+			Native:     nativeIndex,
+			Sessions:   sess,
+			Skills:     skl,
+			Touches:    db.Touches(),
+			Prewarm:    pw,
+			Rumination: rum,
+			Logger:     logger,
 		}
 		httpMCP, err := mcp.NewHTTPServer(mcp.HTTPConfig{
 			Base:           baseCfg,
@@ -301,6 +300,7 @@ func runServeWithHost(ctx context.Context, args []string, hostSession func(*http
 			"version", version.Version,
 			"addr", mcpHTTPAddr,
 			"identities", httpMCP.Identities(),
+			"routing_mode", httpMCP.RoutingMode(),
 			"session_timeout", mcpHTTPSessionTimeout.String(),
 			"db", cfg.Storage.Path)
 		if err := httpMCP.Serve(ctx); err != nil {

@@ -15,7 +15,7 @@ The JSON payload is one object up to 32 KiB. `resolve` requires `candidate_id`, 
 
 The tool descriptions below document the complete `maintenance` profile, including shared core tools and advanced tools. A call to an advanced tool requires selecting `maintenance` before the server starts; the default core process does not advertise those tools.
 
-Writes that omit `project` (`mnemos_save`, `mnemos_correct`, `mnemos_convention`, `mnemos_touch`, `mnemos_session_start`) land in the project the server was started in, which is the basename of its working directory. Claude Code and Codex start the server in the project root. Pass `"project": "*"` to save a memory that applies to every project.
+Writes that omit `project` (`mnemos_save`, `mnemos_correct`, `mnemos_convention`, `mnemos_touch`, `mnemos_session_start`) land in the project the server was started in, which is the basename of its working directory. Claude Code and Codex start the server in the project root. Pass `"project": "*"` to save a memory that applies to every project. In fixed HTTP identity mode the startup directory is never a default project: operations that accept `project` require a non-empty explicit value (except an existing continuity workspace binding), and tools without a `project` argument may reverse-look up the verified session's bound project.
 
 ## Shared session continuity (explicit v1)
 
@@ -137,7 +137,7 @@ Store an agent-curated observation.
 | `rationale` |   | why this memory matters |
 | `pinned` |   | `true` to pin as core memory: immune to decay, Tier-0 prewarm slot, clears expiry |
 
-Returns `{id, title, type, source_kind, trust_tier, derived_from, pinned, created_at, deduped, topic_key, evidence}`. `deduped: true` means an identical live observation already existed; its access counter was bumped instead.
+Returns `{id, title, type, source_kind, trust_tier, derived_from, pinned, created_at, deduped, replayed, topic_key, evidence}`. `deduped: true` means an identical live observation already existed; its access counter was bumped instead. `replayed: true` means the same `event_key` and payload matched a stored receipt and returned the original result without writing again; the first write or a non-receipt content dedup returns `replayed: false`.
 
 ### `mnemos_search`
 BM25 + importance + recency + access-frequency ranked search.
@@ -156,7 +156,7 @@ BM25 + importance + recency + access-frequency ranked search.
 | `topic_key` |   | optional exact case-sensitive topic filter, no ranking boost |
 | `native_cross_project` |   | explicitly include configured-root native notes from other projects |
 
-Returns `{results: [{id, title, type, tags, importance, score, relevance, policy_factor, graph_factor, contradiction_factor, expanded_from, contradicted_by, pinned, snippet, created_at, source_kind, trust_tier, derived_from}], retrieval_mode}`.
+Returns `{results: [{id, agent_id, title, type, tags, importance, score, relevance, policy_factor, graph_factor, contradiction_factor, expanded_from, contradicted_by, pinned, snippet, created_at, source_kind, trust_tier, derived_from}], retrieval_mode}`. In fixed HTTP identity mode, default live non-raw searches with an explicit `project` also include other Bots' same-project curated formal knowledge read-only, with the original author in `agent_id`; raw, skill-tier, preference, session-derived, internal and stale records remain private.
 
 When `[native_memory].enabled` is true, `native_results` is a separate array
 with note ID, project, configured root, modification time, safety risk and a
@@ -174,7 +174,10 @@ save (`default`). IDs are deduplicated in first-requested order. Scope is hard:
 missing, other-project/agent, and hidden IDs all return `unavailable` with no body.
 Project-less global observations remain visible within the selected project.
 Short observation IDs resolve only in the same scope; ambiguous prefixes return
-an error requiring the full ID.
+an error requiring the full ID. In fixed HTTP identity mode, default live
+non-raw `get_many` with explicit `project` also resolves and returns other Bots'
+same-project curated formal knowledge read-only, exposing the original
+`agent_id` without mutating the shared row's access bookkeeping.
 
 When native indexing is enabled, `native:` IDs return in the separate
 `native_items` field. The configured root and project are checked again when

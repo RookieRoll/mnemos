@@ -16,22 +16,38 @@ func scopedReadWhere(ctx context.Context, in memory.ScopedReadInput) (string, []
 	if in.Project == "" || in.AgentID == "" {
 		return "", nil, fmt.Errorf("storage: scoped read needs project and agent: %w", memory.ErrInvalidReadInput)
 	}
+	at := in.AsOf
+	if at.IsZero() {
+		at = in.Now
+	}
+	var where string
+	var args []any
 	// Project-less observations are global knowledge visible to a selected
 	// project in legacy scope, while a different named project remains
 	// unavailable. Fixed scope treats stored empty attribution as unowned.
-	where := "(project = ? OR project IS NULL OR project = '') AND agent_id = ?"
 	if access.HasFixedScope(ctx) {
-		where = "project = ? AND agent_id = ?"
+		if sharedReadEnabled(ctx, in.Project, in.AgentID, in.IncludeRaw, in.IncludeStale, in.AsOf) {
+			if at.IsZero() {
+				at = time.Now().UTC()
+			}
+			var sb strings.Builder
+			sb.WriteString("project = ? AND (agent_id = ? OR ")
+			args = append(args, in.Project, in.AgentID)
+			args = appendSharedKnowledgePredicate(&sb, args, "", in.AgentID, at)
+			sb.WriteString(")")
+			where = sb.String()
+		} else {
+			where = "project = ? AND agent_id = ?"
+			args = []any{in.Project, in.AgentID}
+		}
+	} else {
+		where = "(project = ? OR project IS NULL OR project = '') AND agent_id = ?"
+		args = []any{in.Project, in.AgentID}
 	}
-	args := []any{in.Project, in.AgentID}
 	if !in.IncludeRaw {
 		where += " AND trust_tier != 'raw'"
 	}
 	if !in.IncludeStale {
-		at := in.AsOf
-		if at.IsZero() {
-			at = in.Now
-		}
 		if at.IsZero() {
 			return "", nil, fmt.Errorf("storage: scoped read needs a visibility instant")
 		}

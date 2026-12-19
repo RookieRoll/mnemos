@@ -56,6 +56,15 @@ func (s *Server) withFixedScope(ctx context.Context, project string) context.Con
 // fixedResolvedProject applies the existing project resolution rules and
 // rejects an unresolvable project in fixed standalone mode.
 func (s *Server) fixedResolvedProject(project string, write bool) (string, error) {
+	if s.fixedAgentEnabled() && s.cfg.FixedHTTP {
+		if write && project == GlobalProject {
+			return "", fmt.Errorf("%w: project is required", errFixedScopeUnavailable)
+		}
+		if strings.TrimSpace(project) == "" {
+			return "", fmt.Errorf("%w: project is required", errFixedScopeUnavailable)
+		}
+		return project, nil
+	}
 	if write {
 		project = s.writeProject(project)
 	} else if project == "" {
@@ -80,7 +89,7 @@ func (s *Server) fixedLookupProject(ctx context.Context, connection *mcpsdk.Serv
 			return sess.Project, nil
 		}
 	}
-	if strings.TrimSpace(s.cfg.DefaultProject) == "" {
+	if s.cfg.FixedHTTP || strings.TrimSpace(s.cfg.DefaultProject) == "" {
 		return "", errFixedScopeUnavailable
 	}
 	return s.cfg.DefaultProject, nil
@@ -95,6 +104,10 @@ func (s *Server) fixedLookupProjectForCall(ctx context.Context, req *mcpsdk.Call
 }
 
 func (s *Server) verifyFixedSession(ctx context.Context, req *mcpsdk.CallToolRequest, sessionID string) (*session.Session, error) {
+	return s.verifyFixedSessionProject(ctx, req, sessionID, "")
+}
+
+func (s *Server) verifyFixedSessionProject(ctx context.Context, req *mcpsdk.CallToolRequest, sessionID, explicitProject string) (*session.Session, error) {
 	if !s.fixedAgentEnabled() {
 		return nil, nil
 	}
@@ -104,6 +117,14 @@ func (s *Server) verifyFixedSession(ctx context.Context, req *mcpsdk.CallToolReq
 	sess, err := s.cfg.Sessions.Get(ctx, sessionID)
 	if err != nil || sess.AgentID != s.cfg.FixedAgentID || strings.TrimSpace(sess.Project) == "" {
 		return nil, errFixedScopeUnavailable
+	}
+	if strings.TrimSpace(explicitProject) != "" && explicitProject != sess.Project {
+		return nil, errFixedScopeUnavailable
+	}
+	if s.cfg.FixedHTTP {
+		// Reconnect may lose the MCP transport session; ownership is proven by
+		// the real session row belonging to this fixed Bot ID.
+		return sess, nil
 	}
 	project, err := s.fixedLookupProjectForCall(ctx, req)
 	if err != nil || sess.Project != project {

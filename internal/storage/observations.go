@@ -369,13 +369,20 @@ func (s *obsStore) Search(ctx context.Context, in memory.SearchInput) ([]memory.
 	  JOIN observations o ON o.rowid = observations_fts.rowid
 	 WHERE observations_fts MATCH ?`)
 
-	if in.AgentID != "" {
-		sb.WriteString(` AND o.agent_id = ?`)
-		args = append(args, in.AgentID)
-	}
-	if in.Project != "" {
-		sb.WriteString(` AND o.project = ?`)
-		args = append(args, in.Project)
+	if sharedReadEnabled(ctx, in.Project, in.AgentID, in.IncludeRaw, in.IncludeStale, in.AsOf) {
+		sb.WriteString(` AND o.project = ? AND (o.agent_id = ? OR `)
+		args = append(args, in.Project, in.AgentID)
+		args = appendSharedKnowledgePredicate(&sb, args, "o", in.AgentID, asOf)
+		sb.WriteString(`)`)
+	} else {
+		if in.AgentID != "" {
+			sb.WriteString(` AND o.agent_id = ?`)
+			args = append(args, in.AgentID)
+		}
+		if in.Project != "" {
+			sb.WriteString(` AND o.project = ?`)
+			args = append(args, in.Project)
+		}
 	}
 	if in.TopicKey != "" {
 		sb.WriteString(` AND o.topic_key = ?`)
@@ -759,17 +766,24 @@ func (s *obsStore) ListEmbeddings(ctx context.Context, in memory.SearchInput) ([
 	var sb strings.Builder
 	sb.WriteString(selectObsSQL + ` WHERE embedding IS NOT NULL`)
 	args := []any{}
-	if in.AgentID != "" {
-		sb.WriteString(` AND agent_id = ?`)
-		args = append(args, in.AgentID)
+	if sharedReadEnabled(ctx, in.Project, in.AgentID, in.IncludeRaw, in.IncludeStale, in.AsOf) {
+		sb.WriteString(` AND project = ? AND (agent_id = ? OR `)
+		args = append(args, in.Project, in.AgentID)
+		args = appendSharedKnowledgePredicate(&sb, args, "", in.AgentID, asOf)
+		sb.WriteString(`)`)
+	} else {
+		if in.AgentID != "" {
+			sb.WriteString(` AND agent_id = ?`)
+			args = append(args, in.AgentID)
+		}
+		if in.Project != "" {
+			sb.WriteString(` AND project = ?`)
+			args = append(args, in.Project)
+		}
 	}
 	if in.TopicKey != "" {
 		sb.WriteString(` AND topic_key = ?`)
 		args = append(args, in.TopicKey)
-	}
-	if in.Project != "" {
-		sb.WriteString(` AND project = ?`)
-		args = append(args, in.Project)
 	}
 	if in.Type != "" {
 		sb.WriteString(` AND obs_type = ?`)

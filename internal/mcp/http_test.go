@@ -156,12 +156,13 @@ func TestHTTPServerFailClosedPathsAndHealthz(t *testing.T) {
 		Status               string `json:"status"`
 		Version              string `json:"version"`
 		Database             string `json:"database"`
+		RoutingMode          string `json:"routing_mode"`
 		RegisteredIdentities int    `json:"registered_identities"`
 	}
 	if err := json.NewDecoder(get.Body).Decode(&health); err != nil {
 		t.Fatal(err)
 	}
-	if health.Status != "ok" || health.Version != "test-http" || health.Database != "ok" || health.RegisteredIdentities != 2 {
+	if health.Status != "ok" || health.Version != "test-http" || health.Database != "ok" || health.RoutingMode != "allowlist" || health.RegisteredIdentities != 2 {
 		t.Fatalf("healthz = %+v", health)
 	}
 
@@ -216,12 +217,13 @@ func TestHTTPServerFailClosedPathsAndHealthz(t *testing.T) {
 		Status               string `json:"status"`
 		Version              string `json:"version"`
 		Database             string `json:"database"`
+		RoutingMode          string `json:"routing_mode"`
 		RegisteredIdentities int    `json:"registered_identities"`
 	}{}
 	if err := json.NewDecoder(downResp.Body).Decode(&health); err != nil {
 		t.Fatal(err)
 	}
-	if health.Status != "degraded" || health.Database != "error" {
+	if health.Status != "degraded" || health.Database != "error" || health.RoutingMode != "allowlist" {
 		t.Fatalf("degraded healthz = %+v", health)
 	}
 }
@@ -251,7 +253,6 @@ func TestHTTPServerValidationHelpers(t *testing.T) {
 	}{
 		{"non-loopback", mcp.HTTPConfig{Base: cfg, AllowedAgents: []string{httpAgentA}, ListenAddr: "0.0.0.0:18765", SessionTimeout: time.Minute, HealthCheck: health}},
 		{"zero timeout", mcp.HTTPConfig{Base: cfg, AllowedAgents: []string{httpAgentA}, ListenAddr: "127.0.0.1:18765", HealthCheck: health}},
-		{"empty allowlist", mcp.HTTPConfig{Base: cfg, ListenAddr: "127.0.0.1:18765", SessionTimeout: time.Minute, HealthCheck: health}},
 		{"empty id", mcp.HTTPConfig{Base: cfg, AllowedAgents: []string{""}, ListenAddr: "127.0.0.1:18765", SessionTimeout: time.Minute, HealthCheck: health}},
 		{"default id", mcp.HTTPConfig{Base: cfg, AllowedAgents: []string{"default"}, ListenAddr: "127.0.0.1:18765", SessionTimeout: time.Minute, HealthCheck: health}},
 		{"uppercase id", mcp.HTTPConfig{Base: cfg, AllowedAgents: []string{"Dev-Pi"}, ListenAddr: "127.0.0.1:18765", SessionTimeout: time.Minute, HealthCheck: health}},
@@ -366,7 +367,8 @@ func TestHTTPServerIdentityRoutingIsolationAndEventKeys(t *testing.T) {
 		t.Fatalf("default rows written: %d", n)
 	}
 
-	// B is a separate identity/project scope: cannot search, batch-read, or close A.
+	// B shares A's same-project curated formal knowledge read-only, and sees the
+	// original author; B still cannot write, mutate, or close A's records.
 	res, text = callHTTPTool(t, clientB, "mnemos_search", map[string]any{"query": "alpha", "project": "proj"})
 	if res.IsError {
 		t.Fatalf("search B: %s", text)
@@ -376,8 +378,21 @@ func TestHTTPServerIdentityRoutingIsolationAndEventKeys(t *testing.T) {
 	if !ok {
 		t.Fatalf("B search response missing results array: %s", text)
 	}
-	if len(resultsB) != 0 {
-		t.Fatalf("B search saw A data: %s", text)
+	if len(resultsB) != 3 {
+		t.Fatalf("B search shared results=%d, want 3: %s", len(resultsB), text)
+	}
+	seenShared := map[string]bool{}
+	for _, raw := range resultsB {
+		hit := raw.(map[string]any)
+		if hit["agent_id"] != httpAgentA {
+			t.Fatalf("shared search hit lost original agent_id: %v", hit)
+		}
+		if id, _ := hit["id"].(string); id != "" {
+			seenShared[id] = true
+		}
+	}
+	if !seenShared[obsA] {
+		t.Fatalf("B search missed A shared record %s: %s", obsA, text)
 	}
 	res, text = callHTTPTool(t, clientB, "mnemos_get_many", map[string]any{"project": "proj", "ids": []string{obsA}})
 	if res.IsError {
@@ -389,11 +404,11 @@ func TestHTTPServerIdentityRoutingIsolationAndEventKeys(t *testing.T) {
 		t.Fatalf("B get_many missing items array or wrong length: %s", text)
 	}
 	itemB, ok := itemsB[0].(map[string]any)
-	if !ok || itemB["id"] != obsA || itemB["status"] != "unavailable" {
-		t.Fatalf("B get_many item=%#v want id=%s status=unavailable", itemsB[0], obsA)
+	if !ok || itemB["id"] != obsA || itemB["status"] != "ok" || itemB["agent_id"] != httpAgentA {
+		t.Fatalf("B get_many item=%#v want shared id=%s agent=%s", itemsB[0], obsA, httpAgentA)
 	}
-	if strings.Contains(text, "alpha searchable body") {
-		t.Fatalf("B get_many leaked A body: %s", text)
+	if !strings.Contains(text, "alpha searchable body") || !strings.Contains(text, `"AgentID": "`+httpAgentA+`"`) {
+		t.Fatalf("B get_many shared detail missing body or author: %s", text)
 	}
 
 	obsBefore := countSQL(t, env.db, `SELECT COUNT(*) FROM observations`)
@@ -420,16 +435,9 @@ func TestHTTPServerIdentityRoutingIsolationAndEventKeys(t *testing.T) {
 		t.Fatalf("A session was mutated by B: %+v err=%v", openA, err)
 	}
 
-	// A second connection to the same Bot cannot close the first connection's session either.
+	// Same Bot reconnect opens an independent parallel session and keeps the
+	// original session open until its own close call.
 	clientA2 := env.connect(httpAgentA)
-	res, text = callHTTPTool(t, clientA2, "mnemos_session_end", map[string]any{"session_id": sessA, "summary": "not mine"})
-	if !res.IsError || !strings.Contains(text, "session_not_owned") {
-		t.Fatalf("second A connection closed first connection's session: IsError=%v text=%s", res.IsError, text)
-	}
-	if openA, _ = env.sessions.Get(context.Background(), sessA); openA.EndedAt != nil {
-		t.Fatal("A session ended by wrong connection")
-	}
-	// Same Bot concurrent connection keeps its own independent current session.
 	res, text = callHTTPTool(t, clientA2, "mnemos_session_start", map[string]any{"project": "proj", "goal": "second parallel"})
 	if res.IsError {
 		t.Fatalf("session_start A2: %s", text)

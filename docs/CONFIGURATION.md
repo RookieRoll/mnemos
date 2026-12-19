@@ -51,7 +51,8 @@ profile = "core"
 enabled = false
 listen_addr = "127.0.0.1:18765"
 session_timeout = "30m"
-# allowed_agents 默认是 17 个现役 OpenMausBot Bot 英文标识；显式配置时必须是互不重复的小写可读标识。
+# allowed_agents 留空（默认）时按 /mcp/<合法英文 Bot 标识> 动态放行并懒加载独立固定身份；
+# 显式配置非空列表时只按白名单严格路由，列表项必须是互不重复的小写可读标识。
 
 [maintenance]
 enabled = true
@@ -174,7 +175,7 @@ Omitting a field uses the default shown above. Boolean `false`, empty strings an
 | `mcp_http.enabled` | `false` | 为 true 时 `mnemos serve` 启动 loopback Streamable HTTP MCP；也可用 `serve --mcp-http ADDR` 显式启用。该模式不接受 `access.managed = true`。 |
 | `mcp_http.listen_addr` | `127.0.0.1:18765` | 只接受显式 `127.0.0.1:<port>`；通配地址、主机名与 IPv6 监听在加载/启动时拒绝。 |
 | `mcp_http.session_timeout` | `30m` | 有状态 Streamable HTTP 传输空闲超时，必须为正 Go duration；业务会话记录不会因此被关闭。 |
-| `mcp_http.allowed_agents` | 17 个现役 OpenMausBot Bot 标识（如 `bot-designer`、`dev-codex`、`pm-other`、`dev-opencode`、`dev-pi`、`mausbot`、`archive`、`qa`、`code-review`、`plan-review`、`architect`、`kpi`、`report`、`pm-framework`、`pm-docs`、`pm-platform`、`pm-pdlc`） | 每个标识在 `/mcp/<Bot 标识>` 获得独立固定身份 `FixedAgentID`；标识仅允许小写字母/数字/`-`/`_`，首字符为 `[a-z0-9]`，长度 1..64；空值、`default`、大写、空格、斜杠、`.`/`..` 与重复项在加载/启动时拒绝。未登记标识（含未登记 UUID）、空路径与 `default` 路径返回 HTTP 404。 |
+| `mcp_http.allowed_agents` | 空（动态放行） | 留空或 `[]` 时启动不拒绝，`/mcp/<Bot 标识>` 对任意满足校验规则的合法英文标识按需线程安全地懒加载/复用独立固定身份并服务；非法标识返回 HTTP 404。显式配置非空列表时只允许列表内的标识，未登记合法标识也返回 HTTP 404。每个标识均仅允许小写字母/数字/`-`/`_`，首字符为 `[a-z0-9]`，长度 1..64；空值、`default`、大写、空格、斜杠、`.`/`..` 与重复项在加载/启动时拒绝。固定 HTTP 模式下同项目跨 Bot 仅只读共享正式的 `curated` 知识，写入与会话仍严格隔离；不采用服务启动目录作为默认 `project`。`/healthz` 的 `routing_mode` 返回 `dynamic` 或 `allowlist`，`registered_identities` 与 `loaded_identities` 返回白名单数或已加载动态身份数。 |
 
 `serve --http` 与 `[mcp_http] enabled = true` 或 `serve --mcp-http` 互斥，同时给出会直接报错退出而不会静默忽略显式 HTTP 标志。`serve --log-file <path>` 由服务端在运行期持续轮转日志（含 slog 与 Go 层 stdout/stderr）：`--log-max-bytes` 默认 20 MiB（单文件上限），`--log-max-archives` 默认 5（`.1`..`.5` 归档，旧归档自动淘汰），`--log-level` 默认 `info`。`scripts/start-mnemos-http.ps1` 与 `scripts/stop-mnemos-http.ps1` 用进程专属 Windows 命名事件触发优雅退出并等待在途请求，超时后才强制结束进程。
 

@@ -742,6 +742,7 @@ func (s *Service) SearchWithMode(ctx context.Context, in SearchInput) ([]SearchR
 		mode = RetrievalHybrid
 	}
 	sort.SliceStable(kept, func(i, j int) bool { return kept[i].Score > kept[j].Score })
+	shareRead := access.SharedProjectReadFromContext(ctx) && in.Project != "" && in.AgentID != "" && !in.IncludeRaw && !in.IncludeStale && in.AsOf.IsZero()
 
 	// --- 1-Hop Graph Expansion --------------------------------------
 	// Inspect initial top hits (up to top 3 with Score > 0.45) for live
@@ -765,7 +766,7 @@ func (s *Service) SearchWithMode(ctx context.Context, in SearchInput) ([]SearchR
 				if seenIDs[n.Observation.ID] {
 					continue
 				}
-				if !expansionVisible(in, n.Observation) {
+				if !expansionVisible(in, n.Observation, shareRead) {
 					continue
 				}
 				seenIDs[n.Observation.ID] = true
@@ -807,6 +808,9 @@ func (s *Service) SearchWithMode(ctx context.Context, in SearchInput) ([]SearchR
 				refIDs := make([]string, 0, len(refs))
 				var warnParts []string
 				for _, r := range refs {
+					if access.HasFixedScope(ctx) && !visibleContradiction(in, r.Observation, shareRead) {
+						continue
+					}
 					refIDs = append(refIDs, r.Observation.ID)
 					if r.Observation.TrustTier == TrustCurated || r.Observation.TrustTier == TrustSkill {
 						hasCuratedOrSkill = true
@@ -814,6 +818,9 @@ func (s *Service) SearchWithMode(ctx context.Context, in SearchInput) ([]SearchR
 					} else {
 						warnParts = append(warnParts, fmt.Sprintf("%s (unverified source): %s", r.Observation.ID, r.Observation.Title))
 					}
+				}
+				if len(refIDs) == 0 {
+					continue
 				}
 				factor := 0.75
 				if hasCuratedOrSkill {
@@ -886,7 +893,7 @@ func (s *Service) compatibleEmbedding(o Observation, query []float32) bool {
 // query's scoping filters or the raw-tier quarantine: prewarm searches
 // constrain type and project, and surfacing quarantined raw content through
 // a link would breach the trust boundary the search filter enforces.
-func expansionVisible(in SearchInput, o Observation) bool {
+func expansionVisible(in SearchInput, o Observation, shareRead bool) bool {
 	if in.TopicKey != "" && o.TopicKey != in.TopicKey {
 		return false
 	}
@@ -900,7 +907,9 @@ func expansionVisible(in SearchInput, o Observation) bool {
 		return false
 	}
 	if in.AgentID != "" && o.AgentID != in.AgentID {
-		return false
+		if !shareRead || !ShareableObservation(o) {
+			return false
+		}
 	}
 	if in.MinImportance > 0 && o.Importance < in.MinImportance {
 		return false
@@ -918,6 +927,15 @@ func expansionVisible(in SearchInput, o Observation) bool {
 		}
 	}
 	return true
+}
+
+// visibleContradiction keeps fixed-scope annotation from surfacing another
+// Bot's private or non-shareable records through a contradiction edge.
+func visibleContradiction(in SearchInput, o Observation, shareRead bool) bool {
+	if o.AgentID == in.AgentID && o.Project == in.Project {
+		return true
+	}
+	return shareRead && o.Project == in.Project && ShareableObservation(o) && o.Live(time.Now().UTC())
 }
 
 // snippetFrom renders a one-line preview for vector-recall hits, which —

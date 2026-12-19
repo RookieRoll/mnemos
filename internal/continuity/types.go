@@ -161,6 +161,7 @@ type ContextInput struct {
 	AgentID         string `json:"agent_id,omitempty"`
 	CWD             string `json:"cwd,omitempty"`
 	WorkspaceRoot   string `json:"workspace_root,omitempty"`
+	Project         string `json:"project,omitempty"`
 	SessionID       string `json:"session_id"`
 	SourceSessionID string `json:"source_session_id,omitempty"`
 	Task            string `json:"task,omitempty"`
