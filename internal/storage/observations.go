@@ -15,6 +15,8 @@ import (
 // Observations returns the observation store backed by this DB.
 func (d *DB) Observations() memory.Store { return &obsStore{db: d.sql, path: d.path} }
 
+var _ memory.GraphSearchReader = (*obsStore)(nil)
+
 // FencedObservations returns the observation store's transaction-fenced
 // maintenance surface for dream passes.
 func (d *DB) FencedObservations() memory.FencedMaintenance {
@@ -837,12 +839,19 @@ func (s *obsStore) MarkExported(ctx context.Context, id string, at time.Time) er
 // capped at perParent entries per parent (no cap when perParent <= 0), so
 // graph expansion is reproducible run to run.
 func (s *obsStore) ListNeighborsFor(ctx context.Context, ids []string, perParent int) ([]memory.Neighbour, error) {
+	return s.ListNeighborsForSearch(ctx, ids, defaultGraphSearchInput(ctx), perParent)
+}
+
+// ListNeighborsForSearch pushes the search scope, sharing visibility, time
+// validity and expansion filters into SQL before the per-parent cap is applied.
+func (s *obsStore) ListNeighborsForSearch(ctx context.Context, ids []string, in memory.SearchInput, perParent int) ([]memory.Neighbour, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	now := time.Now().UTC()
+	at := graphSearchInstant(in)
 	ph := placeholders(len(ids))
-	query := `
+	var query strings.Builder
+	query.WriteString(`
 		SELECT e.parent_id, ` + observationProjection("o") + `
 		  FROM (
 		        SELECT l.source_id AS parent_id, l.target_id AS nb_id
@@ -862,9 +871,8 @@ func (s *obsStore) ListNeighborsFor(ctx context.Context, ids []string, perParent
 		         WHERE je.value IN (` + ph + `)
 		       ) e
 		  JOIN observations o ON o.id = e.nb_id
-		 WHERE ` + liveObsSQL("o") + `
-		 ORDER BY e.parent_id, o.created_at, o.id`
-	args := make([]any, 0, 4*len(ids)+4)
+		 WHERE 1=1`)
+	args := make([]any, 0, 4*len(ids)+24)
 	args = append(args, string(memory.LinkRefines))
 	for _, id := range ids {
 		args = append(args, id)
@@ -879,9 +887,13 @@ func (s *obsStore) ListNeighborsFor(ctx context.Context, ids []string, perParent
 	for _, id := range ids {
 		args = append(args, id)
 	}
-	args = append(args, now, now)
+	args = appendSearchScopePredicate(&query, args, "o", ctx, in, at)
+	args = appendGraphValidityPredicate(&query, args, "o", in, at)
+	args = appendNeighborSearchPredicate(&query, args, "o", in)
+	query.WriteString(`
+		 ORDER BY e.parent_id, o.created_at, o.id`)
 
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.db.QueryContext(ctx, query.String(), args...)
 	if err != nil {
 		return nil, fmt.Errorf("list neighbours: %w", err)
 	}
@@ -917,12 +929,19 @@ func (s *obsStore) ListNeighborsFor(ctx context.Context, ids []string, perParent
 // refuting observation; its trust tier carries how much weight the
 // refutation deserves. Ordered by (candidate id, refuter id).
 func (s *obsStore) ListContradictors(ctx context.Context, ids []string) ([]memory.Contradictor, error) {
+	return s.ListContradictorsForSearch(ctx, ids, defaultGraphSearchInput(ctx))
+}
+
+// ListContradictorsForSearch pushes fixed-scope sharing visibility and the
+// search validity window into SQL before results are returned.
+func (s *obsStore) ListContradictorsForSearch(ctx context.Context, ids []string, in memory.SearchInput) ([]memory.Contradictor, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	now := time.Now().UTC()
+	at := graphSearchInstant(in)
 	ph := placeholders(len(ids))
-	query := `
+	var query strings.Builder
+	query.WriteString(`
 		SELECT e.candidate_id, ` + observationProjection("o") + `
 		  FROM (
 		        SELECT source_id AS candidate_id, target_id AS other_id
@@ -934,9 +953,8 @@ func (s *obsStore) ListContradictors(ctx context.Context, ids []string) ([]memor
 		         WHERE link_type = ? AND target_id IN (` + ph + `)
 		       ) e
 		  JOIN observations o ON o.id = e.other_id
-		 WHERE ` + liveObsSQL("o") + `
-		 ORDER BY e.candidate_id, e.other_id`
-	args := make([]any, 0, 2*len(ids)+4)
+		 WHERE 1=1`)
+	args := make([]any, 0, 2*len(ids)+16)
 	args = append(args, string(memory.LinkContradicts))
 	for _, id := range ids {
 		args = append(args, id)
@@ -945,9 +963,12 @@ func (s *obsStore) ListContradictors(ctx context.Context, ids []string) ([]memor
 	for _, id := range ids {
 		args = append(args, id)
 	}
-	args = append(args, now, now)
+	args = appendContradictionScopePredicate(&query, args, "o", ctx, in, at)
+	args = appendGraphValidityPredicate(&query, args, "o", in, at)
+	query.WriteString(`
+		 ORDER BY e.candidate_id, e.other_id`)
 
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.db.QueryContext(ctx, query.String(), args...)
 	if err != nil {
 		return nil, fmt.Errorf("list contradictors: %w", err)
 	}

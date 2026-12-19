@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/polyxmedia/mnemos/internal/access"
 	"github.com/polyxmedia/mnemos/internal/memory"
@@ -97,5 +98,103 @@ func TestFixedSharedProjectHybridSearchAndGetMany(t *testing.T) {
 	}
 	if plainBatch.Items[0].Status != memory.ReadUnavailable {
 		t.Fatalf("non-sharing fixed get_many exposed foreign row: %+v", plainBatch)
+	}
+}
+
+// TestFixedSharedGraphQueriesFilterBeforeCapAndTime guards the review fixes:
+// graph expansion/contradiction visibility and validity are filtered in SQL
+// before the per-parent cap, and future valid_from rows cannot leak through
+// links or contradiction edges.
+func TestFixedSharedGraphQueriesFilterBeforeCapAndTime(t *testing.T) {
+	ctx := context.Background()
+	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "shared-graph.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	store := db.Observations()
+	svc := memory.NewService(memory.Config{Store: store})
+	now := time.Now().UTC()
+	base := now.Add(-2 * time.Hour)
+	future := now.Add(time.Hour)
+	expired := now.Add(-time.Hour)
+
+	insert := func(o *memory.Observation) {
+		t.Helper()
+		if err := store.Insert(ctx, o); err != nil {
+			t.Fatalf("insert %s: %v", o.ID, err)
+		}
+	}
+	const parentID = "graph-parent"
+	insert(&memory.Observation{
+		ID: parentID, AgentID: "bot-b", Project: "proj",
+		Title:   "zqxparenttoken postgres database tuning guide",
+		Content: "zqxparenttoken comprehensive postgres database tuning performance guide",
+		Type:    memory.TypeArchitecture, TrustTier: memory.TrustCurated, SourceKind: memory.SourceUser,
+		Importance: 10, CreatedAt: base, ValidFrom: base,
+	})
+
+	neighbor := func(id, agent string, typ memory.ObsType, tier memory.TrustTier, validFrom time.Time, offset time.Duration) {
+		insert(&memory.Observation{
+			ID: id, AgentID: agent, Project: "proj",
+			Title: "neighbor " + id, Content: "unrelated neighbor body " + id,
+			Type: typ, TrustTier: tier, SourceKind: memory.SourceUser,
+			Importance: 5, CreatedAt: base.Add(offset), ValidFrom: validFrom,
+		})
+		if err := store.Link(ctx, parentID, id, memory.LinkRefines); err != nil {
+			t.Fatalf("link %s: %v", id, err)
+		}
+	}
+	// The first four neighbours are ineligible (raw, private type, future
+	// shared/own validity); only the fifth may occupy the per-parent cap.
+	neighbor("nb_a_raw", "bot-a", memory.TypePattern, memory.TrustRaw, base, 0)
+	neighbor("nb_b_preference", "bot-a", memory.TypePreference, memory.TrustCurated, base, time.Second)
+	neighbor("nb_c_future_shared", "bot-a", memory.TypePattern, memory.TrustCurated, future, 2*time.Second)
+	neighbor("nb_d_future_own", "bot-b", memory.TypePattern, memory.TrustCurated, future, 3*time.Second)
+	neighbor("nb_e_valid_shared", "bot-a", memory.TypePattern, memory.TrustCurated, base, 4*time.Second)
+
+	refuter := func(id, agent string, tier memory.TrustTier, validFrom time.Time, validUntil *time.Time) {
+		insert(&memory.Observation{
+			ID: id, AgentID: agent, Project: "proj",
+			Title: "refuter " + id, Content: "refuter body " + id,
+			Type: memory.TypeCorrection, TrustTier: tier, SourceKind: memory.SourceUser,
+			Importance: 7, CreatedAt: base, ValidFrom: validFrom, ValidUntil: validUntil,
+		})
+		if err := store.Link(ctx, id, parentID, memory.LinkContradicts); err != nil {
+			t.Fatalf("link refuter %s: %v", id, err)
+		}
+	}
+	refuter("ref_future", "bot-a", memory.TrustCurated, future, nil)
+	refuter("ref_expired", "bot-a", memory.TrustCurated, base, &expired)
+	refuter("ref_raw", "bot-a", memory.TrustRaw, base, nil)
+	refuter("ref_valid", "bot-a", memory.TrustCurated, base, nil)
+
+	sharedCtx := access.WithSharedProjectRead(access.WithFixedScope(ctx, "bot-b", "proj"))
+	results, err := svc.Search(sharedCtx, memory.SearchInput{Query: "zqxparenttoken postgres database tuning"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]memory.SearchResult{}
+	for _, r := range results {
+		byID[r.Observation.ID] = r
+	}
+	parent, ok := byID[parentID]
+	if !ok {
+		t.Fatalf("parent missing from results: %+v", results)
+	}
+	good, ok := byID["nb_e_valid_shared"]
+	if !ok {
+		t.Fatalf("valid shared neighbour was squeezed out before visibility filtering: %+v", results)
+	}
+	if good.ExpandedFrom != parentID {
+		t.Fatalf("valid neighbour ExpandedFrom=%q want %q", good.ExpandedFrom, parentID)
+	}
+	for _, hidden := range []string{"nb_a_raw", "nb_b_preference", "nb_c_future_shared", "nb_d_future_own"} {
+		if _, ok := byID[hidden]; ok {
+			t.Fatalf("ineligible neighbour %s leaked: %+v", hidden, results)
+		}
+	}
+	if len(parent.ContradictedBy) != 1 || parent.ContradictedBy[0] != "ref_valid" {
+		t.Fatalf("ContradictedBy=%v want [ref_valid] (future/expired/raw must not leak)", parent.ContradictedBy)
 	}
 }

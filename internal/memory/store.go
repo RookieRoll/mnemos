@@ -53,6 +53,14 @@ type Reader interface {
 	Stats(ctx context.Context) (Stats, error)
 }
 
+// GraphSearchReader is an optional extension of Reader that lets Search push
+// its scope, sharing visibility and validity filters into graph SQL queries
+// before per-parent caps are applied.
+type GraphSearchReader interface {
+	ListNeighborsForSearch(ctx context.Context, ids []string, in SearchInput, perParent int) ([]Neighbour, error)
+	ListContradictorsForSearch(ctx context.Context, ids []string, in SearchInput) ([]Contradictor, error)
+}
+
 // UntrackedGetter reads one ID without recording access; authorization checks
 // use it before deciding whether a lookup is permitted to create a touch.
 type UntrackedGetter interface {

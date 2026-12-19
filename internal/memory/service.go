@@ -761,7 +761,14 @@ func (s *Service) SearchWithMode(ctx context.Context, in SearchInput) ([]SearchR
 		}
 	}
 	if len(topIDs) > 0 {
-		if neighbours, err := s.store.ListNeighborsFor(ctx, topIDs, 2); err == nil {
+		var neighbours []Neighbour
+		var nbErr error
+		if graphStore, ok := s.store.(GraphSearchReader); ok {
+			neighbours, nbErr = graphStore.ListNeighborsForSearch(ctx, topIDs, in, 2)
+		} else {
+			neighbours, nbErr = s.store.ListNeighborsFor(ctx, topIDs, 2)
+		}
+		if nbErr == nil {
 			for _, n := range neighbours {
 				if seenIDs[n.Observation.ID] {
 					continue
@@ -794,7 +801,14 @@ func (s *Service) SearchWithMode(ctx context.Context, in SearchInput) ([]SearchR
 		for i := range kept {
 			candidateIDs[i] = kept[i].Observation.ID
 		}
-		if contradictors, err := s.store.ListContradictors(ctx, candidateIDs); err == nil && len(contradictors) > 0 {
+		var contradictors []Contradictor
+		var contraErr error
+		if graphStore, ok := s.store.(GraphSearchReader); ok {
+			contradictors, contraErr = graphStore.ListContradictorsForSearch(ctx, candidateIDs, in)
+		} else {
+			contradictors, contraErr = s.store.ListContradictors(ctx, candidateIDs)
+		}
+		if contraErr == nil && len(contradictors) > 0 {
 			byCand := map[string][]Contradictor{}
 			for _, c := range contradictors {
 				byCand[c.CandidateID] = append(byCand[c.CandidateID], c)
@@ -888,12 +902,39 @@ func (s *Service) compatibleEmbedding(o Observation, query []float32) bool {
 		ValidEmbeddingVector(query, s.embedder.Dimension()) && ValidEmbeddingVector(o.Embedding, len(query))
 }
 
+// observationVisibleAt mirrors the storage query-layer validity window used by
+// search and graph expansion, including future valid_from and valid_until.
+func observationVisibleAt(o Observation, at time.Time) bool {
+	if !o.ValidFrom.IsZero() && o.ValidFrom.After(at) {
+		return false
+	}
+	if o.InvalidatedAt != nil && !o.InvalidatedAt.After(at) {
+		return false
+	}
+	if o.ValidUntil != nil && !o.ValidUntil.After(at) {
+		return false
+	}
+	if o.ExpiresAt != nil && !o.ExpiresAt.After(at) {
+		return false
+	}
+	return true
+}
+
 // expansionVisible mirrors the search's own visibility contract for a
 // graph-expanded neighbour. A link must never become a back door past the
 // query's scoping filters or the raw-tier quarantine: prewarm searches
 // constrain type and project, and surfacing quarantined raw content through
 // a link would breach the trust boundary the search filter enforces.
 func expansionVisible(in SearchInput, o Observation, shareRead bool) bool {
+	if !in.IncludeStale {
+		at := in.AsOf
+		if at.IsZero() {
+			at = time.Now().UTC()
+		}
+		if !observationVisibleAt(o, at) {
+			return false
+		}
+	}
 	if in.TopicKey != "" && o.TopicKey != in.TopicKey {
 		return false
 	}
@@ -932,10 +973,19 @@ func expansionVisible(in SearchInput, o Observation, shareRead bool) bool {
 // visibleContradiction keeps fixed-scope annotation from surfacing another
 // Bot's private or non-shareable records through a contradiction edge.
 func visibleContradiction(in SearchInput, o Observation, shareRead bool) bool {
+	if !in.IncludeStale {
+		at := in.AsOf
+		if at.IsZero() {
+			at = time.Now().UTC()
+		}
+		if !observationVisibleAt(o, at) {
+			return false
+		}
+	}
 	if o.AgentID == in.AgentID && o.Project == in.Project {
 		return true
 	}
-	return shareRead && o.Project == in.Project && ShareableObservation(o) && o.Live(time.Now().UTC())
+	return shareRead && o.Project == in.Project && ShareableObservation(o)
 }
 
 // snippetFrom renders a one-line preview for vector-recall hits, which —

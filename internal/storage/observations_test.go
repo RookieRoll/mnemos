@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/polyxmedia/mnemos/internal/access"
 	"github.com/polyxmedia/mnemos/internal/memory"
 )
 
@@ -262,5 +263,76 @@ func TestListContradictors(t *testing.T) {
 	}
 	if byID["ref_c"] != memory.TrustCurated || byID["ref_r"] != memory.TrustRaw {
 		t.Errorf("trust tiers not carried: %v", byID)
+	}
+}
+
+func TestGraphQueriesPushVisibilityAndTimePredicates(t *testing.T) {
+	db := openTestDB(t)
+	store := db.Observations()
+	ctx := context.Background()
+	now := time.Now().UTC()
+	base := now.Add(-2 * time.Hour)
+	future := now.Add(time.Hour)
+	expired := now.Add(-time.Hour)
+
+	insert := func(o *memory.Observation) {
+		t.Helper()
+		if err := store.Insert(ctx, o); err != nil {
+			t.Fatalf("insert %s: %v", o.ID, err)
+		}
+	}
+	link := func(from, to string, ltype memory.LinkType) {
+		t.Helper()
+		if err := store.Link(ctx, from, to, ltype); err != nil {
+			t.Fatalf("link %s->%s: %v", from, to, err)
+		}
+	}
+
+	insert(&memory.Observation{ID: "gt_par", AgentID: "agentX", Project: "projX", Title: "parent", Content: "parent body", Type: memory.TypeArchitecture, Importance: 5, CreatedAt: base, ValidFrom: base})
+	insert(&memory.Observation{ID: "gt_active", AgentID: "agentX", Project: "projX", Title: "active", Content: "active", Type: memory.TypeSemantic, Importance: 5, CreatedAt: base, ValidFrom: base, ValidUntil: &future})
+	insert(&memory.Observation{ID: "gt_future", AgentID: "agentX", Project: "projX", Title: "future", Content: "future", Type: memory.TypeSemantic, Importance: 5, CreatedAt: base.Add(time.Second), ValidFrom: future})
+	insert(&memory.Observation{ID: "gt_expired", AgentID: "agentX", Project: "projX", Title: "expired", Content: "expired", Type: memory.TypeSemantic, Importance: 5, CreatedAt: base.Add(2 * time.Second), ValidFrom: base, ValidUntil: &expired})
+	link("gt_par", "gt_active", memory.LinkRefines)
+	link("gt_par", "gt_future", memory.LinkRefines)
+	link("gt_par", "gt_expired", memory.LinkRefines)
+
+	neighbours, err := store.ListNeighborsFor(ctx, []string{"gt_par"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(neighbours) != 1 || neighbours[0].Observation.ID != "gt_active" {
+		t.Fatalf("neighbours=%+v want only active valid-from/valid-until row", neighbours)
+	}
+
+	insert(&memory.Observation{ID: "gt_ref_active", AgentID: "agentX", Project: "projX", Title: "ref active", Content: "ref", Type: memory.TypeCorrection, Importance: 5, CreatedAt: base, ValidFrom: base})
+	insert(&memory.Observation{ID: "gt_ref_future", AgentID: "agentX", Project: "projX", Title: "ref future", Content: "ref", Type: memory.TypeCorrection, Importance: 5, CreatedAt: base, ValidFrom: future})
+	insert(&memory.Observation{ID: "gt_ref_expired", AgentID: "agentX", Project: "projX", Title: "ref expired", Content: "ref", Type: memory.TypeCorrection, Importance: 5, CreatedAt: base, ValidFrom: base, ValidUntil: &expired})
+	link("gt_ref_active", "gt_par", memory.LinkContradicts)
+	link("gt_ref_future", "gt_par", memory.LinkContradicts)
+	link("gt_ref_expired", "gt_par", memory.LinkContradicts)
+	contradictors, err := store.ListContradictors(ctx, []string{"gt_par"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(contradictors) != 1 || contradictors[0].Observation.ID != "gt_ref_active" {
+		t.Fatalf("contradictors=%+v want only active row", contradictors)
+	}
+
+	// Fixed shared context: first two neighbours are other-Bot raw/future rows;
+	// they must be filtered in SQL before the per-parent cap of two.
+	insert(&memory.Observation{ID: "gt_shared_par", AgentID: "bot-b", Project: "proj", Title: "shared parent", Content: "shared parent body", Type: memory.TypeArchitecture, Importance: 7, CreatedAt: base, ValidFrom: base})
+	insert(&memory.Observation{ID: "gt_bad_raw", AgentID: "bot-a", Project: "proj", Title: "raw", Content: "raw", Type: memory.TypePattern, TrustTier: memory.TrustRaw, Importance: 5, CreatedAt: base.Add(time.Second), ValidFrom: base})
+	insert(&memory.Observation{ID: "gt_bad_future", AgentID: "bot-a", Project: "proj", Title: "future", Content: "future", Type: memory.TypePattern, TrustTier: memory.TrustCurated, Importance: 5, CreatedAt: base.Add(2 * time.Second), ValidFrom: future})
+	insert(&memory.Observation{ID: "gt_good_shared", AgentID: "bot-a", Project: "proj", Title: "good", Content: "good", Type: memory.TypePattern, TrustTier: memory.TrustCurated, SourceKind: memory.SourceUser, Importance: 5, CreatedAt: base.Add(3 * time.Second), ValidFrom: base})
+	link("gt_shared_par", "gt_bad_raw", memory.LinkRefines)
+	link("gt_shared_par", "gt_bad_future", memory.LinkRefines)
+	link("gt_shared_par", "gt_good_shared", memory.LinkRefines)
+	fixedCtx := access.WithSharedProjectRead(access.WithFixedScope(ctx, "bot-b", "proj"))
+	neighbours, err = store.ListNeighborsFor(fixedCtx, []string{"gt_shared_par"}, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(neighbours) != 1 || neighbours[0].Observation.ID != "gt_good_shared" {
+		t.Fatalf("fixed neighbours=%+v want only third valid shared row", neighbours)
 	}
 }
