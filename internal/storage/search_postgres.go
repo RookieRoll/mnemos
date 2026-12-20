@@ -6,12 +6,13 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/polyxmedia/mnemos/internal/memory"
 )
 
-// pgTokens splits a raw query the same way ftsEscape does for SQLite and drops
+// pgTokens splits a raw query on Unicode whitespace (unicode.IsSpace) and drops
 // FTS operator punctuation so user input cannot alter the query structure.
 func pgTokens(q string) []string {
 	var out []string
@@ -23,10 +24,10 @@ func pgTokens(q string) []string {
 		}
 	}
 	for _, r := range q {
-		switch r {
-		case ' ', '\t', '\n':
+		switch {
+		case unicode.IsSpace(r):
 			flush()
-		case '"', '(', ')', '*':
+		case r == '"' || r == '(' || r == ')' || r == '*':
 			// drop operator-ish characters from user input; ':' stays so Windows
 			// drive paths remain literal in ILIKE (TS skips unsafe tokens).
 		default:
@@ -43,8 +44,9 @@ func escapeLike(s string) string {
 }
 
 // pgTokenRegex builds a case-insensitive alternation that matches any token as
-// a literal substring. Tokens are whitespace-free (pgTokens splits on them), so
-// a space-joined field haystack cannot match across field boundaries.
+// a literal substring. Tokens contain no whitespace (pgTokens splits on every
+// unicode.IsSpace rune), so a space-joined field haystack cannot match across
+// field boundaries.
 func pgTokenRegex(tokens []string) string {
 	quoted := make([]string, 0, len(tokens))
 	for _, tok := range tokens {
