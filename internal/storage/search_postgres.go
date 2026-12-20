@@ -59,6 +59,60 @@ func pgTokenRegex(tokens []string) string {
 	return re
 }
 
+// pgExpandToken repeats every rune three times, matching the expanded-index
+// haystack expression. A token of one or two runes then still yields a trigram
+// while substring containment is preserved in both directions.
+func pgExpandToken(tok string) string {
+	if tok == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(tok) * 3)
+	for _, r := range tok {
+		b.WriteRune(r)
+		b.WriteRune(r)
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// pgSearchPredicate builds the match predicate for a space-joined field
+// haystack. With pg_trgm enabled, ordinary tokens use the raw concatenated
+// expression index; one- or two-rune tokens use a triple-expanded companion
+// index so they still yield trigrams; LIKE metacharacter tokens stay raw so
+// their escaped ILIKE recheck is cheap. Without pg_trgm it keeps the original
+// regex predicate.
+func pgSearchPredicate(fields []string, vectorCol string, tokens []string, tsq string, trgm bool) (string, []any) {
+	if trgm {
+		raw := strings.Join(fields, " || ' ' || ")
+		rawHaystack := "(" + raw + ")"
+		expandedHaystack := "regexp_replace(" + raw + `, '(.|\n)', '\1\1\1', 'g')`
+		parts := make([]string, 0, len(tokens)+1)
+		args := make([]any, 0, len(tokens)+1)
+		for _, tok := range tokens {
+			if strings.ContainsAny(tok, `%_\`) || utf8.RuneCountInString(tok) >= 3 {
+				parts = append(parts, rawHaystack+` ILIKE ? ESCAPE '\'`)
+				args = append(args, "%"+escapeLike(tok)+"%")
+			} else {
+				parts = append(parts, expandedHaystack+` ILIKE ? ESCAPE '\'`)
+				args = append(args, "%"+escapeLike(pgExpandToken(tok))+"%")
+			}
+		}
+		if tsq != "" {
+			parts = append(parts, vectorCol+` @@ to_tsquery('simple', ?)`)
+			args = append(args, tsq)
+		}
+		return "(" + strings.Join(parts, " OR ") + ")", args
+	}
+	cond := "(" + strings.Join(fields, " || ' ' || ") + ") ~* ?"
+	args := []any{pgTokenRegex(tokens)}
+	if tsq != "" {
+		cond += " OR " + vectorCol + ` @@ to_tsquery('simple', ?)`
+		args = append(args, tsq)
+	}
+	return "(" + cond + ")", args
+}
+
 func pgTSQuery(tokens []string) string {
 	var terms []string
 	for _, tok := range tokens {
@@ -149,13 +203,9 @@ func (s *obsStore) searchPostgres(ctx context.Context, in memory.SearchInput, li
 		args = append(args, tsq)
 	}
 	var sb strings.Builder
-	sb.WriteString(`SELECT ` + s.db.observationProjection("o") + `, (` + strings.Join(scoreParts, " + ") + `) AS score, '' AS snip FROM observations o WHERE ((o.title || ' ' || o.content || ' ' || o.tags::text) ~* ?`)
-	args = append(args, pgTokenRegex(tokens))
-	if tsq != "" {
-		sb.WriteString(` OR o.search_vector @@ to_tsquery('simple', ?)`)
-		args = append(args, tsq)
-	}
-	sb.WriteString(`)`)
+	predicate, matchArgs := pgSearchPredicate([]string{"o.title", "o.content", "o.tags::text"}, "o.search_vector", tokens, tsq, s.db.trgm)
+	sb.WriteString(`SELECT ` + s.db.observationProjection("o") + `, (` + strings.Join(scoreParts, " + ") + `) AS score, '' AS snip FROM observations o WHERE ` + predicate)
+	args = append(args, matchArgs...)
 	if sharedReadEnabled(ctx, in.Project, in.AgentID, in.IncludeRaw, in.IncludeStale, in.AsOf) {
 		sb.WriteString(` AND o.project = ? AND (o.agent_id = ? OR `)
 		args = append(args, in.Project, in.AgentID)

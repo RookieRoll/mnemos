@@ -216,8 +216,29 @@ func TestPGTrgmIndexesAndDisabledSchema(t *testing.T) {
 	if err := admin.QueryRowContext(ctx, `SELECT COUNT(*) FROM pg_indexes WHERE schemaname=$1 AND indexname LIKE '%_trgm'`, enabledSchema).Scan(&idxCount); err != nil {
 		t.Fatal(err)
 	}
-	if idxCount != 8 {
-		t.Fatalf("trgm indexes=%d, want 8", idxCount)
+	if idxCount != 14 {
+		t.Fatalf("trgm indexes=%d, want 14", idxCount)
+	}
+	var searchIdxCount int
+	if err := admin.QueryRowContext(ctx, `SELECT COUNT(*) FROM pg_indexes WHERE schemaname=$1 AND indexname IN ('idx_obs_search_trgm','idx_skills_search_trgm','idx_native_search_trgm')`, enabledSchema).Scan(&searchIdxCount); err != nil {
+		t.Fatal(err)
+	}
+	if searchIdxCount != 3 {
+		t.Fatalf("search expression trgm indexes=%d, want 3", searchIdxCount)
+	}
+	var expandedIdxCount int
+	if err := admin.QueryRowContext(ctx, `SELECT COUNT(*) FROM pg_indexes WHERE schemaname=$1 AND indexname IN ('idx_obs_search_expanded_trgm','idx_skills_search_expanded_trgm','idx_native_search_expanded_trgm')`, enabledSchema).Scan(&expandedIdxCount); err != nil {
+		t.Fatal(err)
+	}
+	if expandedIdxCount != 3 {
+		t.Fatalf("expanded search expression trgm indexes=%d, want 3", expandedIdxCount)
+	}
+	var fastupdateOff int
+	if err := admin.QueryRowContext(ctx, `SELECT COUNT(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relname IN ('idx_obs_search_trgm','idx_skills_search_trgm','idx_native_search_trgm','idx_obs_search_expanded_trgm','idx_skills_search_expanded_trgm','idx_native_search_expanded_trgm','idx_obs_search_vector','idx_skills_search_vector','idx_native_docs_search_vector') AND 'fastupdate=off' = ANY(c.reloptions)`, enabledSchema).Scan(&fastupdateOff); err != nil {
+		t.Fatal(err)
+	}
+	if fastupdateOff != 9 {
+		t.Fatalf("fastupdate=off gin indexes=%d, want 9", fastupdateOff)
 	}
 
 	disabledSchema, disabledDSN, admin2 := pgOpenSchema(t)

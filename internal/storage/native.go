@@ -121,20 +121,16 @@ func (s *nativeStore) Search(ctx context.Context, query string, roots []string, 
 		if !crossProject {
 			filter = " AND d.project=?"
 		}
+		predicate, matchArgs := pgSearchPredicate([]string{"d.name", "d.description", "d.body"}, "d.search_vector", pgSearchTokens, tsq, s.db.trgm)
 		querySQL = `
 		SELECT ` + nativeColumns + `,
 		       -(` + strings.Join(scoreParts, " + ") + `) AS score,
 		       '' AS snip
 		  FROM native_docs d
-		 WHERE ((d.name || ' ' || d.description || ' ' || d.body) ~* ?`
-		args = append(args, pgTokenRegex(pgSearchTokens))
-		if tsq != "" {
-			querySQL += ` OR d.search_vector @@ to_tsquery('simple', ?)`
-			args = append(args, tsq)
-		}
-		querySQL += `)
+		 WHERE ` + predicate + `
 		   AND d.root IN (` + placeholders(len(roots)) + `)` + filter + `
 		 ORDER BY score ASC LIMIT ?`
+		args = append(args, matchArgs...)
 		args = append(args, stringArgs(roots)...)
 		if !crossProject {
 			args = append(args, project)

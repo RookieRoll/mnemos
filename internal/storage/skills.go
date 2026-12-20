@@ -363,6 +363,7 @@ func (s *skillStore) Match(ctx context.Context, in skills.MatchInput) ([]skills.
 			scoreParts = append(scoreParts, `ts_rank_cd(s.search_vector, to_tsquery('simple', ?)) * 3.0`)
 			args = append(args, tsq)
 		}
+		predicate, matchArgs := pgSearchPredicate([]string{"s.name", "s.description", "s.procedure", "s.tags::text"}, "s.search_vector", tokens, tsq, s.db.trgm)
 		q = `
 		SELECT s.id, s.agent_id, s.name, s.description, s.procedure,
 		       s.pitfalls, s.tags, s.source_sessions,
@@ -370,13 +371,8 @@ func (s *skillStore) Match(ctx context.Context, in skills.MatchInput) ([]skills.
 		       s.created_at, s.updated_at,
 		       -(` + strings.Join(scoreParts, " + ") + `) AS score
 		  FROM skills s
-		 WHERE ((s.name || ' ' || s.description || ' ' || s.procedure || ' ' || s.tags::text) ~* ?`
-		args = append(args, pgTokenRegex(tokens))
-		if tsq != "" {
-			q += ` OR s.search_vector @@ to_tsquery('simple', ?)`
-			args = append(args, tsq)
-		}
-		q += `)`
+		 WHERE ` + predicate
+		args = append(args, matchArgs...)
 		if in.AgentID != "" {
 			q += ` AND s.agent_id = ?`
 			args = append(args, in.AgentID)

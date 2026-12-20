@@ -155,6 +155,23 @@ func enablePGTrgm(ctx context.Context, db *sql.DB) bool {
 		`CREATE INDEX IF NOT EXISTS idx_native_name_trgm ON native_docs USING gin (name gin_trgm_ops)`,
 		`CREATE INDEX IF NOT EXISTS idx_native_description_trgm ON native_docs USING gin (description gin_trgm_ops)`,
 		`CREATE INDEX IF NOT EXISTS idx_native_body_trgm ON native_docs USING gin (body gin_trgm_ops)`,
+		`CREATE INDEX IF NOT EXISTS idx_obs_search_trgm ON observations USING gin ((title || ' ' || content || ' ' || tags::text) gin_trgm_ops) WITH (fastupdate = off)`,
+		`CREATE INDEX IF NOT EXISTS idx_skills_search_trgm ON skills USING gin ((name || ' ' || description || ' ' || procedure || ' ' || tags::text) gin_trgm_ops) WITH (fastupdate = off)`,
+		`CREATE INDEX IF NOT EXISTS idx_native_search_trgm ON native_docs USING gin ((name || ' ' || description || ' ' || body) gin_trgm_ops) WITH (fastupdate = off)`,
+		`CREATE INDEX IF NOT EXISTS idx_obs_search_expanded_trgm ON observations USING gin (regexp_replace((title || ' ' || content || ' ' || tags::text), '(.|\n)', '\1\1\1', 'g') gin_trgm_ops) WITH (fastupdate = off)`,
+		`CREATE INDEX IF NOT EXISTS idx_skills_search_expanded_trgm ON skills USING gin (regexp_replace((name || ' ' || description || ' ' || procedure || ' ' || tags::text), '(.|\n)', '\1\1\1', 'g') gin_trgm_ops) WITH (fastupdate = off)`,
+		`CREATE INDEX IF NOT EXISTS idx_native_search_expanded_trgm ON native_docs USING gin (regexp_replace((name || ' ' || description || ' ' || body), '(.|\n)', '\1\1\1', 'g') gin_trgm_ops) WITH (fastupdate = off)`,
+	} {
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			return false
+		}
+	}
+	// Keep the baseline search_vector GIN indexes out of fastupdate mode so
+	// bulk loads do not leave a pending list that makes BitmapOr scans slow.
+	for _, stmt := range []string{
+		`ALTER INDEX IF EXISTS idx_obs_search_vector SET (fastupdate = off)`,
+		`ALTER INDEX IF EXISTS idx_skills_search_vector SET (fastupdate = off)`,
+		`ALTER INDEX IF EXISTS idx_native_docs_search_vector SET (fastupdate = off)`,
 	} {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			return false
