@@ -645,16 +645,7 @@ func (s *Server) handleSessionStart(ctx context.Context, req *mcpsdk.CallToolReq
 			OpenResult: *receipt, ContextStatus: out.ContextStatus,
 			Prewarm: out.Prewarm, ContinuityRefs: out.ContinuityRefs,
 		}
-		if action.empty() {
-			return continuityResult(base)
-		}
-		cues, cueErr := s.actionCues(ctx, receipt.AgentID, receipt.Project, action, nil, true)
-		if cueErr != nil {
-			// The session receipt already committed; omit only the optional
-			// cue reminder rather than failing and inviting duplicate starts.
-			return continuityResult(base)
-		}
-		return continuityResult(openResultWithActionCues(base, action, cues))
+		return continuityResult(s.sessionStartContinuityResponse(ctx, base, receipt.AgentID, receipt.Project, action, true))
 	}
 	action, err := normalizeActionContext(a.ActionContext)
 	if err != nil {
@@ -704,27 +695,15 @@ func (s *Server) handleSessionStart(ctx context.Context, req *mcpsdk.CallToolReq
 			return nil, nil, err
 		}
 	}
-	legacyResponse := map[string]any{"session_id": sess.ID, "started_at": sess.StartedAt}
-	if block := out.LegacyBlock; block != nil && block.Text != "" {
-		legacyResponse["prewarm"] = map[string]any{
-			"text": block.Text, "token_estimate": block.TokenEstimate,
-			"section_count": len(block.Sections), "safety_risk": block.SafetyReport.MaxRisk.String(),
-		}
+	agent := sess.AgentID
+	if agent == "" {
+		agent = a.AgentID
 	}
-	if !action.empty() {
-		agent := sess.AgentID
-		if agent == "" {
-			agent = a.AgentID
-		}
-		proj := sess.Project
-		if proj == "" {
-			proj = project
-		}
-		if cues, cueErr := s.actionCues(ctx, agent, proj, action, nil, true); cueErr == nil {
-			legacyResponse["cues"] = cues
-		}
+	proj := sess.Project
+	if proj == "" {
+		proj = project
 	}
-	return jsonResult(legacyResponse)
+	return jsonResult(s.sessionStartLegacyResponse(ctx, sess, out.LegacyBlock, "", agent, proj, action, true, false))
 }
 
 func (s *Server) startManagedContinuity(ctx context.Context, req *mcpsdk.CallToolRequest, a sessionStartArgs, in continuity.OpenInput, action actionContext) (*mcpsdk.CallToolResult, any, error) {
@@ -769,14 +748,7 @@ func (s *Server) startManagedContinuity(ctx context.Context, req *mcpsdk.CallToo
 		OpenResult: *receipt, ContextStatus: out.ContextStatus,
 		Prewarm: out.Prewarm, ContinuityRefs: out.ContinuityRefs,
 	}
-	if action.empty() {
-		return continuityResult(base)
-	}
-	cues, cueErr := s.actionCues(access.WithEffective(ctx, effective), receipt.AgentID, receipt.Project, action, nil, true)
-	if cueErr != nil {
-		return continuityResult(base)
-	}
-	return continuityResult(openResultWithActionCues(base, action, cues))
+	return continuityResult(s.sessionStartContinuityResponse(access.WithEffective(ctx, effective), base, receipt.AgentID, receipt.Project, action, true))
 }
 
 func (s *Server) startManagedLegacy(ctx context.Context, req *mcpsdk.CallToolRequest, a sessionStartArgs, project string, flow *continuityflow.Service, action actionContext) (*mcpsdk.CallToolResult, any, error) {
@@ -817,16 +789,7 @@ func (s *Server) startManagedLegacy(ctx context.Context, req *mcpsdk.CallToolReq
 	if loadErr != nil || !found {
 		return nil, nil, access.ErrDenied
 	}
-	legacyResponse := map[string]any{"session_id": sess.ID, "started_at": sess.StartedAt, "context_status": out.ContextStatus}
-	if block := out.LegacyBlock; block != nil && block.Text != "" {
-		legacyResponse["prewarm"] = map[string]any{"text": block.Text, "token_estimate": block.TokenEstimate, "section_count": len(block.Sections), "safety_risk": block.SafetyReport.MaxRisk.String()}
-	}
-	if !action.empty() {
-		if cues, cueErr := s.actionCues(access.WithEffective(ctx, effective), sess.AgentID, sess.Project, action, nil, true); cueErr == nil {
-			legacyResponse["cues"] = cues
-		}
-	}
-	return jsonResult(legacyResponse)
+	return jsonResult(s.sessionStartLegacyResponse(access.WithEffective(ctx, effective), sess, out.LegacyBlock, out.ContextStatus, sess.AgentID, sess.Project, action, true, true))
 }
 
 type sessionEndArgs struct {

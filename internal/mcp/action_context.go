@@ -13,7 +13,9 @@ import (
 	"github.com/polyxmedia/mnemos/internal/access"
 	"github.com/polyxmedia/mnemos/internal/continuityflow"
 	"github.com/polyxmedia/mnemos/internal/memory"
+	"github.com/polyxmedia/mnemos/internal/prewarm"
 	"github.com/polyxmedia/mnemos/internal/safety"
+	"github.com/polyxmedia/mnemos/internal/session"
 )
 
 const (
@@ -290,4 +292,41 @@ func trimCueTail(s string, drop int) string {
 		b = b[:len(b)-1]
 	}
 	return b
+}
+
+// sessionStartContinuityResponse attaches optional post-commit action cues to a
+// continuity open result. The session receipt is already committed; any cue
+// lookup failure degrades by returning the original result without cues rather
+// than failing and inviting a duplicate session start.
+func (s *Server) sessionStartContinuityResponse(ctx context.Context, base *continuityflow.OpenResult, agentID, project string, action actionContext, requireInject bool) any {
+	if action.empty() {
+		return base
+	}
+	cues, err := s.actionCues(ctx, agentID, project, action, nil, requireInject)
+	if err != nil {
+		return base
+	}
+	return openResultWithActionCues(base, action, cues)
+}
+
+// sessionStartLegacyResponse assembles the post-commit legacy session receipt
+// and attaches optional cues with the same fail-closed degradation: cue lookup
+// errors never remove the committed session receipt.
+func (s *Server) sessionStartLegacyResponse(ctx context.Context, sess *session.Session, block *prewarm.Block, contextStatus string, agentID, project string, action actionContext, requireInject, includeContextStatus bool) map[string]any {
+	resp := map[string]any{"session_id": sess.ID, "started_at": sess.StartedAt}
+	if includeContextStatus {
+		resp["context_status"] = contextStatus
+	}
+	if block != nil && block.Text != "" {
+		resp["prewarm"] = map[string]any{
+			"text": block.Text, "token_estimate": block.TokenEstimate,
+			"section_count": len(block.Sections), "safety_risk": block.SafetyReport.MaxRisk.String(),
+		}
+	}
+	if !action.empty() {
+		if cues, err := s.actionCues(ctx, agentID, project, action, nil, requireInject); err == nil {
+			resp["cues"] = cues
+		}
+	}
+	return resp
 }
