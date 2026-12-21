@@ -69,5 +69,31 @@ func prepareSnapshot(snap *snapshot) error {
 			return fmt.Errorf("orphan supersession target %s", edge.TargetID)
 		}
 	}
+	// Optional verification section: old snapshots omit it and remain valid.
+	// Imported events preserve history but are never trusted approvals, so
+	// imported data cannot self-grant sharing authority.
+	seenIDs := map[string]bool{}
+	seenKeys := map[string]bool{}
+	seenRevisions := map[string]bool{}
+	for i := range snap.Verifications {
+		ev := &snap.Verifications[i]
+		ev.Trusted = false
+		if ev.ID == "" || ev.ObservationID == "" || ev.Project == "" || ev.AuthorID == "" ||
+			ev.ReviewerID == "" || ev.ContentHash == "" || ev.EventKey == "" || ev.PayloadHash == "" ||
+			ev.Revision <= 0 || ev.CreatedAt.IsZero() {
+			return fmt.Errorf("verification event at index %d is incomplete", i)
+		}
+		if ev.Decision != memory.VerificationApprove && ev.Decision != memory.VerificationReject && ev.Decision != memory.VerificationRevoke {
+			return fmt.Errorf("verification event %s has invalid decision %q", ev.ID, ev.Decision)
+		}
+		key := ev.Project + "\x1f" + ev.ReviewerID + "\x1f" + ev.EventKey
+		rev := ev.ObservationID + "\x1f" + fmt.Sprint(ev.Revision)
+		if seenIDs[ev.ID] || seenKeys[key] || seenRevisions[rev] {
+			return fmt.Errorf("duplicate verification event identity %s", ev.ID)
+		}
+		seenIDs[ev.ID] = true
+		seenKeys[key] = true
+		seenRevisions[rev] = true
+	}
 	return nil
 }

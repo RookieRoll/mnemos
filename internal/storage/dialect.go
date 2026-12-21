@@ -148,9 +148,10 @@ func (d *dbHandle) observationProjection(alias string) string {
 	return prefixed(alias, obsColumns) + ", " + d.evidenceProjection(alias) + ", " + verificationProjection(alias)
 }
 
-// verificationProjection reads the latest append-only verification event for
-// an observation without adding stored columns to observations. The revision
-// unique index makes each scalar lookup an index seek on both backends.
+// verificationProjection reads the latest append-only verification event and
+// the server-recorded legacy marker for an observation without adding stored
+// columns to observations. The revision unique index makes each event scalar
+// lookup an index seek on both backends.
 func verificationProjection(alias string) string {
 	prefix := ""
 	if alias != "" {
@@ -164,5 +165,7 @@ func verificationProjection(alias string) string {
 		"COALESCE((SELECT v.revision FROM observation_verifications v WHERE v.observation_id = " + id + " ORDER BY v.revision DESC LIMIT 1), 0)",
 		"COALESCE((SELECT v.project FROM observation_verifications v WHERE v.observation_id = " + id + " ORDER BY v.revision DESC LIMIT 1), '')",
 		"COALESCE((SELECT v.author_id FROM observation_verifications v WHERE v.observation_id = " + id + " ORDER BY v.revision DESC LIMIT 1), '')",
+		"COALESCE((SELECT v.trusted FROM observation_verifications v WHERE v.observation_id = " + id + " ORDER BY v.revision DESC LIMIT 1), 0)",
+		"CASE WHEN EXISTS (SELECT 1 FROM observation_verification_legacy b WHERE b.observation_id = " + id + " AND b.project = COALESCE(" + prefix + "project, '') AND b.author_id = " + prefix + "agent_id AND b.content_hash = COALESCE(" + prefix + "content_hash, '')) THEN 1 ELSE 0 END",
 	}, ", ")
 }

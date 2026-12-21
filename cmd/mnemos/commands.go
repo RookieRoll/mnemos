@@ -338,8 +338,15 @@ func runImport(ctx context.Context, args []string) error {
 		return fmt.Errorf("import observations and metadata: %w", restoreErr)
 	}
 	obsSkipped = len(snap.Observations) - obsAdded
+	eventsAdded, err := d.mem.RestoreVerificationEvents(ctx, snap.Verifications)
+	if err != nil {
+		return fmt.Errorf("import verification events: %w", err)
+	}
 	fmt.Printf("imported from %s: observations %d added / %d skipped, sessions %d / %d, skills %d / %d\n",
 		args[0], obsAdded, obsSkipped, sessAdded, sessSkipped, skillAdded, skillSkipped)
+	if len(snap.Verifications) > 0 {
+		fmt.Printf("  verification events %d added / %d skipped\n", eventsAdded, len(snap.Verifications)-eventsAdded)
+	}
 	if repointed > 0 {
 		fmt.Printf("  %d observation(s) had a dangling session link cleared\n", repointed)
 	}
@@ -772,12 +779,13 @@ func runDoctor(ctx context.Context, args []string) error {
 }
 
 type snapshot struct {
-	Observations  []memory.Observation `json:"observations"`
-	Sessions      []session.Session    `json:"sessions"`
-	Skills        []skills.Skill       `json:"skills"`
-	SchemaVersion int                  `json:"schema_version,omitempty"`
-	Evidence      []snapshotEvidence   `json:"evidence,omitempty"`
-	Links         []memory.LinkEdge    `json:"supersession_links,omitempty"`
+	Observations  []memory.Observation       `json:"observations"`
+	Sessions      []session.Session          `json:"sessions"`
+	Skills        []skills.Skill             `json:"skills"`
+	SchemaVersion int                        `json:"schema_version,omitempty"`
+	Evidence      []snapshotEvidence         `json:"evidence,omitempty"`
+	Links         []memory.LinkEdge          `json:"supersession_links,omitempty"`
+	Verifications []memory.VerificationEvent `json:"verifications,omitempty"`
 }
 
 func dumpAll(ctx context.Context, db *storage.DB) (*snapshot, error) {
@@ -805,5 +813,10 @@ func dumpAll(ctx context.Context, db *storage.DB) (*snapshot, error) {
 	if list, err := db.Skills().List(ctx, ""); err == nil {
 		out.Skills = list
 	}
+	events, err := memory.NewService(memory.Config{Store: db.Observations()}).ExportVerificationEvents(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("export verification events: %w", err)
+	}
+	out.Verifications = events
 	return out, nil
 }

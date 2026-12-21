@@ -41,19 +41,22 @@ func appendSharedKnowledgePredicate(ctx context.Context, sb *strings.Builder, ar
 		args = append(args, string(t))
 	}
 	id := prefix + "id"
-	// Approved verification applies only while its content hash still matches
-	// the current row and the event is the latest decision for this
-	// observation; project and author bindings are checked too. Any explicit
-	// reject/revoke or stale approval blocks the legacy user+curated fallback
-	// because that fallback is allowed only when no verification event exists.
+	// Only a trusted approve event can authorize sharing; imported/untrusted
+	// events preserve history but never self-grant authority. The event must
+	// be the latest revision and match the current content hash, project and
+	// author. Any reject/revoke/stale/untrusted event blocks the legacy branch
+	// because that branch is allowed only when no verification event exists.
 	sb.WriteString(" AND (EXISTS (SELECT 1 FROM observation_verifications v WHERE v.observation_id = " + id +
 		" AND v.project = " + prefix + "project AND v.author_id = " + prefix + "agent_id" +
-		" AND v.decision = 'approve' AND v.content_hash = " + prefix + "content_hash" +
+		" AND v.decision = 'approve' AND v.trusted = 1 AND v.content_hash = " + prefix + "content_hash" +
 		" AND v.revision = (SELECT MAX(v2.revision) FROM observation_verifications v2 WHERE v2.observation_id = " + id + "))")
-	if !memory.VerificationPolicyFromContext(ctx).RequireForNewSharing {
-		sb.WriteString(" OR (" + prefix + "source_kind = 'user' AND NOT EXISTS (SELECT 1 FROM observation_verifications v3 WHERE v3.observation_id = " + id + "))")
+	legacy := prefix + "source_kind = 'user' AND NOT EXISTS (SELECT 1 FROM observation_verifications v3 WHERE v3.observation_id = " + id + ")"
+	if memory.VerificationPolicyFromContext(ctx).RequireForNewSharing {
+		legacy += " AND EXISTS (SELECT 1 FROM observation_verification_legacy b WHERE b.observation_id = " + id +
+			" AND b.project = COALESCE(" + prefix + "project, '') AND b.author_id = " + prefix + "agent_id" +
+			" AND b.content_hash = COALESCE(" + prefix + "content_hash, ''))"
 	}
-	sb.WriteString(")")
+	sb.WriteString(" OR (" + legacy + "))")
 	now := at.UTC()
 	sb.WriteString(" AND " + prefix + "valid_from <= ? AND " + prefix + "invalidated_at IS NULL AND (" + prefix + "valid_until IS NULL OR " + prefix + "valid_until > ?) AND (" + prefix + "expires_at IS NULL OR " + prefix + "expires_at > ?))")
 	return append(args, now, now, now)

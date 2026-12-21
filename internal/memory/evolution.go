@@ -319,6 +319,7 @@ func (s *Service) CheckEvidence(ctx context.Context, in EvidenceCheckInput) (*Ev
 
 // ValidateRestoreMetadata preflights full-store owners, identity, and link orphans.
 func (s *Service) ValidateRestoreMetadata(ctx context.Context, owners []Observation, links []LinkEdge) error {
+	ctx = WithVerificationPolicy(ctx, s.verification)
 	if access.Bound(ctx) {
 		return fmt.Errorf("memory: restore metadata unavailable in session scope: %w", access.ErrDenied)
 	}
@@ -331,6 +332,7 @@ func (s *Service) ValidateRestoreMetadata(ctx context.Context, owners []Observat
 
 // RestoreEvolutionSnapshot atomically restores owners, then evidence and links.
 func (s *Service) RestoreEvolutionSnapshot(ctx context.Context, owners []Observation, links []LinkEdge) (int, error) {
+	ctx = WithVerificationPolicy(ctx, s.verification)
 	if access.Bound(ctx) {
 		return 0, fmt.Errorf("memory: snapshot restore unavailable in session scope: %w", access.ErrDenied)
 	}
@@ -344,6 +346,7 @@ func (s *Service) RestoreEvolutionSnapshot(ctx context.Context, owners []Observa
 // ExportEvolutionSnapshot exports observations/evidence and historical links in
 // one non-mutating transaction snapshot.
 func (s *Service) ExportEvolutionSnapshot(ctx context.Context) ([]Observation, []LinkEdge, error) {
+	ctx = WithVerificationPolicy(ctx, s.verification)
 	if access.Bound(ctx) {
 		return nil, nil, fmt.Errorf("memory: full export unavailable in session scope: %w", access.ErrDenied)
 	}

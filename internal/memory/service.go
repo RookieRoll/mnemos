@@ -479,6 +479,7 @@ func (s *Service) SaveDreamJournalFenced(ctx context.Context, fence maintenance.
 // does not quarantine or re-scan. Returns true when a row was written, false
 // when an observation with the same ID was already present and skipped.
 func (s *Service) Restore(ctx context.Context, o *Observation) (bool, error) {
+	ctx = WithVerificationPolicy(ctx, s.verification)
 	if err := access.Enforce(ctx, "", "", access.Write); err != nil {
 		return false, fmt.Errorf("memory: restore scope denied: %w", err)
 	}
@@ -520,6 +521,12 @@ func embedText(o *Observation) string {
 		parts = append(parts, o.Rationale)
 	}
 	return strings.Join(parts, "\n")
+}
+
+// ContentHash is the single cross-layer content identity rule used by legacy
+// backfill and verification transactions.
+func ContentHash(t ObsType, title, content, rationale, structured string) string {
+	return hashContent(t, title, content, rationale, structured)
 }
 
 // hashContent produces a stable SHA-256 hex digest over the identity-

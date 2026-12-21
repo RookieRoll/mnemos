@@ -1019,6 +1019,8 @@ type obsScanDest struct {
 	verificationRevision      *int64
 	verificationProject       *string
 	verificationAuthor        *string
+	verificationTrusted       *int64
+	verificationLegacy        *int64
 }
 
 func newObsScanDest(o *memory.Observation) obsScanDest {
@@ -1050,6 +1052,8 @@ func newObsScanDest(o *memory.Observation) obsScanDest {
 		verificationRevision:    new(int64),
 		verificationProject:     new(string),
 		verificationAuthor:      new(string),
+		verificationTrusted:     new(int64),
+		verificationLegacy:      new(int64),
 	}
 }
 
@@ -1066,6 +1070,7 @@ func (d obsScanDest) args() []any {
 		d.pinned, d.topicKey, d.normalizedHash, d.evidenceJSON,
 		d.verificationDecision, d.verificationReviewer, d.verificationContentHash,
 		d.verificationRevision, d.verificationProject, d.verificationAuthor,
+		d.verificationTrusted, d.verificationLegacy,
 	}
 }
 
@@ -1095,11 +1100,12 @@ func (d obsScanDest) finalise() error {
 	if len(d.o.Evidence) == 0 {
 		d.o.Evidence = nil
 	}
+	d.o.LegacyBaseline = *d.verificationLegacy != 0
 	if decision := *d.verificationDecision; decision != "" {
 		d.o.VerificationRevision = int(*d.verificationRevision)
 		switch decision {
 		case "approve":
-			if *d.verificationContentHash == d.o.ContentHash &&
+			if *d.verificationTrusted != 0 && *d.verificationContentHash == d.o.ContentHash &&
 				*d.verificationProject == d.o.Project &&
 				*d.verificationAuthor == d.o.AgentID {
 				d.o.VerificationStatus = memory.VerificationStatusApproved

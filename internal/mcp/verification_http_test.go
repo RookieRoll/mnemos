@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/polyxmedia/mnemos/internal/access"
 	"github.com/polyxmedia/mnemos/internal/memory"
 )
 
@@ -71,7 +72,8 @@ func TestHTTPVerificationStrictSharingSearchAndGetMany(t *testing.T) {
 	checkSearch("httpverifytoken", id, "", "", "", "", false)
 	checkSearch("httpverifyusertoken", selfID, "", "", "", "", false)
 
-	approved, err := svc.VerifyObservation(context.Background(), memory.VerifyInput{
+	reviewCtx := access.WithFixedScope(context.Background(), "reviewer-1", "proj")
+	approved, err := svc.VerifyObservation(reviewCtx, memory.VerifyInput{
 		ObservationID: id, Project: "proj", ReviewerID: "reviewer-1",
 		Decision: memory.VerificationApprove, Reason: "independent review",
 		EventKey: "http-approve", ExpectedRevision: 0,
@@ -96,7 +98,7 @@ func TestHTTPVerificationStrictSharingSearchAndGetMany(t *testing.T) {
 		t.Fatalf("get_many verification fields=%v", item)
 	}
 
-	if _, err := svc.VerifyObservation(context.Background(), memory.VerifyInput{
+	if _, err := svc.VerifyObservation(reviewCtx, memory.VerifyInput{
 		ObservationID: selfID, Project: "proj", ReviewerID: "reviewer-1",
 		Decision: memory.VerificationApprove, EventKey: "http-approve-user", ExpectedRevision: 0,
 	}); err != nil {
@@ -104,7 +106,7 @@ func TestHTTPVerificationStrictSharingSearchAndGetMany(t *testing.T) {
 	}
 	checkSearch("httpverifyusertoken", selfID, httpAgentA, "user", "approved", "reviewer-1", true)
 
-	if _, err := svc.VerifyObservation(context.Background(), memory.VerifyInput{
+	if _, err := svc.VerifyObservation(reviewCtx, memory.VerifyInput{
 		ObservationID: id, Project: "proj", ReviewerID: "reviewer-1",
 		Decision: memory.VerificationRevoke, Reason: "withdrawn", EventKey: "http-revoke",
 		ExpectedRevision: approved.Event.Revision,

@@ -88,7 +88,10 @@ func openHostScopeDeps(ctx context.Context, cfg config.Config) (*storage.DB, *se
 	return db, session.NewService(session.Config{Store: db.Sessions()}), nil
 }
 
-func loadBoundCLIScope(ctx context.Context, db *storage.DB, sessions *session.Service, binding trustedHostBinding, requestedSessionID, project, cwd string) (context.Context, boundCLIScope, error) {
+// loadBoundSessionScope validates an existing prebound host session policy
+// without requiring a workspace path. Restricted management entries such as
+// verification use this identity-only envelope.
+func loadBoundSessionScope(ctx context.Context, db *storage.DB, sessions *session.Service, binding trustedHostBinding, requestedSessionID, project string) (context.Context, boundCLIScope, error) {
 	if binding.SessionID == "" {
 		return ctx, boundCLIScope{}, fmt.Errorf("trusted host session unavailable: %w", access.ErrDenied)
 	}
@@ -112,17 +115,25 @@ func loadBoundCLIScope(ctx context.Context, db *storage.DB, sessions *session.Se
 	if sess.EndedAt != nil || sess.AgentID != effective.Identity.SubjectID || sess.Project != effective.Identity.ProjectID {
 		return ctx, boundCLIScope{}, access.ErrDenied
 	}
-	if cwd == "" {
-		cwd, _ = os.Getwd()
-	}
-	key, err := canonicalWorkspaceKey(ctx, cwd)
-	if err != nil || key != effective.Identity.WorkspaceID {
-		return ctx, boundCLIScope{}, access.ErrDenied
-	}
 	if project != "" && project != effective.Identity.ProjectID {
 		return ctx, boundCLIScope{}, access.ErrDenied
 	}
 	return access.WithEffective(ctx, effective), boundCLIScope{Session: sess, Effective: effective}, nil
+}
+
+func loadBoundCLIScope(ctx context.Context, db *storage.DB, sessions *session.Service, binding trustedHostBinding, requestedSessionID, project, cwd string) (context.Context, boundCLIScope, error) {
+	boundCtx, scope, err := loadBoundSessionScope(ctx, db, sessions, binding, requestedSessionID, project)
+	if err != nil {
+		return ctx, boundCLIScope{}, err
+	}
+	if cwd == "" {
+		cwd, _ = os.Getwd()
+	}
+	key, err := canonicalWorkspaceKey(ctx, cwd)
+	if err != nil || key != scope.Effective.Identity.WorkspaceID {
+		return ctx, boundCLIScope{}, access.ErrDenied
+	}
+	return boundCtx, scope, nil
 }
 
 func prepareManagedHook(ctx context.Context, in hookInput, neutral bool) (context.Context, *boundCLIScope, bool, error) {

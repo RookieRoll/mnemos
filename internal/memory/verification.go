@@ -63,19 +63,34 @@ func (c VerificationConfig) ReviewerAllowed(project, reviewer string) bool {
 
 type verificationPolicyKey struct{}
 
-// WithVerificationPolicy carries the strict sharing policy into storage query
-// builders without coupling storage to application configuration loading.
+type verificationPolicyValue struct {
+	cfg VerificationConfig
+	set bool
+}
+
+// WithVerificationPolicy carries the configured strict sharing policy into
+// storage query builders without coupling storage to configuration loading.
 func WithVerificationPolicy(ctx context.Context, cfg VerificationConfig) context.Context {
-	return context.WithValue(ctx, verificationPolicyKey{}, cfg)
+	return context.WithValue(ctx, verificationPolicyKey{}, verificationPolicyValue{cfg: cfg, set: true})
 }
 
 // VerificationPolicyFromContext returns the strict sharing policy on ctx, or
 // the legacy-compatible zero policy when absent.
 func VerificationPolicyFromContext(ctx context.Context) VerificationConfig {
-	if cfg, ok := ctx.Value(verificationPolicyKey{}).(VerificationConfig); ok {
-		return cfg
+	if v, ok := ctx.Value(verificationPolicyKey{}).(verificationPolicyValue); ok {
+		return v.cfg
 	}
 	return VerificationConfig{}
+}
+
+// VerificationPolicyConfigured distinguishes an explicit service policy from
+// an unconfigured storage call; legacy switch markers are recorded only under
+// an explicit non-strict service policy, never by default-zero context.
+func VerificationPolicyConfigured(ctx context.Context) (VerificationConfig, bool) {
+	if v, ok := ctx.Value(verificationPolicyKey{}).(verificationPolicyValue); ok && v.set {
+		return v.cfg, true
+	}
+	return VerificationConfig{}, false
 }
 
 // VerificationRecord is the validated write payload handed to the store.
@@ -91,6 +106,7 @@ type VerificationRecord struct {
 	EvidenceRef      string
 	EventKey         string
 	PayloadHash      string
+	Trusted          bool
 	CreatedAt        time.Time
 	ExpectedRevision int
 }
@@ -108,6 +124,7 @@ type VerificationEvent struct {
 	EvidenceRef   string               `json:"evidence_ref,omitempty"`
 	EventKey      string               `json:"event_key"`
 	PayloadHash   string               `json:"payload_hash"`
+	Trusted       bool                 `json:"trusted"`
 	CreatedAt     time.Time            `json:"created_at"`
 	Revision      int                  `json:"revision"`
 }
@@ -124,11 +141,12 @@ type VerifyInput struct {
 	ExpectedRevision int                  `json:"expected_revision"`
 }
 
-// VerifyResult returns the recorded/replayed event and the updated observation.
+// VerifyResult is the minimal restricted-entry receipt: the event plus
+// derived status metadata, never the target observation's title/content.
 type VerifyResult struct {
 	Event              *VerificationEvent `json:"event"`
 	Replayed           bool               `json:"replayed"`
-	Observation        *Observation       `json:"observation,omitempty"`
+	ObservationID      string             `json:"observation_id,omitempty"`
 	VerificationStatus string             `json:"verification_status,omitempty"`
 	VerifiedBy         string             `json:"verified_by,omitempty"`
 }
@@ -196,36 +214,44 @@ func (s *Service) VerifyObservation(ctx context.Context, in VerifyInput) (*Verif
 		return nil, fmt.Errorf("%w: decision must be approve, reject or revoke", ErrVerificationInvalid)
 	}
 
-	reviewer := in.ReviewerID
+	// Reviewer identity comes only from a trusted host binding (managed
+	// effective identity or standalone fixed host scope). A request/payload
+	// reviewer_id can only confirm that identity; it can never supply one.
+	reviewer := ""
 	boundProject := ""
-	if identity, ok := access.IdentityFromContext(ctx); ok && identity.SubjectID != "" {
-		if reviewer != "" && reviewer != identity.SubjectID {
-			return nil, fmt.Errorf("%w: %w", ErrVerificationUnauthorized, access.ErrDenied)
-		}
-		if identity.ProjectID != "" {
-			boundProject = identity.ProjectID
-			if in.Project != "" && in.Project != boundProject {
-				return nil, fmt.Errorf("%w: %w", ErrVerificationUnauthorized, access.ErrDenied)
-			}
+	if identity, ok := access.IdentityFromContext(ctx); ok {
+		if strings.TrimSpace(identity.SubjectID) == "" {
+			return nil, fmt.Errorf("%w: incomplete trusted host identity", ErrVerificationUnauthorized)
 		}
 		reviewer = identity.SubjectID
+		boundProject = identity.ProjectID
 	}
 	if fixedAgent, fixedProject, ok := access.FixedScopeFromContext(ctx); ok {
-		if fixedAgent != "" {
-			if reviewer != "" && reviewer != fixedAgent {
-				return nil, fmt.Errorf("%w: %w", ErrVerificationUnauthorized, access.ErrDenied)
-			}
-			reviewer = fixedAgent
+		if strings.TrimSpace(fixedAgent) == "" {
+			return nil, fmt.Errorf("%w: incomplete trusted host identity", ErrVerificationUnauthorized)
 		}
+		if reviewer != "" && reviewer != fixedAgent {
+			return nil, fmt.Errorf("%w: %w", ErrVerificationUnauthorized, access.ErrDenied)
+		}
+		if boundProject != "" && fixedProject != "" && boundProject != fixedProject {
+			return nil, fmt.Errorf("%w: %w", ErrVerificationUnauthorized, access.ErrDenied)
+		}
+		reviewer = fixedAgent
 		if fixedProject != "" {
 			boundProject = fixedProject
-			if in.Project != "" && in.Project != fixedProject {
-				return nil, fmt.Errorf("%w: %w", ErrVerificationUnauthorized, access.ErrDenied)
-			}
 		}
 	}
 	if reviewer == "" {
-		return nil, fmt.Errorf("%w: reviewer_id is required", ErrVerificationUnauthorized)
+		return nil, fmt.Errorf("%w: trusted host reviewer identity required", ErrVerificationUnauthorized)
+	}
+	if strings.TrimSpace(boundProject) == "" {
+		return nil, fmt.Errorf("%w: trusted host project binding required", ErrVerificationUnauthorized)
+	}
+	if in.ReviewerID != "" && in.ReviewerID != reviewer {
+		return nil, fmt.Errorf("%w: reviewer_id does not match trusted host identity", ErrVerificationUnauthorized)
+	}
+	if in.Project != "" && in.Project != boundProject {
+		return nil, fmt.Errorf("%w: project mismatch", ErrVerificationUnauthorized)
 	}
 
 	reader, ok := s.store.(UntrackedGetter)
@@ -251,7 +277,7 @@ func (s *Service) VerifyObservation(ctx context.Context, in VerifyInput) (*Verif
 
 	contentHash := o.ContentHash
 	if contentHash == "" {
-		contentHash = hashContent(o.Type, o.Title, o.Content, o.Rationale, o.Structured)
+		contentHash = ContentHash(o.Type, o.Title, o.Content, o.Rationale, o.Structured)
 	}
 	record := VerificationRecord{
 		ID:               ulid.Make().String(),
@@ -264,6 +290,7 @@ func (s *Service) VerifyObservation(ctx context.Context, in VerifyInput) (*Verif
 		Reason:           in.Reason,
 		EvidenceRef:      in.EvidenceRef,
 		EventKey:         in.EventKey,
+		Trusted:          true,
 		CreatedAt:        s.clock().UTC(),
 		ExpectedRevision: in.ExpectedRevision,
 	}
@@ -276,9 +303,8 @@ func (s *Service) VerifyObservation(ctx context.Context, in VerifyInput) (*Verif
 	if err != nil {
 		return nil, err
 	}
-	result := &VerifyResult{Event: event, Replayed: replayed}
+	result := &VerifyResult{Event: event, Replayed: replayed, ObservationID: o.ID}
 	if current, err := reader.GetUntracked(ctx, o.ID); err == nil {
-		result.Observation = current
 		result.VerificationStatus = current.VerificationStatus
 		result.VerifiedBy = current.VerifiedBy
 	}
@@ -307,4 +333,36 @@ func (s *Service) VerificationEnabled() bool { return s.verification.Enabled }
 // sharing is active.
 func (s *Service) RequireVerificationForNewSharing() bool {
 	return s.verification.RequireForNewSharing
+}
+
+// VerificationSnapshotStore exports and restores append-only verification
+// history for logical snapshots. Restored events are written untrusted so
+// imported data can never self-grant a trusted approval.
+type VerificationSnapshotStore interface {
+	ExportVerificationEvents(ctx context.Context) ([]VerificationEvent, error)
+	RestoreVerificationEvents(ctx context.Context, events []VerificationEvent) (int, error)
+}
+
+// ExportVerificationEvents returns all verification history for snapshot export.
+func (s *Service) ExportVerificationEvents(ctx context.Context) ([]VerificationEvent, error) {
+	if access.Bound(ctx) {
+		return nil, fmt.Errorf("memory: verification export unavailable in session scope: %w", access.ErrDenied)
+	}
+	store, ok := s.store.(VerificationSnapshotStore)
+	if !ok {
+		return nil, fmt.Errorf("memory: store does not support verification export")
+	}
+	return store.ExportVerificationEvents(ctx)
+}
+
+// RestoreVerificationEvents restores history without trusted authority.
+func (s *Service) RestoreVerificationEvents(ctx context.Context, events []VerificationEvent) (int, error) {
+	if access.Bound(ctx) {
+		return 0, fmt.Errorf("memory: verification restore unavailable in session scope: %w", access.ErrDenied)
+	}
+	store, ok := s.store.(VerificationSnapshotStore)
+	if !ok {
+		return 0, fmt.Errorf("memory: store does not support verification restore")
+	}
+	return store.RestoreVerificationEvents(ctx, events)
 }

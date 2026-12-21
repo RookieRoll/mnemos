@@ -353,8 +353,9 @@ Commands:
   verify capture         Single-arm: do agents record corrections handed to them?
   verify calibrate       Sweep gate parameters on the score contract scale
   verify observation [flags]
-                         Record an independent observation verification decision
-                         (approve|reject|revoke) via configured project reviewers
+                         Record a trusted-host-bound verification decision
+                         (approve|reject|revoke) via configured project reviewers;
+                         --reviewer only checks consistency with host identity
   verify all             Run all three
   verify-obs [flags]     Alias for "verify observation"
   config [--client pi]   Print configuration, or a nonsecret adapter projection

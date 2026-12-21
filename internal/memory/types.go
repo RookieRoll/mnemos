@@ -216,6 +216,10 @@ type Observation struct {
 	VerificationStatus   string `json:"verification_status,omitempty"`
 	VerifiedBy           string `json:"verified_by,omitempty"`
 	VerificationRevision int    `json:"verification_revision,omitempty"`
+	// LegacyBaseline is the trusted server-recorded phased-re-review grant
+	// for a pre-strict compliant user+curated share. It is never imported or
+	// caller-supplied and is omitted from API JSON.
+	LegacyBaseline bool `json:"-"`
 }
 
 // Live reports whether the observation is currently valid at t.

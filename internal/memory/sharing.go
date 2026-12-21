@@ -20,10 +20,12 @@ func SharedKnowledgeType(t ObsType) bool {
 
 // ShareableObservation reports whether o is curated formal knowledge eligible
 // for same-project cross-Bot read-only visibility under legacy-compatible
-// policy: an explicit current approve verification allows agent_inference (or
-// any other source kind) without rewriting source_kind; reject/revoke/stale
-// statuses block; without verification events only user+curated is legacy
-// shareable. Live/time-bound checks stay in the query layer.
+// policy: an explicit trusted current approve allows agent_inference (or any
+// other source kind) without rewriting source_kind; reject/revoke/stale and
+// imported untrusted approve statuses block; without verification events only
+// user+curated is legacy shareable. Under strict mode an unverified legacy row
+// additionally needs the server-recorded LegacyBaseline marker. Live/time-bound
+// checks stay in the query layer.
 func ShareableObservation(o Observation) bool {
 	return shareableForVerification(o, false)
 }
@@ -34,12 +36,14 @@ func shareableForVerification(o Observation, requireVerification bool) bool {
 	if o.Project == "" || o.TrustTier != TrustCurated || !SharedKnowledgeType(o.Type) {
 		return false
 	}
-	switch o.VerificationStatus {
-	case VerificationStatusApproved:
+	if o.VerificationStatus == VerificationStatusApproved {
 		return true
-	case "":
-		return !requireVerification && o.SourceKind == SourceUser
-	default:
+	}
+	if o.VerificationStatus != "" || o.SourceKind != SourceUser {
 		return false
 	}
+	if !requireVerification {
+		return true
+	}
+	return o.LegacyBaseline
 }

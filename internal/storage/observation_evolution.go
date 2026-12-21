@@ -87,6 +87,9 @@ func (s *obsStore) insertWithEvidence(ctx context.Context, o *memory.Observation
 	if err := writeObservationTx(ctx, tx, s.db, o); err != nil {
 		return err
 	}
+	if err := recordLegacyGrantTx(ctx, tx, o); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("storage: commit observation: %w", err)
 	}
@@ -334,6 +337,9 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 		}
 	}
 	if err := writeObservationTx(ctx, tx, s.db, o); err != nil {
+		return nil, err
+	}
+	if err := recordLegacyGrantTx(ctx, tx, o); err != nil {
 		return nil, err
 	}
 	if err := writeCuesTx(ctx, tx, s.db, o.ID, in.Cues, in.Now); err != nil {

@@ -121,12 +121,14 @@ Omitting a field uses the default shown above. Boolean `false`, empty strings an
 ## 跨 Bot 核验与存量共享切换（Phase 2B）
 
 - 数据库升级是增量的：SQLite 应用 `0019_observation_verifications.sql`，PostgreSQL 应用 `0002_observation_verifications.sql`；不修改 PG `0001_postgres_baseline.sql`，不新增 `pg_trgm`/GIN 索引，PG 保持 14 个 trgm 索引 / 9 个 `fastupdate=off`。升级与空库启动均幂等，失败迁移整事务回滚。
-- 核验事件表 `observation_verifications` 仅追加，只有两组唯一普通 B-tree 索引：`(project, reviewer_id, event_key)`（同键同载荷幂等重放、同键异载荷冲突）和 `(observation_id, revision)`（并发 `expected_revision` 版本锁与最新决定查询）。
+- 核验事件表 `observation_verifications` 仅追加，`id TEXT NOT NULL` 不使用主键，因此 SQLite 不会生成隐式 autoindex、PG 不会生成 PK 索引；两端实际索引目录（含隐式）均只有两组唯一普通 B-tree 索引：`(project, reviewer_id, event_key)`（同键同载荷幂等重放、同键异载荷冲突）和 `(observation_id, revision)`（并发 `expected_revision` 版本锁与最新决定查询）。历史不随 observation 级联删除：删除重建或导入恢复不会抹掉 `reject` / `revoke`。
+- 旧记录 `content_hash` 为空时，核验事务内按与写入相同的 `ContentHash(type,title,content,rationale,structured)` 规则计算并条件回填（比较字段未变才更新），并发内容变化返回冲突；批准/拒绝/撤销均支持。
 - 共享判据统一适用于 FTS、向量、混合检索、`get_many`、图扩展、`ListTitleIndex`、`conflict_hints`、prewarm：
-  - 最新事件为 `approve` 且事件 `content_hash`、项目、作者与当前记录一致，记录为 8 类正式共享类型、同项目且当前有效、`trust_tier=curated` 时，允许其他 Bot 只读共享；返回原作者 `agent_id`、原始 `source_kind`（不篡改、不伪造成 `user`）及 `verification_status` / `verified_by`。
-  - 最新事件为 `reject` 或 `revoke` 时立即停止共享；即使关闭 `verification.enabled` 或回滚 `require_for_new_sharing`，也不会重新开放该记录。记录被替代、失效、过期或 `content_hash` 变化后原 `approve` 不再适用。
-  - 默认（`enabled=false`、`require_for_new_sharing=false`）且记录没有任何核验事件时，保留存量 `source_kind=user` + `trust_tier=curated` 的共享行为，不改写存量行。严格模式开启后，没有匹配 `approve` 事件的记录（包括存量自声明 `user+curated`）不再共享，需由授权核验者按项目分批核验。
-  - 核验不修改 9 个 core MCP 工具的权限与必选参数，也不新增第 10 个 core 工具；独立受限入口为 `mnemos verify observation --observation-id ID --project P --reviewer ID --decision approve|reject|revoke --event-key KEY [--reason TEXT] [--evidence-ref REF] [--expected-revision N]`。
+  - 最新事件为可信 `approve`（`trusted=1`，仅由可信宿主绑定身份通过受限入口写入）且事件 `content_hash`、项目、作者与当前记录一致，记录为 8 类正式共享类型、同项目且当前有效、`trust_tier=curated` 时，允许其他 Bot 只读共享；返回原作者 `agent_id`、原始 `source_kind`（不篡改、不伪造成 `user`）及 `verification_status` / `verified_by`。可信宿主确认事件可直发：严格模式下新记录经该入口批准后立即共享，无需再走存量复核。
+  - 最新事件为 `reject` 或 `revoke` 时立即停止共享；即使关闭 `verification.enabled`、关闭 `require_for_new_sharing` 或回滚服务配置，也不会重新开放该记录。记录被替代、失效、过期或 `content_hash` 变化后原 `approve` 不再适用。
+  - **存量保留分批复核与兼容关闭**：迁移 `0019` / `0002` 在升级时把既有合规 `source_kind=user` + `trust_tier=curated` 正式类型记录写入服务端受信任切换依据表 `observation_verification_legacy`（无索引，不依赖调用者自报时间/来源）；升级后非严格模式下新写入的合规记录也在同一写入事务记录该依据。严格模式开启后这些存量标记记录继续共享以便分批复核，普通 Bot 在严格模式下新增或实质修改（新 ID、内容哈希变化）的记录没有标记，必须独立核验；一旦记录有任何核验事件（包括 reject/revoke 或失效 approve），存量回退立即失效。默认（`enabled=false`、`require_for_new_sharing=false`）且无核验事件时，所有合规 `user+curated` 按旧行为共享；关闭严格模式会恢复对未核验合规记录的旧共享行为，但不会重开已 reject/revoke 的记录。切换/删除不会删除核验历史。
+  - **逻辑快照**：`export` / `import` 增加可选 `verifications` 段，保留全部核验历史用于审计与拒绝持久化；旧快照（无该段）继续兼容。导入事件一律以 `trusted=0` 恢复，且不导入 `observation_verification_legacy`：导入数据不能自行授予可信批准或存量身份；严格模式下导入的旧批准需由可信宿主重新核验。删除 observation 仅级联清除其存量标记，核验历史保留。
+  - 核验不修改 9 个 core MCP 工具的权限与必选参数，也不新增第 10 个 core 工具；独立受限入口为 `mnemos verify observation --observation-id ID --project P --decision approve|reject|revoke --event-key KEY [--reviewer ID] [--reason TEXT] [--evidence-ref REF] [--expected-revision N]`（别名 `mnemos verify-obs`）。核验者身份只接受可信宿主绑定（managed/prebound session 或已注入固定宿主范围）；缺失绑定直接拒绝，`--reviewer` 仅用于校验与绑定身份一致，不能提供或覆盖身份。项目须与绑定一致且在 `[verification.reviewers]` 授权，默认禁止自审（`reviewer_id == author_id`）。成功回执只返回事件、`observation_id`、`verification_status` / `verified_by`，不返回目标正文或标题。
 
 ## 字段、默认值与作用
 
@@ -188,9 +190,9 @@ Omitting a field uses the default shown above. Boolean `false`, empty strings an
 | `rumination.raw_promote` | `auto` | raw→promote 开关，只接受 `auto` 或 `never`。`auto` 保持现状：闲置超过 `stale_raw_days` 的 raw observation 会生成 stale-raw 候选并进入待 review 队列，可用 `mnemos_promote` 或 dismiss 处理。`never` 关闭该通路：raw 观测不再生成 stale-raw 候选，因此永远不会入队，但仍可在其产生处观测；其他 rumination monitor（effectiveness 下限、闲置技能、纠错重复、contradicts）不受影响。加载配置时其他取值直接报错并列出这两个值，不会静默回退默认值。 |
 | `integration.disabled` | `false` | 为 true 时关闭自动 hooks/prewarm 集成；显式调用的 MCP 工具仍可用。 |
 | `continuity.enabled` | `false` | 为 true 时启用支持该能力的自动 continuity 启动。Workspace root 仍需按现有 API/宿主规则显式提供，不是全局配置字段。 |
-| `verification.enabled` | `false` | 独立跨 Bot 核验入口开关；默认关闭保证存量共享行为无缝兼容。开启后授权核验者可通过受限 CLI `mnemos verify observation`（别名 `mnemos verify-obs`）追加 `approve` / `reject` / `revoke` 事件。 |
-| `verification.require_for_new_sharing` | `false` | 严格共享模式。开启后同项目跨 Bot 共享只接受最新核验决定为 `approve` 且 `content_hash` 匹配当前记录的正式策展知识（8 类），普通 Bot 自声明 `user+curated` 不能绕过独立核验；存量共享记录不改写，需按项目分批核验确认。 |
-| `verification.reviewers` | `{}` | 按项目列出获授权核验者 `agent_id` 的 TOML 表（如 `[verification.reviewers] proj = ["reviewer-a"]`）；项目键和核验者必须非空且无重复，角色只来自此配置（及已绑定的宿主身份），不信任请求体自报角色。默认禁止自审（`reviewer_id == author_id`）。 |
+| `verification.enabled` | `false` | 独立跨 Bot 核验入口开关；默认关闭保证存量共享行为无缝兼容。开启后授权核验者须以可信宿主绑定身份通过受限 CLI `mnemos verify observation`（别名 `mnemos verify-obs`）追加 `approve` / `reject` / `revoke` 事件；缺失宿主绑定拒绝，`--reviewer` 仅校验一致性。 |
+| `verification.require_for_new_sharing` | `false` | 严格共享模式。开启后新写入/实质修改的正式策展知识（8 类）只接受最新可信 `approve`（可信宿主确认事件可直发）；普通 Bot 自声明 `user+curated` 不能绕过独立核验。迁移回填及非严格模式写入的合规存量保留在服务端 `observation_verification_legacy` 标记中，开启后继续共享以便分批复核；关闭严格模式恢复旧兼容共享，但 reject/revoke 永不重开。 |
+| `verification.reviewers` | `{}` | 按项目列出获授权核验者 `agent_id` 的 TOML 表（如 `[verification.reviewers] proj = ["reviewer-a"]`）；项目键和核验者必须非空且无重复，角色只来自此配置与可信宿主绑定身份，不信任请求体自报角色；`--reviewer` 只做一致性校验。项目必须匹配绑定项目，默认禁止自审（`reviewer_id == author_id`）。 |
 | `clients.claude_config_dir` | home 下的 `.claude` | 覆盖 Claude Code 配置目录；留空使用 `~/.claude`。 |
 | `clients.pi_agent_dir` | home 下的 `.pi/agent` | 覆盖 pi agent 配置目录；留空使用 `~/.pi/agent`。 |
 | `clients.claude_desktop_config_path` | home 下的 OS 常规路径 | 覆盖 Claude Desktop 配置文件路径；留空使用 `~/AppData/Roaming/Claude/claude_desktop_config.json`（Windows）或 `~/Library/Application Support/Claude/claude_desktop_config.json`（macOS）。如 AppData/known folder 重定向到其他位置，请显式填写完整路径；Linux 不自动探测 Claude Desktop。 |
