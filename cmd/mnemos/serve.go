@@ -255,11 +255,8 @@ func runServeWithHost(ctx context.Context, args []string, hostSession func(*http
 	if err != nil {
 		return fmt.Errorf("build maintenance runtime: %w", err)
 	}
-	continuitySvc := continuityflow.New(continuityflow.Config{
-		Core: continuity.New(continuity.Config{Store: db.Continuity()}), LegacySessions: sess,
-		Composer: pw, Maintenance: maintenance,
-		PrewarmMaxTokens: cfg.Search.PrewarmMaxTokens,
-	})
+	continuitySvc := continuityflow.New(serveContinuityFlowConfig(cfg,
+		continuity.New(continuity.Config{Store: db.Continuity()}), sess, pw, maintenance, nil))
 
 	if mcpHTTPMode {
 		baseCfg := mcp.Config{
@@ -324,11 +321,8 @@ func runServeWithHost(ctx context.Context, args []string, hostSession func(*http
 			return bindProvidedHostPolicy(bindCtx, db.Access(), hostPolicy, binding)
 		}
 	}
-	stdioFlow := continuityflow.New(continuityflow.Config{
-		Core: continuity.New(continuity.Config{Store: db.Continuity()}), LegacySessions: sess,
-		Composer: pw, Maintenance: maintenance, PrewarmMaxTokens: cfg.Search.PrewarmMaxTokens,
-		BindSession: bindSession,
-	})
+	stdioFlow := continuityflow.New(serveContinuityFlowConfig(cfg,
+		continuity.New(continuity.Config{Store: db.Continuity()}), sess, pw, maintenance, bindSession))
 
 	srvCfg := mcp.Config{
 		Flow:           stdioFlow,
@@ -357,6 +351,17 @@ func runServeWithHost(ctx context.Context, args []string, hostSession func(*http
 		return fmt.Errorf("serve: %w", err)
 	}
 	return nil
+}
+
+// serveContinuityFlowConfig keeps every serve transport on the same flow
+// wiring, including the retrieval.mode=index title-index switch.
+func serveContinuityFlowConfig(cfg config.Config, core continuityflow.Core, legacy continuityflow.LegacySessions, composer continuityflow.Composer, maintenance continuityflow.Maintenance, bindSession func(context.Context, continuityflow.SessionBinding) (context.Context, error)) continuityflow.Config {
+	return continuityflow.Config{
+		Core: core, LegacySessions: legacy, Composer: composer, Maintenance: maintenance,
+		PrewarmMaxTokens: cfg.Search.PrewarmMaxTokens,
+		ContinuityIndex:  cfg.Retrieval.Mode == "index",
+		BindSession:      bindSession,
+	}
 }
 
 func buildAPIServer(cfg config.Config, db *storage.DB, mem *memory.Service, sess *session.Service, skl *skills.Service, pw *prewarm.Service, flow *continuityflow.Service, hostSession func(*http.Request) (access.Identity, bool, error), logger *slog.Logger) *api.Server {

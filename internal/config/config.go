@@ -60,6 +60,10 @@ type SearchConfig struct {
 	PrewarmMaxTokens int     `toml:"prewarm_max_tokens"`
 	HybridAlpha      float64 `toml:"hybrid_alpha"`
 	NearDupWindow    string  `toml:"near_dup_window"` // duration; 0s disables near-duplicate folding
+	// LowConfidenceThreshold abstains (returns no results) when the best
+	// retrieval score falls below this composite-score floor. Zero disables
+	// abstention and preserves legacy behavior.
+	LowConfidenceThreshold float64 `toml:"low_confidence_threshold"`
 }
 
 // RetrievalConfig selects the automatic memory delivery mode.
@@ -634,6 +638,9 @@ func validate(cfg Config) error {
 	}
 	if cfg.Search.HybridAlpha < 0 || cfg.Search.HybridAlpha > 1 {
 		return errors.New("config: search.hybrid_alpha must be in [0, 1]")
+	}
+	if cfg.Search.LowConfidenceThreshold < 0 {
+		return errors.New("config: search.low_confidence_threshold must be >= 0")
 	}
 	switch cfg.Embedding.Provider {
 	case "auto", "ollama", "openai", "none":

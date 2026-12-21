@@ -295,8 +295,8 @@ type saveArgs struct {
 	ValidFrom        string             `json:"valid_from,omitempty" jsonschema:"RFC3339 fact-time lower bound"`
 	ValidUntil       string             `json:"valid_until,omitempty" jsonschema:"RFC3339 fact-time upper bound"`
 	Rationale        string             `json:"rationale,omitempty" jsonschema:"the WHY — surfaced in prewarm"`
-	SourceKind       string             `json:"source_kind,omitempty" jsonschema:"user|tool|agent_inference|dream|import — defaults to user"`
-	TrustTier        string             `json:"trust_tier,omitempty" jsonschema:"raw|curated|skill — only user-sourced saves keep this; any non-user source_kind is quarantined to raw automatically regardless of this value"`
+	SourceKind       string             `json:"source_kind,omitempty" jsonschema:"user|tool|agent_inference|dream|import — omitted defaults to agent_inference (author-private); only explicit user may share"`
+	TrustTier        string             `json:"trust_tier,omitempty" jsonschema:"raw|curated|skill — only explicit user-sourced saves keep this; explicit non-user source_kind is quarantined to raw automatically; omitted source_kind stays author-private"`
 	DerivedFrom      []string           `json:"derived_from,omitempty" jsonschema:"parent observation IDs this memory was derived from"`
 	TopicKey         string             `json:"topic_key,omitempty" jsonschema:"optional exact case-sensitive topic; shared topic appends unless replaces_id is explicit"`
 	ReplacesID       string             `json:"replaces_id,omitempty" jsonschema:"expected live same-scope version to replace atomically"`
@@ -319,6 +319,9 @@ func (s *Server) handleSave(ctx context.Context, req *mcpsdk.CallToolRequest, a 
 	}
 	if s.fixedAgentEnabled() {
 		ctx = s.withFixedScope(ctx, project)
+		if s.cfg.FixedHTTP {
+			ctx = access.WithSharedProjectRead(ctx)
+		}
 	}
 	in := memory.SaveInput{
 		Title: a.Title, Content: a.Content, Type: memory.ObsType(a.Type),
@@ -411,12 +414,12 @@ func (s *Server) handleSearch(ctx context.Context, req *mcpsdk.CallToolRequest, 
 	} else if t != nil {
 		in.AsOf = *t
 	}
-	results, mode, err := s.cfg.Memory.SearchWithMode(ctx, in)
+	results, err := s.cfg.Memory.SearchOutcome(ctx, in)
 	if err != nil {
 		return nil, nil, err
 	}
-	hits := make([]map[string]any, 0, len(results))
-	for _, r := range results {
+	hits := make([]map[string]any, 0, len(results.Results))
+	for _, r := range results.Results {
 		hits = append(hits, map[string]any{
 			"id":                   r.Observation.ID,
 			"agent_id":             r.Observation.AgentID,
@@ -441,7 +444,11 @@ func (s *Server) handleSearch(ctx context.Context, req *mcpsdk.CallToolRequest, 
 			"derived_from":         r.Observation.DerivedFrom,
 		})
 	}
-	response := map[string]any{"results": hits, "retrieval_mode": string(mode)}
+	response := map[string]any{"results": hits, "retrieval_mode": string(results.Mode)}
+	if results.LowConfidenceReason != "" {
+		response["low_confidence"] = results.LowConfidence
+		response["low_confidence_reason"] = results.LowConfidenceReason
+	}
 	if s.cfg.Native != nil {
 		nativeHits, err := s.cfg.Native.Search(ctx, native.SearchInput{Query: a.Query, Project: project, CrossProject: a.NativeCrossProject, Limit: a.Limit})
 		if err != nil {
@@ -571,6 +578,9 @@ func (s *Server) handleSessionStart(ctx context.Context, req *mcpsdk.CallToolReq
 			}
 			if strings.TrimSpace(in.Project) != "" {
 				ctx = s.withFixedScope(ctx, in.Project)
+				if s.cfg.FixedHTTP {
+					ctx = access.WithSharedProjectRead(ctx)
+				}
 			}
 		}
 		if s.cfg.Access != nil {
@@ -613,6 +623,9 @@ func (s *Server) handleSessionStart(ctx context.Context, req *mcpsdk.CallToolReq
 	}
 	if s.fixedAgentEnabled() {
 		ctx = s.withFixedScope(ctx, project)
+		if s.cfg.FixedHTTP {
+			ctx = access.WithSharedProjectRead(ctx)
+		}
 	}
 	flow := s.cfg.Flow
 	if flow == nil {
@@ -930,6 +943,9 @@ func (s *Server) handleContext(ctx context.Context, req *mcpsdk.CallToolRequest,
 			}
 			a.Project = sess.Project
 			ctx = s.withFixedScope(ctx, a.Project)
+			if s.cfg.FixedHTTP {
+				ctx = access.WithSharedProjectRead(ctx)
+			}
 		}
 		block, err := s.cfg.Flow.Compose(ctx, prewarm.Request{
 			Mode:      prewarm.ModeCompactionRecovery,
@@ -1138,6 +1154,8 @@ type correctArgs struct {
 	EventKey       string   `json:"event_key,omitempty" jsonschema:"stable retry key; retries of the same source event store once"`
 	Importance     int      `json:"importance,omitempty" jsonschema:"defaults to 8 — corrections matter"`
 	Cues           []string `json:"cues,omitempty" jsonschema:"optional command/path action triggers"`
+	SourceKind     string   `json:"source_kind,omitempty" jsonschema:"user|tool|agent_inference|dream|import — omitted stays author-private"`
+	TrustTier      string   `json:"trust_tier,omitempty" jsonschema:"raw|curated|skill — explicit user may keep curated for same-project sharing"`
 }
 
 func (s *Server) handleCorrect(ctx context.Context, req *mcpsdk.CallToolRequest, a correctArgs) (*mcpsdk.CallToolResult, any, error) {
@@ -1170,6 +1188,7 @@ func (s *Server) handleCorrect(ctx context.Context, req *mcpsdk.CallToolRequest,
 		AgentID: a.AgentID, Project: project, SessionID: a.SessionID, EventKey: a.EventKey,
 		Structured: structuredJSON,
 		Cues:       a.Cues,
+		SourceKind: memory.SourceKind(a.SourceKind), TrustTier: memory.TrustTier(a.TrustTier),
 	})
 	if err != nil {
 		return nil, nil, err
@@ -1180,15 +1199,17 @@ func (s *Server) handleCorrect(ctx context.Context, req *mcpsdk.CallToolRequest,
 // ---- mnemos_convention -------------------------------------------------
 
 type conventionArgs struct {
-	Title     string   `json:"title"`
-	Rule      string   `json:"rule"`
-	Rationale string   `json:"rationale,omitempty" jsonschema:"the WHY — surfaced in pre-warm"`
-	Example   string   `json:"example,omitempty"`
-	Project   string   `json:"project,omitempty" jsonschema:"defaults to the project the server runs in; pass \"*\" for a memory that applies to every project"`
-	Tags      []string `json:"tags,omitempty"`
-	AgentID   string   `json:"agent_id,omitempty"`
-	EventKey  string   `json:"event_key,omitempty" jsonschema:"stable retry key; retries of the same source event store once"`
-	Cues      []string `json:"cues,omitempty" jsonschema:"optional command/path action triggers"`
+	Title      string   `json:"title"`
+	Rule       string   `json:"rule"`
+	Rationale  string   `json:"rationale,omitempty" jsonschema:"the WHY — surfaced in pre-warm"`
+	Example    string   `json:"example,omitempty"`
+	Project    string   `json:"project,omitempty" jsonschema:"defaults to the project the server runs in; pass \"*\" for a memory that applies to every project"`
+	Tags       []string `json:"tags,omitempty"`
+	AgentID    string   `json:"agent_id,omitempty"`
+	EventKey   string   `json:"event_key,omitempty" jsonschema:"stable retry key; retries of the same source event store once"`
+	Cues       []string `json:"cues,omitempty" jsonschema:"optional command/path action triggers"`
+	SourceKind string   `json:"source_kind,omitempty" jsonschema:"user|tool|agent_inference|dream|import — omitted stays author-private"`
+	TrustTier  string   `json:"trust_tier,omitempty" jsonschema:"raw|curated|skill — explicit user may keep curated for same-project sharing"`
 }
 
 func (s *Server) handleConvention(ctx context.Context, req *mcpsdk.CallToolRequest, a conventionArgs) (*mcpsdk.CallToolResult, any, error) {
@@ -1213,7 +1234,8 @@ func (s *Server) handleConvention(ctx context.Context, req *mcpsdk.CallToolReque
 		Title: a.Title, Content: content, Type: memory.TypeConvention,
 		Tags: a.Tags, Project: project, AgentID: a.AgentID, EventKey: a.EventKey,
 		Importance: 8, Rationale: a.Rationale,
-		Cues: a.Cues,
+		Cues:       a.Cues,
+		SourceKind: memory.SourceKind(a.SourceKind), TrustTier: memory.TrustTier(a.TrustTier),
 	})
 	if err != nil {
 		return nil, nil, err
@@ -1231,6 +1253,9 @@ func saveResultJSON(res *memory.SaveResult, out map[string]any) (*mcpsdk.CallToo
 	}
 	if res.NearDup != nil {
 		out["near_dup"] = map[string]any{"survivor_id": res.NearDup.SurvivorID, "reason": res.NearDup.Reason}
+	}
+	if len(res.ConflictHints) > 0 {
+		out["conflict_hints"] = res.ConflictHints
 	}
 	return jsonResult(out)
 }

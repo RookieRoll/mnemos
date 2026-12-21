@@ -127,8 +127,8 @@ Store an agent-curated observation.
 | `ttl_days` |   | auto-expire |
 | `agent_id`, `project`, `session_id` |   | scoping; `project` defaults to the server's project, `"*"` for global |
 | `valid_from`, `valid_until` |   | ISO-8601 fact-time bounds |
-| `source_kind` |   | `user`, `tool`, `agent_inference`, `dream`, `import`; defaults to `user` |
-| `trust_tier` |   | `raw`, `curated`, `skill`; defaults to `curated` |
+| `source_kind` |   | `user`, `tool`, `agent_inference`, `dream`, `import`; omitted defaults to `agent_inference` (author-private; not shared). Only explicit `user` may enter same-project cross-Bot sharing. |
+| `trust_tier` |   | `raw`, `curated`, `skill`; defaults to `curated`. Explicit non-`user` sources are clamped to `raw`. |
 | `derived_from` |   | parent observation IDs |
 | `topic_key` |   | optional case-sensitive grouping key, trimmed UTF-8 up to 256 bytes; same topic appends |
 | `replaces_id` |   | explicit expected live same-agent/project target; replacement is atomic |
@@ -137,7 +137,7 @@ Store an agent-curated observation.
 | `rationale` |   | why this memory matters |
 | `pinned` |   | `true` to pin as core memory: immune to decay, Tier-0 prewarm slot, clears expiry |
 
-Returns `{id, title, type, source_kind, trust_tier, derived_from, pinned, created_at, deduped, replayed, topic_key, evidence}`. `deduped: true` means an identical live observation already existed; its access counter was bumped instead. `replayed: true` means the same `event_key` and payload matched a stored receipt and returned the original result without writing again; the first write or a non-receipt content dedup returns `replayed: false`.
+Returns `{id, title, type, source_kind, trust_tier, derived_from, pinned, created_at, deduped, replayed, topic_key, evidence}` plus optional `conflict_hints` (bounded live same-topic candidates with `id`, original `agent_id`, `title`, `reason`, same-author prioritized; advisory only, nothing is invalidated or replaced automatically). `deduped: true` means an identical live observation already existed; its access counter was bumped instead. `replayed: true` means the same `event_key` and payload matched a stored receipt and returned the original result without writing again; the first write or a non-receipt content dedup returns `replayed: false`.
 
 ### `mnemos_search`
 BM25 + importance + recency + access-frequency ranked search.
@@ -156,7 +156,7 @@ BM25 + importance + recency + access-frequency ranked search.
 | `topic_key` |   | optional exact case-sensitive topic filter, no ranking boost |
 | `native_cross_project` |   | explicitly include configured-root native notes from other projects |
 
-Returns `{results: [{id, agent_id, title, type, tags, importance, score, relevance, policy_factor, graph_factor, contradiction_factor, expanded_from, contradicted_by, pinned, snippet, created_at, source_kind, trust_tier, derived_from}], retrieval_mode}`. In fixed HTTP identity mode, default live non-raw searches with an explicit `project` also include other Bots' same-project curated formal knowledge read-only, with the original author in `agent_id`; raw, skill-tier, preference, session-derived, internal and stale records remain private.
+Returns `{results: [{id, agent_id, title, type, tags, importance, score, relevance, policy_factor, graph_factor, contradiction_factor, expanded_from, contradicted_by, pinned, snippet, created_at, source_kind, trust_tier, derived_from}], retrieval_mode}`. When `[search].low_confidence_threshold > 0` and no primary hit reaches it, `results` is `[]` with optional `low_confidence` / `low_confidence_reason` (`below_threshold` or `no_results`); the default `0` disables gating and adds no field. In fixed HTTP identity mode, default live non-raw searches with an explicit `project` also include other Bots' same-project curated formal knowledge read-only, with the original author in `agent_id`; raw, skill-tier, preference, session-derived, internal and stale records remain private.
 
 When `[native_memory].enabled` is true, `native_results` is a separate array
 with note ID, project, configured root, modification time, safety risk and a
@@ -197,7 +197,7 @@ the bounded status envelope and transport pretty-print whitespace are not counte
 A full observation fits or is `omitted_for_size`; no partial body assertion is
 returned. The response contains `items`, `bytes_returned`, `max_bytes`, and
 `content_limited`. Each item has `id`, `status` (`ok`, `unavailable`, or
-`omitted_for_size`) and `observation` only when `ok`. Existing observation fields retain PascalCase names; new `topic_key`, `evidence`,
+`omitted_for_size`), optional `source_kind`/`trust_tier` and `observation` only when `ok`. Existing observation fields retain PascalCase names; new `topic_key`, `evidence`,
 request and envelope fields use snake_case.
 
 ```json
@@ -376,7 +376,7 @@ Typical path: `raw` to `curated` after tool-output content is verified, or `cura
 Record a mistake and its fix. Higher retrieval weight than regular observations.
 
 | `title`, `tried`, `wrong_because`, `fix` | all required |
-| `trigger_context`, `tags`, `agent_id`, `project`, `session_id`, `importance` | optional |
+| `trigger_context`, `tags`, `agent_id`, `project`, `session_id`, `importance`, `source_kind`, `trust_tier` | optional; omitted provenance stays author-private; explicit `user` + `curated` may share |
 
 Surfaced automatically in pre-warm when the session goal matches.
 
@@ -384,7 +384,7 @@ Surfaced automatically in pre-warm when the session goal matches.
 Declare a project convention. Auto-injected at every `mnemos_session_start` for the matching project.
 
 | `title`, `rule` | required |
-| `project`, `rationale`, `example`, `tags`, `agent_id` | optional; `project` defaults to the server's project |
+| `project`, `rationale`, `example`, `tags`, `agent_id`, `source_kind`, `trust_tier` | optional; `project` defaults to the server's project; omitted provenance stays author-private; explicit `user` + `curated` may share |
 
 Rationale is surfaced in pre-warm — WHY matters more than what.
 

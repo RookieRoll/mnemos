@@ -130,8 +130,13 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /v1/search", jsonIn(
 		http.StatusBadRequest, nil,
 		func(r *http.Request, in memory.SearchInput) (int, map[string]any, error) {
-			results, mode, err := s.mem.SearchWithMode(r.Context(), in)
-			return http.StatusOK, map[string]any{"results": results, "retrieval_mode": string(mode)}, err
+			out, err := s.mem.SearchOutcome(r.Context(), in)
+			response := map[string]any{"results": out.Results, "retrieval_mode": string(out.Mode)}
+			if out.LowConfidenceReason != "" {
+				response["low_confidence"] = out.LowConfidence
+				response["low_confidence_reason"] = out.LowConfidenceReason
+			}
+			return http.StatusOK, response, err
 		}))
 	mux.Handle("POST /v1/context", jsonIn(
 		http.StatusBadRequest, nil,

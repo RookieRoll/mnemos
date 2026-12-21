@@ -23,5 +23,6 @@ func memoryServiceConfig(search config.SearchConfig, store memory.Store, embedde
 		nearDupWindow = &window
 	}
 	return memory.Config{Store: store, Embedder: embedder, Injections: recorder, RankParams: rank, Hybrid: hybrid,
-		DefaultLimit: search.DefaultLimit, MaxContextTokens: search.MaxContextTokens, NearDupWindow: nearDupWindow}
+		DefaultLimit: search.DefaultLimit, MaxContextTokens: search.MaxContextTokens, NearDupWindow: nearDupWindow,
+		LowConfidenceThreshold: search.LowConfidenceThreshold}
 }

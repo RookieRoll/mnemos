@@ -148,3 +148,143 @@ func resolveNearDupWindow(configured *time.Duration) time.Duration {
 	}
 	return *configured
 }
+
+// PolarityConflict reports whether two near-identical bodies carry an obvious
+// natural-language negation or conclusion reversal (for example 启用/禁用,
+// 保留/移除, enable/disable, not/no). Near-duplicate folding must keep both
+// records for reconciliation instead of silently merging them.
+//
+// The check is intentionally conservative and deterministic: counts of
+// negation markers plus a small bilingual antonym table. A false positive only
+// prevents an automatic fold (the safe direction); it never merges distinct
+// conclusions.
+func PolarityConflict(a, b string) bool {
+	na, nb := normalizePolarityText(a), normalizePolarityText(b)
+	if na == nb {
+		return false
+	}
+	if negationCount(na) != negationCount(nb) {
+		return true
+	}
+	for _, pair := range polarityPairs {
+		if pairState(na, pair)*pairState(nb, pair) < 0 {
+			return true
+		}
+	}
+	return false
+}
+
+type polarityPair struct {
+	pos, neg string
+}
+
+var polarityPairs = []polarityPair{
+	{"启用", "禁用"}, {"启用", "关闭"}, {"开启", "禁用"}, {"开启", "关闭"},
+	{"允许", "禁止"}, {"允许", "拒绝"}, {"保留", "移除"}, {"保留", "删除"},
+	{"支持", "不支持"}, {"包含", "排除"}, {"包含", "删除"},
+	{"增加", "减少"}, {"添加", "删除"}, {"开启", "停止"},
+	{"enable", "disable"}, {"enabled", "disabled"}, {"enables", "disables"},
+	{"allow", "forbid"}, {"allow", "prohibit"}, {"allow", "deny"}, {"allow", "disallow"},
+	{"keep", "remove"}, {"keep", "delete"}, {"retain", "remove"}, {"retain", "delete"},
+	{"include", "exclude"}, {"add", "remove"}, {"increase", "decrease"},
+	{"true", "false"}, {"valid", "invalid"}, {"support", "unsupported"},
+	{"pass", "fail"}, {"start", "stop"}, {"open", "close"}, {"accept", "reject"},
+}
+
+// Chinese negation phrases are matched longest-first so overlapping markers
+// ("不要" vs "不") count once per occurrence.
+var chineseNegations = []string{
+	"不要", "不能", "不可", "不得", "不应", "不该", "不用", "不启用", "不支持", "不允许",
+	"不保留", "不包含", "禁止使用", "不可用", "没有", "严禁", "禁止", "避免",
+	"禁用", "关闭", "停止", "移除", "删除", "去掉", "拒绝", "放弃", "失败", "无效", "错误", "取消",
+	"勿", "别", "未", "没", "无", "非", "不",
+}
+
+var englishNegations = map[string]bool{
+	"not": true, "no": true, "never": true, "none": true, "without": true,
+	"cannot": true, "cant": true, "dont": true, "doesnt": true, "didnt": true,
+	"isnt": true, "arent": true, "wont": true, "wouldnt": true, "shouldnt": true,
+	"couldnt": true, "mustnt": true, "neither": true, "nor": true,
+	"avoid": true, "avoids": true, "disable": true, "disabled": true, "disables": true,
+	"forbid": true, "forbidden": true, "prohibit": true, "prohibited": true,
+	"disallow": true, "disallowed": true, "exclude": true, "excluded": true,
+	"remove": true, "removed": true, "delete": true, "deleted": true,
+	"drop": true, "dropped": true, "stop": true, "stopped": true,
+	"reject": true, "rejected": true, "deny": true, "denied": true,
+	"fail": true, "failed": true, "false": true, "invalid": true, "unsupported": true,
+}
+
+func normalizePolarityText(s string) string {
+	s = strings.ToLower(s)
+	// Fold contractions so apostrophes do not split negation tokens.
+	s = strings.NewReplacer("'", "", "’", "", "‘", "").Replace(s)
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func negationCount(s string) int {
+	count := 0
+	// Chinese substring phrases, replaced after match to avoid double-counting.
+	rest := s
+	for _, phrase := range chineseNegations {
+		for {
+			idx := strings.Index(rest, phrase)
+			if idx < 0 {
+				break
+			}
+			count++
+			rest = rest[:idx] + " " + rest[idx+len(phrase):]
+		}
+	}
+	// English word tokens.
+	var token strings.Builder
+	flush := func() {
+		if token.Len() == 0 {
+			return
+		}
+		if englishNegations[token.String()] {
+			count++
+		}
+		token.Reset()
+	}
+	for _, r := range rest {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			token.WriteRune(r)
+		} else {
+			flush()
+		}
+	}
+	flush()
+	return count
+}
+
+func pairState(text string, pair polarityPair) int {
+	pos, neg := polarityTermPresent(text, pair.pos), polarityTermPresent(text, pair.neg)
+	if pos && !neg {
+		return 1
+	}
+	if neg && !pos {
+		return -1
+	}
+	return 0
+}
+
+func polarityTermPresent(text, term string) bool {
+	if !isASCIIWord(term) {
+		return strings.Contains(text, term)
+	}
+	for _, field := range strings.FieldsFunc(text, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
+		if field == term {
+			return true
+		}
+	}
+	return false
+}
+
+func isASCIIWord(s string) bool {
+	for _, r := range s {
+		if r > unicode.MaxASCII || !(unicode.IsLetter(r) || unicode.IsDigit(r)) {
+			return false
+		}
+	}
+	return s != ""
+}

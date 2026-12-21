@@ -28,6 +28,7 @@ func TestFixedSharedProjectHybridSearchAndGetMany(t *testing.T) {
 		t.Helper()
 		res, err := svc.Save(bg, memory.SaveInput{
 			Title: title, Content: content, Type: typ, AgentID: agent, Project: project, Importance: 6,
+			SourceKind: memory.SourceUser, TrustTier: memory.TrustCurated,
 		})
 		if err != nil {
 			t.Fatal(err)

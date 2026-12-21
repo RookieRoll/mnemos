@@ -55,6 +55,9 @@ type Service struct {
 	// Config.NearDupWindow). Zero means near-duplicate merging is disabled and
 	// only exact content-hash dedup runs.
 	nearDupWindow time.Duration
+	// lowConfidenceThreshold abstains when no primary hit reaches it.
+	// Zero disables abstention (default) and preserves legacy search output.
+	lowConfidenceThreshold float64
 }
 
 // Config bundles injected dependencies for the memory service.
@@ -80,6 +83,9 @@ type Config struct {
 	// merging is disabled and only exact content-hash dedup remains. The knob is
 	// the [search].near_dup_window setting.
 	NearDupWindow *time.Duration
+	// LowConfidenceThreshold, when > 0, abstains (empty results) if every
+	// primary hit scores below it. Zero keeps legacy behavior.
+	LowConfidenceThreshold float64
 }
 
 // NewService builds a Service from a Store and ranking params.
@@ -103,15 +109,16 @@ func NewService(cfg Config) *Service {
 	}
 	hybrid = hybrid.fillDefaults()
 	return &Service{
-		store:            cfg.Store,
-		ranker:           NewRanker(params),
-		hybrid:           hybrid,
-		embedder:         cfg.Embedder,
-		injections:       cfg.Injections,
-		clock:            cfg.Clock,
-		defaultLimit:     cfg.DefaultLimit,
-		maxContextTokens: cfg.MaxContextTokens,
-		nearDupWindow:    resolveNearDupWindow(cfg.NearDupWindow),
+		store:                  cfg.Store,
+		ranker:                 NewRanker(params),
+		hybrid:                 hybrid,
+		embedder:               cfg.Embedder,
+		injections:             cfg.Injections,
+		clock:                  cfg.Clock,
+		defaultLimit:           cfg.DefaultLimit,
+		maxContextTokens:       cfg.MaxContextTokens,
+		nearDupWindow:          resolveNearDupWindow(cfg.NearDupWindow),
+		lowConfidenceThreshold: cfg.LowConfidenceThreshold,
 	}
 }
 
@@ -200,8 +207,13 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (*SaveResult, error) {
 	hash := hashContent(in.Type, in.Title, in.Content, in.Rationale, in.Structured)
 
 	sourceKind := in.SourceKind
-	if sourceKind == "" {
-		sourceKind = SourceUser
+	sourceExplicit := sourceKind != ""
+	if !sourceExplicit {
+		// No explicit trusted provenance: record the honest agent-inference
+		// source. It remains author-private (not shareable, because cross-Bot
+		// sharing requires SourceUser) while staying in the curated working
+		// tier so the author's normal read/search paths keep working.
+		sourceKind = SourceAgentInference
 	}
 	if !sourceKind.Valid() {
 		return nil, fmt.Errorf("save: invalid source_kind %q", sourceKind)
@@ -213,14 +225,13 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (*SaveResult, error) {
 	if !trustTier.Valid() {
 		return nil, fmt.Errorf("save: invalid trust_tier %q", trustTier)
 	}
-	// Quarantine clamp: trust tier must not be writer-opt-in. Content that
-	// did not come straight from the user (tool output, the agent's own
-	// inference, imports) is forced to the raw tier regardless of what the
-	// caller asked for, so a compromised tool or injection-driven agent
-	// cannot self-promote into the trusted, searchable set by simply
-	// omitting trust_tier. Downgrade is silent rather than an error so
-	// honest callers that don't set the field keep working.
-	trustTier = clampTrustTier(sourceKind, trustTier)
+	// Quarantine clamp: an explicitly supplied non-user source is forced to
+	// the raw tier regardless of what the caller asked for. Omitted source
+	// kind is already agent-inference and can never satisfy the shared-read
+	// allowlist.
+	if sourceExplicit {
+		trustTier = clampTrustTier(sourceKind, trustTier)
+	}
 
 	topic, err := NormalizeTopic(in.TopicKey)
 	if err != nil {
@@ -264,7 +275,7 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (*SaveResult, error) {
 		// transaction, so a plain store stops here.
 		if existing, err := s.store.FindByContentHash(ctx, agent, in.Project, hash); err != nil {
 			return nil, fmt.Errorf("dedup lookup: %w", err)
-		} else if existing != nil && SameSaveFactTime(*existing, in.ValidFrom, in.ValidUntil, now) {
+		} else if existing != nil && existing.SourceKind == sourceKind && existing.TrustTier == trustTier && SameSaveFactTime(*existing, in.ValidFrom, in.ValidUntil, now) {
 			if err := s.store.BumpAccess(ctx, existing.ID); err != nil {
 				return nil, err
 			}
@@ -632,17 +643,27 @@ const crossProjectPenalty = 0.05
 // recency, access, project affinity), bounded to (0, ScoreCeiling]. See
 // docs/ARCHITECTURE.md and the memory-retrieval spec for the contract.
 func (s *Service) Search(ctx context.Context, in SearchInput) ([]SearchResult, error) {
-
-	res, _, err := s.SearchWithMode(ctx, in)
-	return res, err
+	out, err := s.SearchOutcome(ctx, in)
+	return out.Results, err
 }
 
 // SearchWithMode is Search plus the retrieval mode that actually ran for
-// this query. The mode is derived from the real per-call outcome (did the
-// query embed and did any candidate carry a vector signal), not from
-// HybridEnabled(): a hybrid-capable store reports RetrievalFTS when the
-// embedder fails open or no candidate carries a vector, so the signal
-// never overstates what happened. The mode never changes what Score means.
+// this query. It keeps the legacy three-value surface while SearchOutcome
+// exposes the optional low-confidence abstention reason.
+func (s *Service) SearchWithMode(ctx context.Context, in SearchInput) ([]SearchResult, RetrievalMode, error) {
+	out, err := s.SearchOutcome(ctx, in)
+	if err != nil {
+		return nil, RetrievalFTS, err
+	}
+	return out.Results, out.Mode, nil
+}
+
+// SearchOutcome is SearchWithMode plus the optional low-confidence reason.
+// The mode is derived from the real per-call outcome (did the query embed and
+// did any candidate carry a vector signal), not from HybridEnabled(): a
+// hybrid-capable store reports RetrievalFTS when the embedder fails open or
+// no candidate carries a vector, so the signal never overstates what happened.
+// The mode never changes what Score means.
 //
 // The score contract (docs/ARCHITECTURE.md, memory-retrieval spec):
 // each recall source normalises to absolute relevance in [0,1]; relevance
@@ -650,15 +671,15 @@ func (s *Service) Search(ctx context.Context, in SearchInput) ([]SearchResult, e
 // renormalised away, never penalised); Score = relevance x policy, clamped
 // to ScoreCeiling; hits with zero relevance are dropped, keeping the bound
 // (0, ScoreCeiling] honest.
-func (s *Service) SearchWithMode(ctx context.Context, in SearchInput) ([]SearchResult, RetrievalMode, error) {
+func (s *Service) SearchOutcome(ctx context.Context, in SearchInput) (SearchOutcome, error) {
 	var scopeErr error
 	in.AgentID, in.Project, scopeErr = access.Scope(ctx, in.AgentID, in.Project, access.Recall)
 	if scopeErr != nil {
-		return nil, RetrievalFTS, fmt.Errorf("memory: recall scope denied: %w", scopeErr)
+		return SearchOutcome{Mode: RetrievalFTS}, fmt.Errorf("memory: recall scope denied: %w", scopeErr)
 	}
 	topic, err := NormalizeTopic(in.TopicKey)
 	if err != nil {
-		return nil, RetrievalFTS, err
+		return SearchOutcome{Mode: RetrievalFTS}, err
 	}
 	in.TopicKey = topic
 
@@ -673,7 +694,7 @@ func (s *Service) SearchWithMode(ctx context.Context, in SearchInput) ([]SearchR
 	// Recall source 1: keyword (FTS5 BM25).
 	raw, err := s.store.Search(ctx, in)
 	if err != nil {
-		return nil, RetrievalFTS, err
+		return SearchOutcome{Mode: RetrievalFTS}, err
 	}
 
 	// Recall source 2: vector cosine over the whole scoped set, unioned in
@@ -690,7 +711,7 @@ func (s *Service) SearchWithMode(ctx context.Context, in SearchInput) ([]SearchR
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, RetrievalFTS, err
+		return SearchOutcome{Mode: RetrievalFTS}, err
 	}
 	alpha := s.hybrid.Alpha
 	if len(qvec) == 0 {
@@ -700,7 +721,7 @@ func (s *Service) SearchWithMode(ctx context.Context, in SearchInput) ([]SearchR
 		raw = s.unionVectorRecall(ctx, in, qvec, raw, limit*3)
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, RetrievalFTS, err
+		return SearchOutcome{Mode: RetrievalFTS}, err
 	}
 
 	now := s.clock().UTC()
@@ -742,6 +763,26 @@ func (s *Service) SearchWithMode(ctx context.Context, in SearchInput) ([]SearchR
 		mode = RetrievalHybrid
 	}
 	sort.SliceStable(kept, func(i, j int) bool { return kept[i].Score > kept[j].Score })
+
+	// Low-confidence abstention (default disabled: threshold 0). Apply the
+	// gate to primary hits before graph expansion so below-threshold hits can
+	// never act as seeds and leak low-score neighbours.
+	if s.lowConfidenceThreshold > 0 {
+		filtered := kept[:0]
+		for i := range kept {
+			if kept[i].Score >= s.lowConfidenceThreshold {
+				filtered = append(filtered, kept[i])
+			}
+		}
+		if len(filtered) == 0 {
+			reason := "no_results"
+			if len(kept) > 0 {
+				reason = "below_threshold"
+			}
+			return SearchOutcome{Results: []SearchResult{}, Mode: mode, LowConfidence: true, LowConfidenceReason: reason}, nil
+		}
+		kept = filtered
+	}
 	shareRead := access.SharedProjectReadFromContext(ctx) && in.Project != "" && in.AgentID != "" && !in.IncludeRaw && !in.IncludeStale && in.AsOf.IsZero()
 
 	// --- 1-Hop Graph Expansion --------------------------------------
@@ -854,7 +895,7 @@ func (s *Service) SearchWithMode(ctx context.Context, in SearchInput) ([]SearchR
 	if len(kept) > limit {
 		kept = kept[:limit]
 	}
-	return kept, mode, nil
+	return SearchOutcome{Results: kept, Mode: mode}, nil
 }
 
 // unionVectorRecall runs the vector recall source: cosine over every

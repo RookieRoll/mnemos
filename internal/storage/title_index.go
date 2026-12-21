@@ -3,13 +3,17 @@ package storage
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/polyxmedia/mnemos/internal/memory"
 )
 
-// ListTitleIndex returns live, curated titles in the current agent's
-// project and global scope, with pinned entries before ordinary entries.
+// ListTitleIndex returns live, non-raw titles in the current agent's project
+// and global scope, with pinned entries before ordinary entries. In a fixed
+// shared-read context it also includes other agents' same-project curated user
+// knowledge from the eight shareable formal types, keeping full ID, agent ID
+// and title intact.
 func (s *obsStore) ListTitleIndex(ctx context.Context, agentID, project string, limit int) ([]memory.Observation, error) {
 	if agentID == "" {
 		agentID = "default"
@@ -18,11 +22,25 @@ func (s *obsStore) ListTitleIndex(ctx context.Context, agentID, project string, 
 		limit = 100
 	}
 	now := time.Now().UTC()
-	rows, err := s.db.QueryContext(ctx, s.db.selectObsSQL()+`
-		WHERE agent_id=? AND COALESCE(project,'') IN ('',?)
-		  AND trust_tier!='raw' AND valid_from <= ? AND `+liveObsSQL("")+`
-		ORDER BY pinned DESC, CASE WHEN project=? THEN 0 ELSE 1 END,
-		         importance DESC, created_at DESC, id ASC LIMIT ?`, agentID, project, now, now, now, project, limit)
+	var sb strings.Builder
+	args := make([]any, 0, 24)
+	sb.WriteString(s.db.selectObsSQL())
+	sb.WriteString(` WHERE COALESCE(project,'') IN ('', ?) AND ((agent_id = ? AND trust_tier != 'raw' AND valid_from <= ? AND `)
+	sb.WriteString(liveObsSQL(""))
+	sb.WriteString(`)`)
+	args = append(args, project, agentID, now, now, now)
+	if sharedReadEnabled(ctx, project, agentID, false, false, time.Time{}) {
+		sb.WriteString(` OR (project = ? AND `)
+		args = append(args, project)
+		args = appendSharedKnowledgePredicate(&sb, args, "", agentID, now)
+		sb.WriteString(`))`)
+	} else {
+		sb.WriteString(`)`)
+	}
+	sb.WriteString(` ORDER BY pinned DESC, CASE WHEN project=? THEN 0 ELSE 1 END,
+	         importance DESC, created_at DESC, id ASC LIMIT ?`)
+	args = append(args, project, limit)
+	rows, err := s.db.QueryContext(ctx, sb.String(), args...)
 	if err != nil {
 		return nil, fmt.Errorf("storage: list title index: %w", err)
 	}

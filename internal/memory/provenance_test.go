@@ -20,11 +20,14 @@ func TestSaveDefaultsProvenanceFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("save: %v", err)
 	}
-	if res.Observation.SourceKind != memory.SourceUser {
-		t.Errorf("default SourceKind must be SourceUser, got %q", res.Observation.SourceKind)
+	if res.Observation.SourceKind != memory.SourceAgentInference {
+		t.Errorf("default SourceKind must be SourceAgentInference (author-private), got %q", res.Observation.SourceKind)
 	}
 	if res.Observation.TrustTier != memory.TrustCurated {
-		t.Errorf("default TrustTier must be TrustCurated, got %q", res.Observation.TrustTier)
+		t.Errorf("default TrustTier must be TrustCurated (author-visible, non-shareable), got %q", res.Observation.TrustTier)
+	}
+	if memory.ShareableObservation(*res.Observation) {
+		t.Errorf("default save must never be shareable: %+v", res.Observation)
 	}
 	if len(res.Observation.DerivedFrom) != 0 {
 		t.Errorf("default DerivedFrom must be empty, got %v", res.Observation.DerivedFrom)

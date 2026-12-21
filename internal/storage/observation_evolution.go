@@ -215,7 +215,11 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 	// the merge window: the save still inserts, and the result names the
 	// candidate without touching it.
 	var nearDupHint string
+	var conflictHints []memory.ConflictHint
 	if in.ReplacesID != "" {
+		if err := lockReplacementTarget(ctx, tx, s.db, in.ReplacesID); err != nil {
+			return nil, err
+		}
 		rows, err := tx.QueryContext(ctx, "SELECT source_id,COALESCE(replacement_hash,'') FROM observation_links WHERE target_id=? AND link_type='supersedes'", in.ReplacesID)
 		if err != nil {
 			return nil, fmt.Errorf("storage: read successor: %w", err)
@@ -269,7 +273,7 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 			if in.ValidFromExplicit || !o.ValidFrom.Equal(o.CreatedAt) {
 				from = &o.ValidFrom
 			}
-			if memory.SameSaveFactTime(existing, from, o.ValidUntil, in.Now) && sameEvidenceIdentity(existing.Evidence, o.Evidence) {
+			if memory.SameSaveFactTime(existing, from, o.ValidUntil, in.Now) && sameEvidenceIdentity(existing.Evidence, o.Evidence) && existing.SourceKind == o.SourceKind && existing.TrustTier == o.TrustTier {
 				if _, err := tx.ExecContext(ctx, "UPDATE observations SET access_count=access_count+1,last_accessed_at=? WHERE id=?", in.Now, existing.ID); err != nil {
 					return nil, fmt.Errorf("storage: bump dedup access: %w", err)
 				}
@@ -303,6 +307,10 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 		if hint != nil {
 			nearDupHint = hint.ID
 		}
+		conflictHints, err = listConflictHintsTx(ctx, tx, s.db, o, in.Now)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if err := writeObservationTx(ctx, tx, s.db, o); err != nil {
 		return nil, err
@@ -315,7 +323,19 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 			return nil, err
 		}
 	}
-	return commitEvolutionSave(ctx, tx, in, &memory.SaveResult{Observation: o, NearDupHint: nearDupHint})
+	return commitEvolutionSave(ctx, tx, in, &memory.SaveResult{Observation: o, NearDupHint: nearDupHint, ConflictHints: conflictHints})
+}
+
+// lockReplacementTarget serializes concurrent explicit replacements of the
+// same target on PostgreSQL, even when writers choose different topics.
+func lockReplacementTarget(ctx context.Context, tx *sql.Tx, d *dbHandle, targetID string) error {
+	if d == nil || !d.isPostgres() {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "obs-replace\x1f"+targetID); err != nil {
+		return fmt.Errorf("storage: lock replacement target: %w", err)
+	}
+	return nil
 }
 
 // lockObservationDedupScope serializes the check-then-insert exact/near dedup

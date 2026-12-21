@@ -71,10 +71,12 @@ func TestHTTPServerSharedProjectReadsAndIsolation(t *testing.T) {
 	sharedPattern := save(clientA, map[string]any{
 		"title": "SHAREMARK_PATTERN", "content": "SHAREMARK pattern body",
 		"type": "pattern", "project": "proj", "event_key": "share-pattern-key",
+		"source_kind": "user", "trust_tier": "curated",
 	})
 	sharedCorrection := mustHTTPToolJSON(t, clientA, "mnemos_correct", map[string]any{
 		"title": "SHAREMARK_CORRECTION", "tried": "SHAREMARK old", "wrong_because": "SHAREMARK broken",
 		"fix": "SHAREMARK new", "project": "proj", "event_key": "share-correct-key",
+		"source_kind": "user", "trust_tier": "curated",
 	})["id"].(string)
 	ownB := save(clientB, map[string]any{
 		"title": "SHAREMARK_OWN_B", "content": "SHAREMARK own B body",
@@ -136,6 +138,9 @@ func TestHTTPServerSharedProjectReadsAndIsolation(t *testing.T) {
 	shortItem := shortItems[0].(map[string]any)
 	if shortItem["id"] != sharedPattern || shortItem["status"] != "ok" || shortItem["agent_id"] != httpAgentA {
 		t.Fatalf("short shared item=%v want id=%s agent=%s", shortItem, sharedPattern, httpAgentA)
+	}
+	if shortItem["source_kind"] != "user" || shortItem["trust_tier"] != "curated" {
+		t.Fatalf("shared get_many item missing provenance: %v", shortItem)
 	}
 	var accessBefore int
 	if err := env.db.SQL().QueryRow(`SELECT access_count FROM observations WHERE id=?`, sharedPattern).Scan(&accessBefore); err != nil {

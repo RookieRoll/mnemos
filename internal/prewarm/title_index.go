@@ -27,7 +27,13 @@ func stepTitleIndex(ctx context.Context, s *Service, req Request) (sectionDraft,
 	for _, o := range rows {
 		// Full IDs are directly usable by the scoped core read tool. There
 		// is one form per item: a title must never be partially rendered.
-		draft.items = append(draft.items, renderItem{full: fmt.Sprintf("- %s [%s] %s", o.ID, o.Type, oneLine(o.Title)), displayID: o.ID, safetyMaterial: o.Title})
+		line := fmt.Sprintf("- %s [%s] %s", o.ID, o.Type, oneLine(o.Title))
+		if o.AgentID != "" && o.AgentID != req.AgentID {
+			// Shared titles keep the original author visible alongside the
+			// complete ID and title.
+			line = fmt.Sprintf("- %s [%s] (%s) %s", o.ID, o.Type, o.AgentID, oneLine(o.Title))
+		}
+		draft.items = append(draft.items, renderItem{full: line, displayID: o.ID, safetyMaterial: o.Title})
 	}
 	return draft, nil
 }

@@ -316,7 +316,7 @@ func TestHTTPServerIdentityRoutingIsolationAndEventKeys(t *testing.T) {
 	}
 
 	// Save with omitted agent_id and event_key; retry must return the same row.
-	payload := map[string]any{"title": "alpha shared title", "content": "alpha searchable body", "type": "pattern", "project": "proj", "event_key": "evt-save-a-1"}
+	payload := map[string]any{"title": "alpha shared title", "content": "alpha searchable body", "type": "pattern", "project": "proj", "event_key": "evt-save-a-1", "source_kind": "user", "trust_tier": "curated"}
 	res1, text1 := callHTTPTool(t, clientA, "mnemos_save", payload)
 	if res1.IsError {
 		t.Fatalf("save A: %s", text1)
@@ -339,7 +339,7 @@ func TestHTTPServerIdentityRoutingIsolationAndEventKeys(t *testing.T) {
 	// Correct and convention also fill the fixed identity and dedup event_key.
 	res, text = callHTTPTool(t, clientA, "mnemos_correct", map[string]any{
 		"title": "alpha correction", "tried": "old way", "wrong_because": "it broke", "fix": "use new way",
-		"project": "proj", "event_key": "evt-correct-a-1",
+		"project": "proj", "event_key": "evt-correct-a-1", "source_kind": "user", "trust_tier": "curated",
 	})
 	if res.IsError {
 		t.Fatalf("correct A: %s", text)
@@ -347,13 +347,14 @@ func TestHTTPServerIdentityRoutingIsolationAndEventKeys(t *testing.T) {
 	corrID := jsonMap(t, text)["id"].(string)
 	_, text = callHTTPTool(t, clientA, "mnemos_correct", map[string]any{
 		"title": "alpha correction", "tried": "old way", "wrong_because": "it broke", "fix": "use new way",
-		"project": "proj", "event_key": "evt-correct-a-1",
+		"project": "proj", "event_key": "evt-correct-a-1", "source_kind": "user", "trust_tier": "curated",
 	})
 	if got := jsonMap(t, text)["id"]; got != corrID {
 		t.Fatalf("correct retry id=%v want %v", got, corrID)
 	}
 	res, text = callHTTPTool(t, clientA, "mnemos_convention", map[string]any{
 		"title": "alpha convention", "rule": "always test", "project": "proj", "event_key": "evt-conv-a-1",
+		"source_kind": "user", "trust_tier": "curated",
 	})
 	if res.IsError {
 		t.Fatalf("convention A: %s", text)
@@ -361,6 +362,7 @@ func TestHTTPServerIdentityRoutingIsolationAndEventKeys(t *testing.T) {
 	convID := jsonMap(t, text)["id"].(string)
 	_, text = callHTTPTool(t, clientA, "mnemos_convention", map[string]any{
 		"title": "alpha convention", "rule": "always test", "project": "proj", "event_key": "evt-conv-a-1",
+		"source_kind": "user", "trust_tier": "curated",
 	})
 	if got := jsonMap(t, text)["id"]; got != convID {
 		t.Fatalf("convention retry id=%v want %v", got, convID)

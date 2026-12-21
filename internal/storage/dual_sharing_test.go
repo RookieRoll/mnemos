@@ -46,6 +46,7 @@ func TestDualSharedKnowledgeEightTypesFourEntries(t *testing.T) {
 			Title:   fmt.Sprintf("shared %s %d", typ, i),
 			Content: fmt.Sprintf("sharedcommon formal knowledge type=%s", typ),
 			Type:    typ, Tags: []string{"shared", "project:proj"}, Importance: 6,
+			SourceKind: memory.SourceUser, TrustTier: memory.TrustCurated,
 		})
 		if err != nil {
 			t.Fatalf("save shared type %s: %v", typ, err)

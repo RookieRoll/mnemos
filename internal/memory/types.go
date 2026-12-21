@@ -269,12 +269,23 @@ type SaveInput struct {
 	// Rationale for decisions/conventions/architecture.
 	Rationale string
 
-	// Provenance fields (Bet 2 phase 1). Unspecified values default to
-	// SourceUser / TrustCurated / nil in the service — back-compat with
-	// every existing caller that predates the substrate.
+	// Provenance fields (Bet 2 phase 1). An omitted SourceKind is recorded
+	// as SourceAgentInference and stays author-private (curated tier, never
+	// shareable because cross-Bot sharing requires SourceUser). Explicit
+	// non-user sources keep the existing raw-quarantine clamp.
 	SourceKind  SourceKind
 	TrustTier   TrustTier
 	DerivedFrom []string
+}
+
+// ConflictHint names a live same-project/topic candidate the caller may
+// want to reconcile before or after saving. Hints are advisory only: the
+// save never invalidates or replaces another record automatically.
+type ConflictHint struct {
+	ID      string `json:"id"`
+	AgentID string `json:"agent_id"`
+	Title   string `json:"title,omitempty"`
+	Reason  string `json:"reason"`
 }
 
 // SaveResult is the outcome of Save: the resulting observation plus whether
@@ -300,6 +311,18 @@ type SaveResult struct {
 	// outside the merge window. The save still inserted normally; the hint is
 	// advisory only and never changes what was stored.
 	NearDupHint string
+	// ConflictHints lists live records sharing (project, topic_key), ordered
+	// same-author first. Advisory only; nothing is invalidated or replaced.
+	ConflictHints []ConflictHint `json:"conflict_hints,omitempty"`
+}
+
+// SearchOutcome is the detailed result of one retrieval call. LowConfidence
+// is set only when a non-zero abstention threshold dropped every candidate.
+type SearchOutcome struct {
+	Results             []SearchResult
+	Mode                RetrievalMode
+	LowConfidence       bool
+	LowConfidenceReason string
 }
 
 // SearchInput parameterises a search query. Query is the BM25 pattern; filters

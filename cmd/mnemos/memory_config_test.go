@@ -7,6 +7,8 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -79,5 +81,24 @@ func TestLoadDepsUsesConfiguredRanking(t *testing.T) {
 				t.Fatalf("zero weight vector reported as %s", mode)
 			}
 		})
+	}
+}
+
+func TestMemoryServiceConfigLowConfidenceThresholdDefaultOffAndWired(t *testing.T) {
+	search := config.Default().Search
+	if search.LowConfidenceThreshold != 0 {
+		t.Fatalf("default low_confidence_threshold must be 0, got %v", search.LowConfidenceThreshold)
+	}
+	search.LowConfidenceThreshold = 0.42
+	got := memoryServiceConfig(search, nil, nil, nil)
+	if got.LowConfidenceThreshold != 0.42 {
+		t.Fatalf("low confidence threshold not passed to memory config: %+v", got)
+	}
+	cfgPath := filepath.Join(t.TempDir(), "negative.toml")
+	if err := os.WriteFile(cfgPath, []byte("[search]\nlow_confidence_threshold = -0.1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.Load(cfgPath); err == nil {
+		t.Fatal("negative low_confidence_threshold must be rejected")
 	}
 }

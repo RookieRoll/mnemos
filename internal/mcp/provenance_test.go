@@ -73,8 +73,8 @@ func TestSearchIncludesProvenanceInHits(t *testing.T) {
 			t.Errorf("search result should include %s, got: %s", field, out)
 		}
 	}
-	if !strings.Contains(out, `"user"`) || !strings.Contains(out, `"curated"`) {
-		t.Errorf("default save must carry source_kind=user and trust_tier=curated, got: %s", out)
+	if !strings.Contains(out, `"agent_inference"`) || !strings.Contains(out, `"curated"`) {
+		t.Errorf("default save must carry source_kind=agent_inference and trust_tier=curated, got: %s", out)
 	}
 }
 

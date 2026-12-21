@@ -43,9 +43,13 @@ type GetManyInput struct {
 
 // ReadResult identifies one unique requested ID and optionally its detail.
 type ReadResult struct {
-	ID          string       `json:"id"`
-	Status      ReadStatus   `json:"status"`
-	AgentID     string       `json:"agent_id,omitempty"`
+	ID      string     `json:"id"`
+	Status  ReadStatus `json:"status"`
+	AgentID string     `json:"agent_id,omitempty"`
+	// SourceKind and TrustTier stay visible on every detail result so shared
+	// reads expose provenance without changing the observation's own fields.
+	SourceKind  SourceKind   `json:"source_kind,omitempty"`
+	TrustTier   TrustTier    `json:"trust_tier,omitempty"`
 	Observation *Observation `json:"observation,omitempty"`
 }
 
@@ -276,6 +280,8 @@ func (s *Service) GetMany(ctx context.Context, in GetManyInput) (*GetManyResult,
 			} else {
 				item.Status = ReadOK
 				item.AgentID = o.AgentID
+				item.SourceKind = o.SourceKind
+				item.TrustTier = o.TrustTier
 				item.Observation = &o
 				out.BytesReturned += len(encoded)
 				if own {
