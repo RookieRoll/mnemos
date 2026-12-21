@@ -189,7 +189,7 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 		err := tx.QueryRowContext(ctx, `SELECT payload_hash,result_json FROM scoped_event_receipts WHERE domain=? AND subject_id=? AND project_id=? AND event_key=?`, in.Event.Domain, in.Event.SubjectID, in.Event.ProjectID, in.Event.Key).Scan(&priorHash, &resultJSON)
 		if err == nil {
 			if priorHash != in.Event.PayloadHash {
-				return nil, ErrScopedEventConflict
+				return nil, fmt.Errorf("%w: %w", ErrScopedEventConflict, memory.ErrConflict)
 			}
 			var result memory.SaveResult
 			if err := json.Unmarshal([]byte(resultJSON), &result); err != nil {
@@ -392,7 +392,7 @@ func commitEvolutionSave(ctx context.Context, tx *sql.Tx, in memory.EvolutionSav
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("storage: commit evolution save: %w", err)
+		return nil, fmt.Errorf("%w: storage: commit evolution save: %w", memory.ErrCommitOutcomeUnknown, err)
 	}
 	return result, nil
 }

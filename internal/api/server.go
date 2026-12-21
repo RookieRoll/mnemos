@@ -290,6 +290,7 @@ func (s *Server) Handler() http.Handler {
 				"top_tags":          st.TopTags,
 				"recent_sessions":   st.RecentSessions,
 				"embedding":         map[string]any{"enabled": s.mem.HybridEnabled()},
+				"write_stats":       st.WriteStats,
 			}
 			if s.storageSize != nil {
 				if size, err := s.storageSize(); err == nil {

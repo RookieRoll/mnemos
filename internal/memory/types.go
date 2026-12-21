@@ -440,6 +440,7 @@ type Stats struct {
 	StorageBytes     int64
 	TopTags          []TagCount
 	RecentSessions   []RecentSession
+	WriteStats       WriteStats
 }
 
 // TagCount is a single (tag, frequency) pair.

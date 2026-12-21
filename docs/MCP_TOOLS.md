@@ -137,7 +137,7 @@ Store an agent-curated observation.
 | `rationale` |   | why this memory matters |
 | `pinned` |   | `true` to pin as core memory: immune to decay, Tier-0 prewarm slot, clears expiry |
 
-Returns `{id, title, type, source_kind, trust_tier, derived_from, pinned, created_at, deduped, replayed, topic_key, evidence}` plus optional `conflict_hints` (bounded live same-topic candidates with `id`, original `agent_id`, `title`, `reason`, same-author prioritized; advisory only, nothing is invalidated or replaced automatically). On `replayed: true`, stale cross-author hints are omitted from the returned receipt; same-author hints and the original write identity are preserved. `deduped: true` means an identical live observation already existed; its access counter was bumped instead. `replayed: true` means the same `event_key` and payload matched a stored receipt and returned the original result without writing again; the first write or a non-receipt content dedup returns `replayed: false`.
+Returns `{id, effective_id, project, agent_id, title, type, source_kind, trust_tier, derived_from, pinned, created_at, deduped, replayed, result, topic_key, evidence}` plus optional `conflict_hints` (bounded live same-topic candidates with `id`, original `agent_id`, `title`, `reason`, same-author prioritized; advisory only, nothing is invalidated or replaced automatically). `effective_id` aliases the effective `id`; `project` and `agent_id` report the actual stored scope/author after fixed identity/project/session validation. `result` is `new` (first insert), `deduped` (folded into an existing effective ID) or `replayed` (same-key same-payload replay of the original receipt; first `deduped` value and provenance are preserved). On `replayed: true`, stale cross-author hints are omitted from the returned receipt; same-author hints and the original write identity are preserved. `deduped: true` means an identical live observation already existed; its access counter was bumped instead. `replayed: true` means the same `event_key` and payload matched a stored receipt and returned the original result without writing again; the first write or a non-receipt content dedup returns `replayed: false`. A successful write receipt proves storage only, not cross-Bot sharing; sharing requires the verification/sharing rules in `mnemos_search`.
 
 ### `mnemos_search`
 BM25 + importance + recency + access-frequency ranked search.
@@ -382,7 +382,9 @@ Typical path: `raw` to `curated` after tool-output content is verified, or `cura
 Record a mistake and its fix. Higher retrieval weight than regular observations.
 
 | `title`, `tried`, `wrong_because`, `fix` | all required |
-| `trigger_context`, `tags`, `agent_id`, `project`, `session_id`, `importance`, `source_kind`, `trust_tier` | optional; omitted provenance stays author-private; only both explicit `user` + `curated` may share |
+| `trigger_context`, `tags`, `agent_id`, `project`, `session_id`, `importance`, `event_key`, `cues`, `source_kind`, `trust_tier` | optional; omitted provenance stays author-private; sharing follows the same 2B legacy/verification rules as `mnemos_save` (write success does not imply sharing). In fixed identity mode a supplied `session_id` must belong to the fixed Bot and target project, and a request `agent_id` conflicting with the fixed identity is rejected. |
+
+Returns `{id, effective_id, project, agent_id, deduped, replayed, result}` plus optional near-duplicate/conflict hints, using the same receipt fields and replay/dedup semantics as `mnemos_save` (all three write tools share `saveResultJSON`).
 
 Surfaced automatically in pre-warm when the session goal matches.
 
@@ -390,7 +392,9 @@ Surfaced automatically in pre-warm when the session goal matches.
 Declare a project convention. Auto-injected at every `mnemos_session_start` for the matching project.
 
 | `title`, `rule` | required |
-| `project`, `rationale`, `example`, `tags`, `agent_id`, `source_kind`, `trust_tier` | optional; `project` defaults to the server's project; omitted provenance stays author-private; only both explicit `user` + `curated` may share |
+| `project`, `rationale`, `example`, `tags`, `agent_id`, `event_key`, `cues`, `source_kind`, `trust_tier` | optional; `project` defaults to the server's project; omitted provenance stays author-private; sharing follows the same 2B legacy/verification rules as `mnemos_save` (write success does not imply sharing). Fixed identity rejects a conflicting `agent_id` and requires an explicit project. |
+
+Returns `{id, effective_id, project, agent_id, deduped, replayed, result}` plus optional near-duplicate/conflict hints, using the same receipt fields and replay/dedup semantics as `mnemos_save`.
 
 Rationale is surfaced in pre-warm — WHY matters more than what.
 
@@ -463,7 +467,7 @@ Close a candidate as noise. The rule stands.
 ## Stats
 
 ### `mnemos_stats`
-Counts, top tags, recent sessions. When rumination is enabled, the response also includes a `rumination` object with `pending`, `resolved`, and `dismissed` counts.
+Counts, top tags, recent sessions. When rumination is enabled, the response also includes a `rumination` object with `pending`, `resolved`, and `dismissed` counts. It also includes `write_stats`: sanitized low-cardinality counters for the three write tools (`requests`, `latency_micros`, fixed `latency_buckets`, `new`, `deduped`, `replayed`, `rejected`, `conflict`, `commit_unknown`, `commit_succeeded`, `response_ok`, `response_failed`). It deliberately stores no content, event keys, action context, chats, credentials, project/agent/session labels; transaction commit counters are tracked separately from response assembly counters. Fixed HTTP identity mode exposes the same `write_stats` object in the unauthenticated `/healthz` JSON response instead of `mnemos_stats`.
 
 ## Resources
 

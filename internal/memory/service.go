@@ -63,6 +63,8 @@ type Service struct {
 	utilityEnabledFlag bool
 	// verification holds the project reviewer allowlist and strict sharing gate.
 	verification VerificationConfig
+	// writeStats holds sanitized low-cardinality write reliability counters.
+	writeStats *writeStatsRecorder
 }
 
 // Config bundles injected dependencies for the memory service.
@@ -135,6 +137,7 @@ func NewService(cfg Config) *Service {
 		lowConfidenceThreshold: cfg.LowConfidenceThreshold,
 		utilityEnabledFlag:     cfg.UtilityEnabled,
 		verification:           cfg.Verification,
+		writeStats:             newWriteStatsRecorder(),
 	}
 }
 
@@ -176,7 +179,11 @@ func (s *Service) HybridAlpha() float64 {
 // (the SQLite store does, so a concurrent duplicate cannot slip between lookup
 // and insert). A plain store without that transaction boundary keeps exact-hash
 // dedup only: near-duplicate folding requires the transactional surface.
-func (s *Service) Save(ctx context.Context, in SaveInput) (*SaveResult, error) {
+func (s *Service) Save(ctx context.Context, in SaveInput) (res *SaveResult, saveErr error) {
+	start := time.Now()
+	if s.writeStats != nil {
+		defer func() { s.writeStats.observe(time.Since(start), res, saveErr) }()
+	}
 	ctx = WithVerificationPolicy(ctx, s.verification)
 	var err error
 	in.AgentID, in.Project, err = access.Scope(ctx, in.AgentID, in.Project, access.Capture)
@@ -1246,11 +1253,42 @@ func (s *Service) RecordSurfaced(ctx context.Context, ids []string) error {
 }
 
 // Stats proxies to the store and tags live/total counts.
+// RecordWriteResponse records post-transaction response handling for a write
+// tool result. A response failure never changes the already-counted commit
+// outcome; only the response counters move.
+func (s *Service) RecordWriteResponse(ok bool) {
+	if s.writeStats != nil {
+		s.writeStats.response(ok)
+	}
+}
+
+// RecordWriteRejected records a write request rejected before reaching the
+// transactional Save path (for example fixed identity/session validation).
+func (s *Service) RecordWriteRejected(d time.Duration, err error) {
+	if s.writeStats != nil {
+		s.writeStats.reject(d, err)
+	}
+}
+
+// WriteStats returns a copy of the sanitized server-side write reliability
+// counters for this service instance.
+func (s *Service) WriteStats() WriteStats {
+	if s.writeStats == nil {
+		return WriteStats{LatencyBuckets: map[string]int64{}}
+	}
+	return s.writeStats.snapshot()
+}
+
 func (s *Service) Stats(ctx context.Context) (Stats, error) {
 	if access.Bound(ctx) {
 		return Stats{}, fmt.Errorf("memory: unscoped statistics unavailable in session scope: %w", access.ErrDenied)
 	}
-	return s.store.Stats(ctx)
+	st, err := s.store.Stats(ctx)
+	if err != nil {
+		return Stats{}, err
+	}
+	st.WriteStats = s.WriteStats()
+	return st, nil
 }
 
 // Prune removes expired observations.

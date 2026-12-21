@@ -307,15 +307,19 @@ type saveArgs struct {
 }
 
 func (s *Server) handleSave(ctx context.Context, req *mcpsdk.CallToolRequest, a saveArgs) (*mcpsdk.CallToolResult, any, error) {
+	start := time.Now()
 	if err := s.applyFixedAgent(&a.AgentID); err != nil {
-		return nil, nil, err
+		return s.rejectWrite(start, err)
 	}
 	if err := s.validateCallAgentIDs(req); err != nil {
-		return nil, nil, err
+		return s.rejectWrite(start, err)
 	}
 	project, err := s.fixedResolvedProject(a.Project, true)
 	if err != nil {
-		return nil, nil, err
+		return s.rejectWrite(start, err)
+	}
+	if err := s.validateFixedWriteSession(ctx, a.SessionID, project); err != nil {
+		return s.rejectWrite(start, err)
 	}
 	if s.fixedAgentEnabled() {
 		ctx = s.withFixedScope(ctx, project)
@@ -336,12 +340,12 @@ func (s *Server) handleSave(ctx context.Context, req *mcpsdk.CallToolRequest, a 
 		Cues:        a.Cues,
 	}
 	if t, err := parseTime(a.ValidFrom); err != nil {
-		return nil, nil, err
+		return s.rejectWrite(start, err)
 	} else if t != nil {
 		in.ValidFrom = t
 	}
 	if t, err := parseTime(a.ValidUntil); err != nil {
-		return nil, nil, err
+		return s.rejectWrite(start, err)
 	} else if t != nil {
 		in.ValidUntil = t
 	}
@@ -349,7 +353,7 @@ func (s *Server) handleSave(ctx context.Context, req *mcpsdk.CallToolRequest, a 
 	if err != nil {
 		return evolutionError(err)
 	}
-	return saveResultJSON(res, map[string]any{
+	return s.saveResultJSON(res, map[string]any{
 		"id":           res.Observation.ID,
 		"title":        res.Observation.Title,
 		"type":         string(res.Observation.Type),
@@ -1199,15 +1203,19 @@ type correctArgs struct {
 }
 
 func (s *Server) handleCorrect(ctx context.Context, req *mcpsdk.CallToolRequest, a correctArgs) (*mcpsdk.CallToolResult, any, error) {
+	start := time.Now()
 	if err := s.applyFixedAgent(&a.AgentID); err != nil {
-		return nil, nil, err
+		return s.rejectWrite(start, err)
 	}
 	if err := s.validateCallAgentIDs(req); err != nil {
-		return nil, nil, err
+		return s.rejectWrite(start, err)
 	}
 	project, err := s.fixedResolvedProject(a.Project, true)
 	if err != nil {
-		return nil, nil, err
+		return s.rejectWrite(start, err)
+	}
+	if err := s.validateFixedWriteSession(ctx, a.SessionID, project); err != nil {
+		return s.rejectWrite(start, err)
 	}
 	if s.fixedAgentEnabled() {
 		ctx = s.withFixedScope(ctx, project)
@@ -1231,9 +1239,9 @@ func (s *Server) handleCorrect(ctx context.Context, req *mcpsdk.CallToolRequest,
 		SourceKind: memory.SourceKind(a.SourceKind), TrustTier: memory.TrustTier(a.TrustTier),
 	})
 	if err != nil {
-		return nil, nil, err
+		return evolutionError(err)
 	}
-	return saveResultJSON(res, map[string]any{"id": res.Observation.ID, "deduped": res.Deduped})
+	return s.saveResultJSON(res, map[string]any{"id": res.Observation.ID, "deduped": res.Deduped})
 }
 
 // ---- mnemos_convention -------------------------------------------------
@@ -1253,15 +1261,19 @@ type conventionArgs struct {
 }
 
 func (s *Server) handleConvention(ctx context.Context, req *mcpsdk.CallToolRequest, a conventionArgs) (*mcpsdk.CallToolResult, any, error) {
+	start := time.Now()
 	if err := s.applyFixedAgent(&a.AgentID); err != nil {
-		return nil, nil, err
+		return s.rejectWrite(start, err)
 	}
 	if err := s.validateCallAgentIDs(req); err != nil {
-		return nil, nil, err
+		return s.rejectWrite(start, err)
 	}
 	project, err := s.fixedResolvedProject(a.Project, true)
 	if err != nil {
-		return nil, nil, err
+		return s.rejectWrite(start, err)
+	}
+	if err := s.validateFixedWriteSession(ctx, "", project); err != nil {
+		return s.rejectWrite(start, err)
 	}
 	if s.fixedAgentEnabled() {
 		ctx = s.withFixedScope(ctx, project)
@@ -1278,15 +1290,46 @@ func (s *Server) handleConvention(ctx context.Context, req *mcpsdk.CallToolReque
 		SourceKind: memory.SourceKind(a.SourceKind), TrustTier: memory.TrustTier(a.TrustTier),
 	})
 	if err != nil {
-		return nil, nil, err
+		return evolutionError(err)
 	}
-	return saveResultJSON(res, map[string]any{"id": res.Observation.ID, "deduped": res.Deduped})
+	return s.saveResultJSON(res, map[string]any{"id": res.Observation.ID, "deduped": res.Deduped})
+}
+
+// rejectWrite counts an early write rejection before the transaction path.
+func (s *Server) rejectWrite(start time.Time, err error) (*mcpsdk.CallToolResult, any, error) {
+	if s.cfg.Memory != nil {
+		s.cfg.Memory.RecordWriteRejected(time.Since(start), err)
+	}
+	return nil, nil, err
+}
+
+// writeResultName returns the deterministic receipt outcome for one write.
+func writeResultName(res *memory.SaveResult) string {
+	if res == nil {
+		return "unknown"
+	}
+	if res.Replayed {
+		return "replayed"
+	}
+	if res.Deduped {
+		return "deduped"
+	}
+	return "new"
 }
 
 // saveResultJSON keeps near-duplicate feedback visible on every write tool.
 // The caller already has the submitted body; returning the match identity and
-// reason is enough to distinguish a fold from an exact repeated save.
-func saveResultJSON(res *memory.SaveResult, out map[string]any) (*mcpsdk.CallToolResult, any, error) {
+// reason is enough to distinguish a fold from an exact repeated save. All three
+// write tools also return the effective identity/project/author and a
+// deterministic result outcome; response handling is counted separately from
+// the already-committed transaction outcome.
+func (s *Server) saveResultJSON(res *memory.SaveResult, out map[string]any) (*mcpsdk.CallToolResult, any, error) {
+	if res != nil && res.Observation != nil {
+		out["project"] = res.Observation.Project
+		out["agent_id"] = res.Observation.AgentID
+		out["effective_id"] = res.Observation.ID
+		out["result"] = writeResultName(res)
+	}
 	out["replayed"] = res.Replayed
 	if res.NearDupHint != "" {
 		out["near_dup_hint"] = res.NearDupHint
@@ -1297,7 +1340,11 @@ func saveResultJSON(res *memory.SaveResult, out map[string]any) (*mcpsdk.CallToo
 	if len(res.ConflictHints) > 0 {
 		out["conflict_hints"] = res.ConflictHints
 	}
-	return jsonResult(out)
+	result, structured, err := jsonResult(out)
+	if s.cfg.Memory != nil {
+		s.cfg.Memory.RecordWriteResponse(err == nil)
+	}
+	return result, structured, err
 }
 
 // ---- mnemos_touch ------------------------------------------------------

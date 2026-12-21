@@ -30,6 +30,7 @@ func (s *Server) statsView(ctx context.Context, st memory.Stats) map[string]any 
 		"top_tags":          st.TopTags,
 		"recent_sessions":   st.RecentSessions,
 		"embedding":         map[string]any{"enabled": s.cfg.Memory.HybridEnabled()},
+		"write_stats":       st.WriteStats,
 	}
 	if backlog, ok := s.openSessionsView(ctx); ok {
 		out["open_sessions"] = backlog

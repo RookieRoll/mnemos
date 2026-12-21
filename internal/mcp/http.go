@@ -15,6 +15,7 @@ import (
 	"time"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/polyxmedia/mnemos/internal/memory"
 	"github.com/polyxmedia/mnemos/internal/session"
 	"golang.org/x/sync/errgroup"
 )
@@ -264,14 +265,15 @@ func drainRequestBody(w http.ResponseWriter, r *http.Request) {
 }
 
 type healthzResponse struct {
-	Status               string `json:"status"`
-	Version              string `json:"version"`
-	Database             string `json:"database"`
-	RoutingMode          string `json:"routing_mode"`
-	RegisteredIdentities int    `json:"registered_identities"`
-	LoadedIdentities     int    `json:"loaded_identities"`
-	OpenSessions         *int   `json:"open_sessions,omitempty"`
-	OldestOpenStartedAt  string `json:"oldest_open_session_started_at,omitempty"`
+	Status               string             `json:"status"`
+	Version              string             `json:"version"`
+	Database             string             `json:"database"`
+	RoutingMode          string             `json:"routing_mode"`
+	RegisteredIdentities int                `json:"registered_identities"`
+	LoadedIdentities     int                `json:"loaded_identities"`
+	OpenSessions         *int               `json:"open_sessions,omitempty"`
+	OldestOpenStartedAt  string             `json:"oldest_open_session_started_at,omitempty"`
+	WriteStats           *memory.WriteStats `json:"write_stats,omitempty"`
 }
 
 func (h *HTTPServer) serveHealthz(w http.ResponseWriter, r *http.Request) {
@@ -285,6 +287,10 @@ func (h *HTTPServer) serveHealthz(w http.ResponseWriter, r *http.Request) {
 		RoutingMode:          h.RoutingMode(),
 		RegisteredIdentities: identities,
 		LoadedIdentities:     identities,
+	}
+	if h.cfg.Base.Memory != nil {
+		stats := h.cfg.Base.Memory.WriteStats()
+		resp.WriteStats = &stats
 	}
 	status := http.StatusOK
 	if err := h.cfg.HealthCheck(ctx); err != nil {

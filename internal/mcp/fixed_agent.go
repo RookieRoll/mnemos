@@ -76,6 +76,39 @@ func (s *Server) fixedResolvedProject(project string, write bool) (string, error
 	return project, nil
 }
 
+// validateFixedWriteSession enforces fixed-identity session consistency for
+// the three write tools: when a fixed Bot supplies session_id, that session
+// must exist, belong to the fixed Bot and be bound to the same project as the
+// write target. Omitted session_id remains valid; managed identity sessions
+// are additionally checked by memory.Service.Save.
+func (s *Server) validateFixedWriteSession(ctx context.Context, sessionID, project string) error {
+	if !s.fixedAgentEnabled() {
+		return nil
+	}
+	if strings.TrimSpace(project) == "" || project == GlobalProject {
+		return fmt.Errorf("%w: project is required", errFixedScopeUnavailable)
+	}
+	if strings.TrimSpace(sessionID) == "" {
+		return nil
+	}
+	if s.cfg.Sessions == nil {
+		return errFixedScopeUnavailable
+	}
+	sess, err := s.cfg.Sessions.Get(ctx, sessionID)
+	if err != nil || sess == nil || sess.AgentID != s.cfg.FixedAgentID || sess.Project != project {
+		return errFixedScopeUnavailable
+	}
+	return nil
+}
+
+func isWriteToolName(name string) bool {
+	switch name {
+	case "mnemos_save", "mnemos_correct", "mnemos_convention":
+		return true
+	}
+	return false
+}
+
 func (s *Server) fixedLookupProject(ctx context.Context, connection *mcpsdk.ServerSession) (string, error) {
 	if !s.fixedAgentEnabled() {
 		return "", nil
@@ -170,6 +203,9 @@ func (s *Server) fixedAgentRequestMiddleware(next mcpsdk.MethodHandler) mcpsdk.M
 		if method == "tools/call" {
 			if req, ok := request.(*mcpsdk.CallToolRequest); ok && req != nil && req.Params != nil && len(req.Params.Arguments) > 0 {
 				if err := s.validateRawAgentIDs(req.Params.Arguments); err != nil {
+					if isWriteToolName(req.Params.Name) && s.cfg.Memory != nil {
+						s.cfg.Memory.RecordWriteRejected(0, err)
+					}
 					if isContinuityCall(req) {
 						res, _, _ := continuityError(&continuity.Error{Code: "conflict", Message: "fixed agent_id conflict", Cause: continuity.ErrConflict})
 						return fixedModernResult(req, res), nil
