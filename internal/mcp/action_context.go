@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -22,8 +23,9 @@ const (
 	maxActionCues         = 3
 
 	// Cue output budgets. Field budgets are measured in both runes and UTF-8
-	// bytes; the combined array budget bounds the actual compact JSON payload
-	// returned by search/session_start.
+	// bytes; the combined array budget bounds the actual jsonResult pretty-
+	// printed cues array slice (2-space indentation, top-level field) emitted
+	// by search/session_start, not merely its compact encoding.
 	maxActionCueTitleRunes    = 120
 	maxActionCueTitleBytes    = 240
 	maxActionCueReasonRunes   = 160
@@ -221,16 +223,43 @@ func truncateCueText(s string, maxRunes, maxBytes int) string {
 	return s
 }
 
-// trimCuesToTotalBudget enforces the combined compact-JSON budget across up to
-// three cue notices. It trims fields of the last notice first, preserving the
-// earlier/higher-ranked reminders and their FLAGGED prefixes.
+// marshalCuesArrayIndented returns the exact cues array slice as it appears in
+// a jsonResult response (results.go uses json.MarshalIndent with two-space
+// indentation). Cues are always a top-level field in search and session_start
+// responses, so their array slice has one level of object indentation.
+func marshalCuesArrayIndented(cues []cueNotice) ([]byte, error) {
+	payload, err := json.MarshalIndent(struct {
+		Cues []cueNotice `json:"cues"`
+	}{Cues: cues}, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	start := bytes.IndexByte(payload, '[')
+	end := bytes.LastIndexByte(payload, ']')
+	if start < 0 || end < start {
+		return nil, fmt.Errorf("mcp: cues array missing from encoded result")
+	}
+	return payload[start : end+1], nil
+}
+
+func indentedCuesArrayBytes(cues []cueNotice) (int, error) {
+	raw, err := marshalCuesArrayIndented(cues)
+	if err != nil {
+		return 0, err
+	}
+	return len(raw), nil
+}
+
+// trimCuesToTotalBudget enforces the combined pretty-printed cues-array budget
+// across up to three cue notices. It trims fields of the last notice first,
+// preserving the earlier/higher-ranked reminders and their FLAGGED prefixes.
 func trimCuesToTotalBudget(cues []cueNotice) []cueNotice {
 	for len(cues) > 0 {
-		raw, err := json.Marshal(cues)
-		if err != nil || len(raw) <= maxActionCuesTotalBytes {
+		size, err := indentedCuesArrayBytes(cues)
+		if err != nil || size <= maxActionCuesTotalBytes {
 			return cues
 		}
-		overflow := len(raw) - maxActionCuesTotalBytes
+		overflow := size - maxActionCuesTotalBytes
 		last := &cues[len(cues)-1]
 		if trimmed := trimCueTail(last.Reminder, overflow); trimmed != last.Reminder {
 			last.Reminder = trimmed

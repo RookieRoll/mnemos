@@ -52,24 +52,37 @@ func TestCueOutputSafetyAndBudgets(t *testing.T) {
 		t.Fatalf("title over budget: runes=%d bytes=%d", utf8.RuneCountInString(title), len(title))
 	}
 
-	// Three maximum-size notices must be trimmed to the combined JSON budget
-	// while keeping the per-field bounds and never exceeding three entries.
+	// Three near-limit reminders: the compact JSON fits under 2048 bytes, but
+	// the actual indented jsonResult cues array exceeds it. The combined budget
+	// must be enforced against the real indented array slice, not compact JSON.
 	cues := make([]cueNotice, 0, maxActionCues)
 	for i := 0; i < maxActionCues; i++ {
 		cues = append(cues, cueNotice{
 			ID:       "cue-id-" + string(rune('a'+i)),
-			Title:    sanitizeCueText(scanner, strings.Repeat("T", 400), maxActionCueTitleRunes, maxActionCueTitleBytes),
-			Reason:   sanitizeCueText(scanner, strings.Repeat("R", 500), maxActionCueReasonRunes, maxActionCueReasonBytes),
-			Reminder: sanitizeCueText(scanner, strings.Repeat("M", 500), maxActionCueReminderRunes, maxActionCueReminderBytes),
+			Title:    sanitizeCueText(scanner, strings.Repeat("标", 55), maxActionCueTitleRunes, maxActionCueTitleBytes),
+			Reason:   sanitizeCueText(scanner, strings.Repeat("理", 35), maxActionCueReasonRunes, maxActionCueReasonBytes),
+			Reminder: sanitizeCueText(scanner, strings.Repeat("提", 105), maxActionCueReminderRunes, maxActionCueReminderBytes),
 		})
 	}
-	trimmed := trimCuesToTotalBudget(cues)
-	raw, err := json.Marshal(trimmed)
+	compact, err := json.Marshal(cues)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(trimmed) > maxActionCues || len(raw) > maxActionCuesTotalBytes {
-		t.Fatalf("combined cues over budget: count=%d bytes=%d limit=%d", len(trimmed), len(raw), maxActionCuesTotalBytes)
+	beforeIndented, err := indentedCuesArrayBytes(cues)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(compact) > maxActionCuesTotalBytes || beforeIndented <= maxActionCuesTotalBytes {
+		t.Fatalf("fixture must distinguish compact from indented budget: compact=%d indented=%d limit=%d", len(compact), beforeIndented, maxActionCuesTotalBytes)
+	}
+	trimmed := trimCuesToTotalBudget(cues)
+	afterIndented, err := indentedCuesArrayBytes(trimmed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("three-cue fixture: compact=%d before_indented=%d after_indented=%d cues=%d limit=%d", len(compact), beforeIndented, afterIndented, len(trimmed), maxActionCuesTotalBytes)
+	if len(trimmed) != 3 || afterIndented > maxActionCuesTotalBytes {
+		t.Fatalf("combined indented cues array over budget: count=%d bytes=%d limit=%d", len(trimmed), afterIndented, maxActionCuesTotalBytes)
 	}
 	for _, cue := range trimmed {
 		if utf8.RuneCountInString(cue.Title) > maxActionCueTitleRunes || len(cue.Title) > maxActionCueTitleBytes ||
