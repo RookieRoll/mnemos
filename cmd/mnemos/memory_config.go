@@ -4,7 +4,10 @@ import (
 	"time"
 
 	"github.com/polyxmedia/mnemos/internal/config"
+	"github.com/polyxmedia/mnemos/internal/delivery"
 	"github.com/polyxmedia/mnemos/internal/memory"
+	"github.com/polyxmedia/mnemos/internal/prewarm"
+	"github.com/polyxmedia/mnemos/internal/storage"
 )
 
 // memoryServiceConfig keeps all retrieval entry points on the same ranking
@@ -40,4 +43,22 @@ func memoryServiceConfigWithVerification(search config.SearchConfig, verificatio
 		DefaultLimit: search.DefaultLimit, MaxContextTokens: search.MaxContextTokens, NearDupWindow: nearDupWindow,
 		LowConfidenceThreshold: search.LowConfidenceThreshold, UtilityEnabled: search.UtilityEnabled,
 		Verification: memoryVerificationConfig(verification)}
+}
+
+// prewarmServiceConfig centralizes the prewarm composition shared by serve,
+// prewarm, hook and continuity open, including the verification policy and
+// zero-valued config propagation. Callers only toggle optional Injections or
+// Rumination where their entry semantics require it.
+func prewarmServiceConfig(cfg config.Config, db *storage.DB, rum prewarm.RuminationReader, injections prewarm.InjectionRecorder) prewarm.Config {
+	return prewarm.Config{
+		Observations: db.Observations(),
+		Sessions:     db.Sessions(),
+		Skills:       db.Skills(),
+		Touches:      db.Touches(),
+		Rumination:   rum,
+		Injections:   injections,
+		Decisions:    delivery.NewRecorder(db.Deliveries(), nil),
+		MaxTokens:    cfg.Search.PrewarmMaxTokens,
+		Verification: memoryVerificationConfig(cfg.Verification),
+	}
 }

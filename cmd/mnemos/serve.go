@@ -18,7 +18,6 @@ import (
 	"github.com/polyxmedia/mnemos/internal/config"
 	"github.com/polyxmedia/mnemos/internal/continuity"
 	"github.com/polyxmedia/mnemos/internal/continuityflow"
-	"github.com/polyxmedia/mnemos/internal/delivery"
 	"github.com/polyxmedia/mnemos/internal/injection"
 	"github.com/polyxmedia/mnemos/internal/logrotate"
 	"github.com/polyxmedia/mnemos/internal/mcp"
@@ -241,17 +240,7 @@ func runServeWithHost(ctx context.Context, args []string, hostSession func(*http
 	if cfg.NativeMemory.Enabled {
 		nativeIndex = native.NewService(native.Config{Store: db.Native(), Roots: []string{cfg.NativeMemory.Root}})
 	}
-	pw := prewarm.NewService(prewarm.Config{
-		Observations: db.Observations(),
-		Sessions:     db.Sessions(),
-		Skills:       db.Skills(),
-		Touches:      db.Touches(),
-		Rumination:   rum,
-		Injections:   injLog,
-		Decisions:    delivery.NewRecorder(db.Deliveries(), nil),
-		MaxTokens:    cfg.Search.PrewarmMaxTokens,
-		Verification: memoryVerificationConfig(cfg.Verification),
-	})
+	pw := prewarm.NewService(prewarmServiceConfig(cfg, db, rum, injLog))
 	maintenance, err := newMaintenanceRuntime(cfg, db, mem, skl, rum, db.Sessions(), db.Injections(), logger)
 	if err != nil {
 		return fmt.Errorf("build maintenance runtime: %w", err)

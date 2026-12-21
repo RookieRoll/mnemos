@@ -1401,17 +1401,7 @@ func compactionRecoveryBlock(ctx context.Context, in hookInput, event string, ne
 		fmt.Fprintln(os.Stderr, "mnemos hook "+strings.ToLower(event)+":", err)
 	}
 
-	pw := prewarm.NewService(prewarm.Config{
-		Observations: d.db.Observations(),
-		Sessions:     d.db.Sessions(),
-		Skills:       d.db.Skills(),
-		Touches:      d.db.Touches(),
-		Rumination:   d.rum,
-		Injections:   injection.NewLogger(d.db.Injections(), nil),
-		Decisions:    delivery.NewRecorder(d.db.Deliveries(), nil),
-		MaxTokens:    d.cfg.Search.PrewarmMaxTokens,
-		Verification: memoryVerificationConfig(d.cfg.Verification),
-	})
+	pw := prewarm.NewService(prewarmServiceConfig(d.cfg, d.db, d.rum, injection.NewLogger(d.db.Injections(), nil)))
 	block, err := continuityflow.New(continuityflow.Config{LegacySessions: d.sess, Composer: pw}).Compose(ctx, prewarm.Request{
 		Mode:      prewarm.ModeCompactionRecovery,
 		Project:   proj,

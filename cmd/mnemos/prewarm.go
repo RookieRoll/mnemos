@@ -18,7 +18,6 @@ import (
 	"github.com/polyxmedia/mnemos/internal/access"
 	"github.com/polyxmedia/mnemos/internal/continuity"
 	"github.com/polyxmedia/mnemos/internal/continuityflow"
-	"github.com/polyxmedia/mnemos/internal/delivery"
 	"github.com/polyxmedia/mnemos/internal/injection"
 	"github.com/polyxmedia/mnemos/internal/prewarm"
 	knowledgeproject "github.com/polyxmedia/mnemos/internal/project"
@@ -211,16 +210,7 @@ func runPrewarm(ctx context.Context, args []string) error {
 		policyVersion = d.cfg.Experiment.Version
 	}
 
-	pwConfig := prewarm.Config{
-		Observations: d.db.Observations(),
-		Sessions:     d.db.Sessions(),
-		Skills:       d.db.Skills(),
-		Touches:      d.db.Touches(),
-		Rumination:   d.rum,
-		Decisions:    delivery.NewRecorder(d.db.Deliveries(), nil),
-		MaxTokens:    d.cfg.Search.PrewarmMaxTokens,
-		Verification: memoryVerificationConfig(d.cfg.Verification),
-	}
+	pwConfig := prewarmServiceConfig(d.cfg, d.db, d.rum, nil)
 	if openSession {
 		pwConfig.Injections = injection.NewLogger(d.db.Injections(), nil)
 	}

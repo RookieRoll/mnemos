@@ -14,7 +14,6 @@ import (
 	"github.com/polyxmedia/mnemos/internal/config"
 	"github.com/polyxmedia/mnemos/internal/continuity"
 	"github.com/polyxmedia/mnemos/internal/continuityflow"
-	"github.com/polyxmedia/mnemos/internal/delivery"
 	"github.com/polyxmedia/mnemos/internal/embedding"
 	"github.com/polyxmedia/mnemos/internal/injection"
 	"github.com/polyxmedia/mnemos/internal/memory"
@@ -89,12 +88,7 @@ func runContinuity(ctx context.Context, args []string) error {
 	// A progress-only call must not probe or initialize an embedding provider.
 	core := continuity.New(continuity.Config{Store: db.Continuity()})
 	injections := injection.NewLogger(db.Injections(), nil)
-	pw := prewarm.NewService(prewarm.Config{
-		Observations: db.Observations(), Sessions: db.Sessions(), Skills: db.Skills(),
-		Touches: db.Touches(), Injections: injections, MaxTokens: cfg.Search.PrewarmMaxTokens,
-		Decisions:    delivery.NewRecorder(db.Deliveries(), nil),
-		Verification: memoryVerificationConfig(cfg.Verification),
-	})
+	pw := prewarm.NewService(prewarmServiceConfig(cfg, db, nil, injections))
 	legacySessions := session.NewService(session.Config{Store: db.Sessions()})
 	flowConfig := continuityflow.Config{
 		Core: core, LegacySessions: legacySessions, Composer: pw,

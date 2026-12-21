@@ -795,7 +795,8 @@ func dumpAll(ctx context.Context, db *storage.DB) (*snapshot, error) {
 	// access_count) for each row, which deadlocks the single-connection pool
 	// on any populated store and bumps access counts as a side effect of
 	// merely exporting.
-	obs, links, err := memory.NewService(memory.Config{Store: db.Observations()}).ExportEvolutionSnapshot(ctx)
+	mem := memory.NewService(memory.Config{Store: db.Observations()})
+	obs, links, err := mem.ExportEvolutionSnapshot(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("export observations: %w", err)
 	}
@@ -813,7 +814,7 @@ func dumpAll(ctx context.Context, db *storage.DB) (*snapshot, error) {
 	if list, err := db.Skills().List(ctx, ""); err == nil {
 		out.Skills = list
 	}
-	events, err := memory.NewService(memory.Config{Store: db.Observations()}).ExportVerificationEvents(ctx)
+	events, err := mem.ExportVerificationEvents(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("export verification events: %w", err)
 	}
