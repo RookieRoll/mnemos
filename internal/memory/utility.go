@@ -35,9 +35,11 @@ type UtilityEvidence struct {
 }
 
 // UtilityReader is implemented by stores that can aggregate existing delivery
-// evidence for a bounded candidate set without writing any counters.
+// evidence for a bounded candidate set without writing any counters. The
+// caller identity and project are mandatory filters: only the caller's own
+// records may participate in the first-version utility multiplier.
 type UtilityReader interface {
-	UtilityEvidence(ctx context.Context, ids []string) (map[string]UtilityEvidence, error)
+	UtilityEvidence(ctx context.Context, agentID, project string, ids []string) (map[string]UtilityEvidence, error)
 }
 
 // ClampUtilityMultiplier bounds any utility adjustment to [0.95, 1.05]. NaN and
@@ -93,34 +95,51 @@ func UtilityMultiplier(e UtilityEvidence) float64 {
 
 func (s *Service) utilityEnabled() bool { return s.utilityEnabledFlag }
 
-// applyUtility multiplies already-gated results by a bounded utility factor,
-// then re-sorts only the accepted hits. It runs after both low-confidence
+// applyUtility multiplies already-gated own records by a bounded utility
+// factor, then re-sorts only accepted hits. It runs after both low-confidence
 // gates, so a below-threshold record can never be promoted across the floor;
 // it also never writes access counters (including for shared reads).
-func (s *Service) applyUtility(ctx context.Context, hits []SearchResult) []SearchResult {
+//
+// First version only uses the current caller's own agent/project records.
+// Shared records from other authors always stay neutral at 1.0 and are never
+// queried for feedback, so another Bot's history cannot influence ordering.
+func (s *Service) applyUtility(ctx context.Context, agentID, project string, hits []SearchResult) []SearchResult {
 	if !s.utilityEnabled() || len(hits) == 0 {
+		return hits
+	}
+	for i := range hits {
+		hits[i].UtilityFactor = 1.0
+	}
+	ids := make([]string, 0, len(hits))
+	seen := make(map[string]bool, len(hits))
+	for i := range hits {
+		o := hits[i].Observation
+		if agentID == "" || o.AgentID != agentID || o.Project != project {
+			continue
+		}
+		if !seen[o.ID] {
+			seen[o.ID] = true
+			ids = append(ids, o.ID)
+		}
+	}
+	if len(ids) == 0 {
 		return hits
 	}
 	reader, ok := s.store.(UtilityReader)
 	if !ok {
 		return hits
 	}
-	ids := make([]string, 0, len(hits))
-	seen := make(map[string]bool, len(hits))
-	for i := range hits {
-		id := hits[i].Observation.ID
-		if !seen[id] {
-			seen[id] = true
-			ids = append(ids, id)
-		}
-	}
-	evidence, err := reader.UtilityEvidence(ctx, ids)
+	evidence, err := reader.UtilityEvidence(ctx, agentID, project, ids)
 	if err != nil {
 		return hits // fail open to legacy ordering
 	}
 	changed := false
 	for i := range hits {
-		factor := UtilityMultiplier(evidence[hits[i].Observation.ID])
+		o := hits[i].Observation
+		if o.AgentID != agentID || o.Project != project {
+			continue
+		}
+		factor := UtilityMultiplier(evidence[o.ID])
 		hits[i].UtilityFactor = factor
 		if factor == 1.0 {
 			continue

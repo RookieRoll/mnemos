@@ -2,6 +2,7 @@ package memory_test
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"path/filepath"
 	"testing"
@@ -47,14 +48,15 @@ func TestUtilityMultiplierBoundsNeutralityAndNoDoubleReward(t *testing.T) {
 	}
 }
 
-func seedUtilityEvidence(t *testing.T, db *storage.DB, id string, exposures, selections int, at time.Time) {
+func seedUtilityEvidenceFor(t *testing.T, db *storage.DB, id, agent, project string, exposures, selections int, at time.Time) {
 	t.Helper()
 	ctx := context.Background()
+	prefix := fmt.Sprintf("%s-%s-%s", agent, project, id)
 	var events []injection.Event
 	for i := 0; i < exposures; i++ {
 		events = append(events, injection.Event{
-			ID: id + "-inj-" + string(rune('a'+i)), Kind: injection.KindObservation, RefID: id,
-			Channel: injection.ChannelContext, AgentID: "bot-a", Project: "proj", CreatedAt: at,
+			ID: fmt.Sprintf("%s-inj-%d", prefix, i), Kind: injection.KindObservation, RefID: id,
+			Channel: injection.ChannelContext, AgentID: agent, Project: project, CreatedAt: at,
 		})
 	}
 	if len(events) > 0 {
@@ -64,13 +66,18 @@ func seedUtilityEvidence(t *testing.T, db *storage.DB, id string, exposures, sel
 	}
 	for i := 0; i < selections; i++ {
 		if err := db.Deliveries().RecordDecision(ctx, delivery.Decision{
-			ID: id + "-dec-" + string(rune('a'+i)), CreatedAt: at, Channel: "prompt_hook",
-			AgentID: "bot-a", Project: "proj", Arm: "push", PolicyVersion: "v1",
+			ID: fmt.Sprintf("%s-dec-%d", prefix, i), CreatedAt: at, Channel: "prompt_hook",
+			AgentID: agent, Project: project, Arm: "push", PolicyVersion: "v1",
 			CandidateIDs: []string{id}, SelectedIDs: []string{id}, Chars: 1,
 		}); err != nil {
 			t.Fatalf("record delivery for %s: %v", id, err)
 		}
 	}
+}
+
+func seedUtilityEvidence(t *testing.T, db *storage.DB, id string, exposures, selections int, at time.Time) {
+	t.Helper()
+	seedUtilityEvidenceFor(t, db, id, "bot-a", "proj", exposures, selections, at)
 }
 
 func insertUtilityObs(t *testing.T, db *storage.DB, id, title, content string, at time.Time, importance int) {
@@ -288,5 +295,91 @@ func TestSharedReadWithUtilityEnabledDoesNotWriteAuthorStats(t *testing.T) {
 		if n != before[table] {
 			t.Fatalf("shared utility reads wrote %s: before=%d after=%d", table, before[table], n)
 		}
+	}
+}
+
+func TestUtilityOwnOnlyFeedbackAndSharedNeutralAcrossBots(t *testing.T) {
+	ctx := context.Background()
+	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "utility-scope.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	now := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	clock := func() time.Time { return now }
+	saveSvc := memory.NewService(memory.Config{Store: db.Observations(), Clock: clock})
+	mk := func(title, content string) string {
+		t.Helper()
+		res, err := saveSvc.Save(ctx, memory.SaveInput{
+			AgentID: "bot-a", Project: "proj", Title: title, Content: content, Type: memory.TypePattern,
+			Importance: 6, SourceKind: memory.SourceUser, TrustTier: memory.TrustCurated,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Observation.ID
+	}
+	one := mk("shared feedback one", "sharedfeedbacktoken alpha rule")
+	two := mk("shared feedback two", "sharedfeedbacktoken gamma rule")
+	// bot-a's private feedback: one positive, two mildly unused. If another
+	// Bot's read applied bot-a's feedback, ordering/scores/factors would change.
+	seedUtilityEvidenceFor(t, db, one, "bot-a", "proj", 3, 3, now)
+	seedUtilityEvidenceFor(t, db, two, "bot-a", "proj", 4, 0, now)
+
+	ctxA := access.WithFixedScope(ctx, "bot-a", "proj")
+	ctxB := access.WithSharedProjectRead(access.WithFixedScope(ctx, "bot-b", "proj"))
+	offB := memory.NewService(memory.Config{Store: db.Observations(), Clock: clock})
+	onB := memory.NewService(memory.Config{Store: db.Observations(), Clock: clock, UtilityEnabled: true})
+	offRes, err := offB.Search(ctxB, memory.SearchInput{Query: "sharedfeedbacktoken", Project: "proj", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(offRes) != 2 {
+		t.Fatalf("shared off results=%d want 2: %+v", len(offRes), offRes)
+	}
+	onRes, err := onB.Search(ctxB, memory.SearchInput{Query: "sharedfeedbacktoken", Project: "proj", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(onRes) != 2 {
+		t.Fatalf("shared on results=%d want 2: %+v", len(onRes), onRes)
+	}
+	offScores := map[string]float64{}
+	offOrder := make([]string, 0, len(offRes))
+	for _, hit := range offRes {
+		offScores[hit.Observation.ID] = hit.Score
+		offOrder = append(offOrder, hit.Observation.ID)
+	}
+	onOrder := make([]string, 0, len(onRes))
+	for i, hit := range onRes {
+		onOrder = append(onOrder, hit.Observation.ID)
+		if hit.UtilityFactor != 1.0 {
+			t.Fatalf("shared record %s from another author got non-neutral factor %v", hit.Observation.ID, hit.UtilityFactor)
+		}
+		if math.Abs(hit.Score-offScores[hit.Observation.ID]) > 1e-12 {
+			t.Fatalf("shared record %s score changed by another Bot feedback: on=%v off=%v", hit.Observation.ID, hit.Score, offScores[hit.Observation.ID])
+		}
+		if i < len(offOrder) && offOrder[i] != hit.Observation.ID {
+			t.Fatalf("shared ordering changed: off=%v on=%v", offOrder, onOrder)
+		}
+	}
+
+	// Cross-Bot and cross-project noise must not alter bot-a's own factor.
+	seedUtilityEvidenceFor(t, db, one, "bot-b", "proj", 5, 0, now)
+	seedUtilityEvidenceFor(t, db, one, "bot-a", "otherproj", 5, 0, now)
+	onA := memory.NewService(memory.Config{Store: db.Observations(), Clock: clock, UtilityEnabled: true})
+	ownRes, err := onA.Search(ctxA, memory.SearchInput{Query: "sharedfeedbacktoken", Project: "proj", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	factors := map[string]float64{}
+	for _, hit := range ownRes {
+		factors[hit.Observation.ID] = hit.UtilityFactor
+	}
+	if math.Abs(factors[one]-1.05) > 1e-9 {
+		t.Fatalf("bot-a own factor for one=%v want 1.05 (other Bot/project feedback leaked)", factors[one])
+	}
+	if math.Abs(factors[two]-0.975) > 1e-9 {
+		t.Fatalf("bot-a own factor for two=%v want 0.975", factors[two])
 	}
 }

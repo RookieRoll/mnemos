@@ -2,14 +2,17 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"path"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/polyxmedia/mnemos/internal/access"
 	"github.com/polyxmedia/mnemos/internal/continuityflow"
 	"github.com/polyxmedia/mnemos/internal/memory"
+	"github.com/polyxmedia/mnemos/internal/safety"
 )
 
 const (
@@ -17,6 +20,17 @@ const (
 	maxActionPaths        = 32
 	maxActionPathBytes    = 2048
 	maxActionCues         = 3
+
+	// Cue output budgets. Field budgets are measured in both runes and UTF-8
+	// bytes; the combined array budget bounds the actual compact JSON payload
+	// returned by search/session_start.
+	maxActionCueTitleRunes    = 120
+	maxActionCueTitleBytes    = 240
+	maxActionCueReasonRunes   = 160
+	maxActionCueReasonBytes   = 320
+	maxActionCueReminderRunes = 160
+	maxActionCueReminderBytes = 320
+	maxActionCuesTotalBytes   = 2048
 )
 
 // actionContextArgs carries the caller's immediate action so cues can fire at
@@ -64,6 +78,13 @@ func normalizeActionContext(in *actionContextArgs) (actionContext, error) {
 		if strings.HasPrefix(p, "/") || strings.Contains(p, ":") || p == "~" || strings.HasPrefix(p, "~/") {
 			return actionContext{}, fmt.Errorf("mcp: action_context paths must be project-relative")
 		}
+		// Reject traversal segments before cleaning: foo/../bar must not be
+		// silently folded into bar and accepted as a different relative path.
+		for _, segment := range strings.Split(p, "/") {
+			if segment == ".." {
+				return actionContext{}, fmt.Errorf("mcp: action_context paths must be project-relative")
+			}
+		}
 		p = path.Clean(p)
 		if p == "." || p == ".." || strings.HasPrefix(p, "../") || strings.HasPrefix(p, "/") {
 			return actionContext{}, fmt.Errorf("mcp: action_context paths must be project-relative")
@@ -77,8 +98,9 @@ func normalizeActionContext(in *actionContextArgs) (actionContext, error) {
 }
 
 // continuityActionResponse keeps the continuity OpenResult envelope unchanged
-// when no action_context was supplied; with action_context it adds the
-// separately marked cue list (including [] when nothing matched).
+// when no action_context was supplied; with action_context and a successful cue
+// lookup it adds the separately marked cue list (including [] when nothing
+// matched).
 type continuityActionResponse struct {
 	*continuityflow.OpenResult
 	Cues []cueNotice `json:"cues"`
@@ -93,7 +115,8 @@ func openResultWithActionCues(out *continuityflow.OpenResult, action actionConte
 
 // cueNotice is the compact, separately marked reminder list returned by
 // search/session_start. Reason names the cue that matched; Reminder is a
-// bounded excerpt of the matched memory itself (never the raw action text).
+// bounded, safety-scanned excerpt of the matched memory itself (never the raw
+// action text).
 type cueNotice struct {
 	ID       string `json:"id"`
 	Title    string `json:"title"`
@@ -101,10 +124,33 @@ type cueNotice struct {
 	Reminder string `json:"reminder,omitempty"`
 }
 
-func (s *Server) actionCues(ctx context.Context, agentID, project string, action actionContext, exclude map[string]bool) ([]cueNotice, error) {
+// actionCues resolves the authoritative identity from ctx and enforces the
+// capability required by the calling surface:
+//   - search cues require Recall (same as search itself);
+//   - session_start cues mirror prewarm.Build: Inject denial is an error, and
+//     Recall denial yields no cue content.
+//
+// Managed callers must pass a context carrying the effective session policy.
+func (s *Server) actionCues(ctx context.Context, agentID, project string, action actionContext, exclude map[string]bool, requireInject bool) ([]cueNotice, error) {
 	out := make([]cueNotice, 0, maxActionCues)
 	if action.empty() {
 		return out, nil
+	}
+	if requireInject {
+		resolvedAgent, resolvedProject, err := access.Scope(ctx, agentID, project, access.Inject)
+		if err != nil {
+			return nil, fmt.Errorf("mcp: cue injection denied: %w", err)
+		}
+		agentID, project = resolvedAgent, resolvedProject
+		if _, _, err := access.Scope(ctx, agentID, project, access.Recall); err != nil {
+			return out, nil
+		}
+	} else {
+		resolvedAgent, resolvedProject, err := access.Scope(ctx, agentID, project, access.Recall)
+		if err != nil {
+			return nil, fmt.Errorf("mcp: cue recall denied: %w", err)
+		}
+		agentID, project = resolvedAgent, resolvedProject
 	}
 	if s.cfg.Cues == nil {
 		return nil, fmt.Errorf("mcp: cue matching unavailable")
@@ -116,28 +162,103 @@ func (s *Server) actionCues(ctx context.Context, agentID, project string, action
 	if err != nil {
 		return nil, fmt.Errorf("mcp: cue match: %w", err)
 	}
+	scanner := safety.NewScanner()
 	for _, m := range matches {
 		if exclude[m.Observation.ID] || len(out) >= maxActionCues {
 			continue
 		}
+		reason := "matched cue: " + strings.Join(m.Cues, ", ")
 		out = append(out, cueNotice{
-			ID: m.Observation.ID, Title: m.Observation.Title,
-			Reason:   "matched cue: " + strings.Join(m.Cues, ", "),
-			Reminder: cueReminder(m.Observation.Content),
+			ID:       m.Observation.ID,
+			Title:    sanitizeCueText(scanner, m.Observation.Title, maxActionCueTitleRunes, maxActionCueTitleBytes),
+			Reason:   sanitizeCueText(scanner, reason, maxActionCueReasonRunes, maxActionCueReasonBytes),
+			Reminder: sanitizeCueText(scanner, compactCueText(m.Observation.Content), maxActionCueReminderRunes, maxActionCueReminderBytes),
 		})
 	}
-	return out, nil
+	return trimCuesToTotalBudget(out), nil
 }
 
-func cueReminder(content string) string {
-	fields := strings.Fields(content)
-	if len(fields) == 0 {
+func compactCueText(content string) string {
+	return strings.Join(strings.Fields(content), " ")
+}
+
+// sanitizeCueText reuses the existing prompt-injection scanner: control/zero-
+// width characters are stripped, the sanitised text is rescanned for merged
+// tokens, high risk text gets the standard FLAGGED banner, and the final text
+// is capped by both rune and byte budgets.
+func sanitizeCueText(scanner *safety.Scanner, text string, maxRunes, maxBytes int) string {
+	if text == "" {
 		return ""
 	}
-	joined := strings.Join(fields, " ")
-	runes := []rune(joined)
-	if len(runes) > 160 {
-		return string(runes[:160]) + "..."
+	raw := scanner.Scan(text)
+	cleaned := scanner.Scan(raw.Sanitised)
+	findings := append(append([]safety.Finding{}, raw.Findings...), cleaned.Findings...)
+	maxRisk := raw.MaxRisk
+	if cleaned.MaxRisk > maxRisk {
+		maxRisk = cleaned.MaxRisk
 	}
-	return joined
+	out := cleaned.Sanitised
+	if out != "" && maxRisk >= safety.RiskHigh {
+		out = safety.WrapFlagged(out, safety.Report{Findings: findings, MaxRisk: maxRisk})
+	}
+	return truncateCueText(out, maxRunes, maxBytes)
+}
+
+func truncateCueText(s string, maxRunes, maxBytes int) string {
+	if maxRunes <= 0 || maxBytes <= 0 {
+		return ""
+	}
+	if runes := []rune(s); len(runes) > maxRunes {
+		s = string(runes[:maxRunes])
+	}
+	if len(s) > maxBytes {
+		b := s[:maxBytes]
+		for len(b) > 0 && !utf8.ValidString(b) {
+			b = b[:len(b)-1]
+		}
+		s = b
+	}
+	return s
+}
+
+// trimCuesToTotalBudget enforces the combined compact-JSON budget across up to
+// three cue notices. It trims fields of the last notice first, preserving the
+// earlier/higher-ranked reminders and their FLAGGED prefixes.
+func trimCuesToTotalBudget(cues []cueNotice) []cueNotice {
+	for len(cues) > 0 {
+		raw, err := json.Marshal(cues)
+		if err != nil || len(raw) <= maxActionCuesTotalBytes {
+			return cues
+		}
+		overflow := len(raw) - maxActionCuesTotalBytes
+		last := &cues[len(cues)-1]
+		if trimmed := trimCueTail(last.Reminder, overflow); trimmed != last.Reminder {
+			last.Reminder = trimmed
+			continue
+		}
+		if trimmed := trimCueTail(last.Reason, overflow); trimmed != last.Reason {
+			last.Reason = trimmed
+			continue
+		}
+		if trimmed := trimCueTail(last.Title, overflow); trimmed != last.Title {
+			last.Title = trimmed
+			continue
+		}
+		cues = cues[:len(cues)-1]
+	}
+	return cues
+}
+
+func trimCueTail(s string, drop int) string {
+	if drop <= 0 || s == "" {
+		return s
+	}
+	if drop >= len(s) {
+		return ""
+	}
+	b := s[:len(s)-drop]
+	for len(b) > 0 && !utf8.ValidString(b) {
+		b = b[:len(b)-1]
+	}
+	return b
 }

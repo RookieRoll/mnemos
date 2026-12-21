@@ -466,7 +466,7 @@ func (s *Server) handleSearch(ctx context.Context, req *mcpsdk.CallToolRequest, 
 		for _, r := range results.Results {
 			exclude[r.Observation.ID] = true
 		}
-		cues, err := s.actionCues(ctx, a.AgentID, project, action, exclude)
+		cues, err := s.actionCues(ctx, a.AgentID, project, action, exclude, false)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -576,9 +576,6 @@ func (s *Server) handleSessionStart(ctx context.Context, req *mcpsdk.CallToolReq
 		if err != nil {
 			return nil, nil, err
 		}
-		if !action.empty() && s.cfg.Cues == nil {
-			return nil, nil, fmt.Errorf("mcp: cue matching unavailable")
-		}
 		if err := s.applyFixedAgent(&a.AgentID, &a.Continuity.AgentID); err != nil {
 			return continuityFixedConflict()
 		}
@@ -638,21 +635,24 @@ func (s *Server) handleSessionStart(ctx context.Context, req *mcpsdk.CallToolReq
 			}
 		}
 		receipt := out.Receipt.Continuity
-		cues, err := s.actionCues(ctx, receipt.AgentID, receipt.Project, action, nil)
-		if err != nil {
-			return nil, nil, err
-		}
-		return continuityResult(openResultWithActionCues(&continuityflow.OpenResult{
+		base := &continuityflow.OpenResult{
 			OpenResult: *receipt, ContextStatus: out.ContextStatus,
 			Prewarm: out.Prewarm, ContinuityRefs: out.ContinuityRefs,
-		}, action, cues))
+		}
+		if action.empty() {
+			return continuityResult(base)
+		}
+		cues, cueErr := s.actionCues(ctx, receipt.AgentID, receipt.Project, action, nil, true)
+		if cueErr != nil {
+			// The session receipt already committed; omit only the optional
+			// cue reminder rather than failing and inviting duplicate starts.
+			return continuityResult(base)
+		}
+		return continuityResult(openResultWithActionCues(base, action, cues))
 	}
 	action, err := normalizeActionContext(a.ActionContext)
 	if err != nil {
 		return nil, nil, err
-	}
-	if !action.empty() && s.cfg.Cues == nil {
-		return nil, nil, fmt.Errorf("mcp: cue matching unavailable")
 	}
 	if err := s.applyFixedAgent(&a.AgentID); err != nil {
 		return nil, nil, err
@@ -714,11 +714,9 @@ func (s *Server) handleSessionStart(ctx context.Context, req *mcpsdk.CallToolReq
 		if proj == "" {
 			proj = project
 		}
-		cues, err := s.actionCues(ctx, agent, proj, action, nil)
-		if err != nil {
-			return nil, nil, err
+		if cues, cueErr := s.actionCues(ctx, agent, proj, action, nil, true); cueErr == nil {
+			legacyResponse["cues"] = cues
 		}
-		legacyResponse["cues"] = cues
 	}
 	return jsonResult(legacyResponse)
 }
@@ -757,17 +755,22 @@ func (s *Server) startManagedContinuity(ctx context.Context, req *mcpsdk.CallToo
 	if err := s.cfg.Flow.ComposeStarted(access.WithEffective(ctx, effective), input, out); err != nil {
 		return continuityError(err)
 	}
-	if _, found, loadErr := access.LoadEffective(ctx, s.cfg.Access, receipt.SessionID, receipt.AgentID, receipt.Project); loadErr != nil || !found {
+	effective, found, loadErr = access.LoadEffective(ctx, s.cfg.Access, receipt.SessionID, receipt.AgentID, receipt.Project)
+	if loadErr != nil || !found {
 		return continuityError(access.ErrDenied)
 	}
-	cues, err := s.actionCues(ctx, receipt.AgentID, receipt.Project, action, nil)
-	if err != nil {
-		return nil, nil, err
-	}
-	return continuityResult(openResultWithActionCues(&continuityflow.OpenResult{
+	base := &continuityflow.OpenResult{
 		OpenResult: *receipt, ContextStatus: out.ContextStatus,
 		Prewarm: out.Prewarm, ContinuityRefs: out.ContinuityRefs,
-	}, action, cues))
+	}
+	if action.empty() {
+		return continuityResult(base)
+	}
+	cues, cueErr := s.actionCues(access.WithEffective(ctx, effective), receipt.AgentID, receipt.Project, action, nil, true)
+	if cueErr != nil {
+		return continuityResult(base)
+	}
+	return continuityResult(openResultWithActionCues(base, action, cues))
 }
 
 func (s *Server) startManagedLegacy(ctx context.Context, req *mcpsdk.CallToolRequest, a sessionStartArgs, project string, flow *continuityflow.Service, action actionContext) (*mcpsdk.CallToolResult, any, error) {
@@ -804,7 +807,8 @@ func (s *Server) startManagedLegacy(ctx context.Context, req *mcpsdk.CallToolReq
 	if err := flow.ComposeStarted(access.WithEffective(ctx, effective), input, out); err != nil {
 		return nil, nil, err
 	}
-	if _, found, loadErr := access.LoadEffective(ctx, s.cfg.Access, sess.ID, sess.AgentID, sess.Project); loadErr != nil || !found {
+	effective, found, loadErr = access.LoadEffective(ctx, s.cfg.Access, sess.ID, sess.AgentID, sess.Project)
+	if loadErr != nil || !found {
 		return nil, nil, access.ErrDenied
 	}
 	legacyResponse := map[string]any{"session_id": sess.ID, "started_at": sess.StartedAt, "context_status": out.ContextStatus}
@@ -812,11 +816,9 @@ func (s *Server) startManagedLegacy(ctx context.Context, req *mcpsdk.CallToolReq
 		legacyResponse["prewarm"] = map[string]any{"text": block.Text, "token_estimate": block.TokenEstimate, "section_count": len(block.Sections), "safety_risk": block.SafetyReport.MaxRisk.String()}
 	}
 	if !action.empty() {
-		cues, err := s.actionCues(ctx, sess.AgentID, sess.Project, action, nil)
-		if err != nil {
-			return nil, nil, err
+		if cues, cueErr := s.actionCues(access.WithEffective(ctx, effective), sess.AgentID, sess.Project, action, nil, true); cueErr == nil {
+			legacyResponse["cues"] = cues
 		}
-		legacyResponse["cues"] = cues
 	}
 	return jsonResult(legacyResponse)
 }

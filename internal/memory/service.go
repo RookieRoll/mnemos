@@ -954,7 +954,7 @@ func (s *Service) SearchOutcome(ctx context.Context, in SearchInput) (SearchOutc
 	// Experimental utility nudge runs only after the final low-confidence
 	// gate and before truncation; threshold decisions above used base scores.
 	if s.utilityEnabled() {
-		kept = s.applyUtility(ctx, kept)
+		kept = s.applyUtility(ctx, in.AgentID, in.Project, kept)
 	}
 	if len(kept) > limit {
 		kept = kept[:limit]
