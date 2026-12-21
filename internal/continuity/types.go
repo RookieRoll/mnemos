@@ -162,6 +162,7 @@ type ContextInput struct {
 	CWD             string `json:"cwd,omitempty"`
 	WorkspaceRoot   string `json:"workspace_root,omitempty"`
 	Project         string `json:"project,omitempty"`
+	Scope           string `json:"scope,omitempty"`
 	SessionID       string `json:"session_id"`
 	SourceSessionID string `json:"source_session_id,omitempty"`
 	Task            string `json:"task,omitempty"`

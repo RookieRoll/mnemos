@@ -140,7 +140,21 @@ func (s *Server) actionCues(ctx context.Context, agentID, project string, action
 	if action.empty() {
 		return out, nil
 	}
-	if requireInject {
+	readScope, readSubject, readProject, hasReadScope := memory.ReadScopeFromContext(ctx)
+	if hasReadScope && readScope != "" && readScope != memory.ScopeProject {
+		agentID, project = readSubject, readProject
+		if requireInject {
+			if !access.CapabilityAllowed(ctx, access.Inject) {
+				return nil, fmt.Errorf("mcp: cue injection denied: %w", access.ErrDenied)
+			}
+		}
+		if !access.CapabilityAllowed(ctx, access.Recall) {
+			if requireInject {
+				return out, nil
+			}
+			return nil, fmt.Errorf("mcp: cue recall denied: %w", access.ErrDenied)
+		}
+	} else if requireInject {
 		resolvedAgent, resolvedProject, err := access.Scope(ctx, agentID, project, access.Inject)
 		if err != nil {
 			return nil, fmt.Errorf("mcp: cue injection denied: %w", err)
@@ -159,8 +173,12 @@ func (s *Server) actionCues(ctx context.Context, agentID, project string, action
 	if s.cfg.Cues == nil {
 		return nil, fmt.Errorf("mcp: cue matching unavailable")
 	}
+	matchScope := readScope
+	if !hasReadScope || readScope == memory.ScopeProject {
+		matchScope = ""
+	}
 	matches, err := s.cfg.Cues.Match(ctx, memory.CueMatchInput{
-		AgentID: agentID, Project: project,
+		AgentID: agentID, Project: project, Scope: matchScope,
 		Command: action.command, Paths: action.paths,
 	})
 	if err != nil {

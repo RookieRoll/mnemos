@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/polyxmedia/mnemos/internal/cue"
@@ -52,7 +53,7 @@ func (s *CueStore) AddMany(ctx context.Context, agentID, project string, binding
 	defer tx.Rollback()
 	for _, binding := range bindings {
 		var exists bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM observations WHERE id=? AND agent_id=? AND (project=? OR project IS NULL OR project='') AND invalidated_at IS NULL AND (valid_until IS NULL OR valid_until>?) AND (expires_at IS NULL OR expires_at>?))`, binding.ObservationID, agentID, project, now.UTC(), now.UTC()).Scan(&exists); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM observations WHERE id=? AND agent_id=? AND scope='project' AND (project=? OR project IS NULL OR project='') AND invalidated_at IS NULL AND (valid_until IS NULL OR valid_until>?) AND (expires_at IS NULL OR expires_at>?))`, binding.ObservationID, agentID, project, now.UTC(), now.UTC()).Scan(&exists); err != nil {
 			return fmt.Errorf("storage: check cue owner: %w", err)
 		}
 		if !exists {
@@ -76,7 +77,7 @@ func (s *CueStore) Remove(ctx context.Context, agentID, project, observationID, 
 	}
 	defer tx.Rollback()
 	var exists bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM observations WHERE id=? AND agent_id=? AND (project=? OR project IS NULL OR project=''))`, observationID, agentID, project).Scan(&exists); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM observations WHERE id=? AND agent_id=? AND scope='project' AND (project=? OR project IS NULL OR project=''))`, observationID, agentID, project).Scan(&exists); err != nil {
 		return fmt.Errorf("storage: check cue owner: %w", err)
 	}
 	if !exists {
@@ -94,15 +95,35 @@ func (s *CueStore) Remove(ctx context.Context, agentID, project, observationID, 
 // ListLive returns live, curated candidates for one agent and project.
 // An empty project sees only global observations, not every project.
 func (s *CueStore) ListLive(ctx context.Context, agentID, project string, now time.Time) ([]memory.CueCandidate, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	scope, subject, scopeProject, hasScope := memory.ReadScopeFromContext(ctx)
+	if hasScope {
+		if subject != "" {
+			agentID = subject
+		}
+		project = scopeProject
+	}
+	var query string
+	var args []any
+	if hasScope && (scope == memory.ScopePersonal || scope == memory.ScopeGlobal || scope == memory.ScopeCombined) {
+		var sb strings.Builder
+		sb.WriteString(`SELECT c.observation_id, c.cue FROM observation_cues c JOIN observations o ON o.id = c.observation_id WHERE 1=1`)
+		args = appendSearchScopePredicate(&sb, args, "o", ctx, memory.SearchInput{AgentID: agentID, Project: project, Scope: scope}, now.UTC())
+		sb.WriteString(` AND o.valid_from <= ? AND o.invalidated_at IS NULL AND (o.valid_until IS NULL OR o.valid_until > ?) AND (o.expires_at IS NULL OR o.expires_at > ?) AND o.trust_tier != 'raw' ORDER BY c.observation_id, c.cue`)
+		args = append(args, now.UTC(), now.UTC(), now.UTC())
+		query = sb.String()
+	} else {
+		query = `
 		SELECT c.observation_id, c.cue
 		  FROM observation_cues c JOIN observations o ON o.id = c.observation_id
-		 WHERE o.agent_id = ? AND (o.project = ? OR o.project IS NULL OR o.project = '')
+		 WHERE o.scope = 'project' AND o.agent_id = ? AND (o.project = ? OR o.project IS NULL OR o.project = '')
 		   AND o.valid_from <= ? AND o.invalidated_at IS NULL
 		   AND (o.valid_until IS NULL OR o.valid_until > ?)
 		   AND (o.expires_at IS NULL OR o.expires_at > ?)
 		   AND o.trust_tier != 'raw'
-		 ORDER BY c.observation_id, c.cue`, agentID, project, now.UTC(), now.UTC(), now.UTC())
+		 ORDER BY c.observation_id, c.cue`
+		args = []any{agentID, project, now.UTC(), now.UTC(), now.UTC()}
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("storage: list live cues: %w", err)
 	}

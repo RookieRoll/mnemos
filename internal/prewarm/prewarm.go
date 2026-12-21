@@ -180,6 +180,12 @@ type Section struct {
 // we never inject raw content blindly.
 func (s *Service) Build(ctx context.Context, req Request) (*Block, error) {
 	ctx = memory.WithVerificationPolicy(ctx, s.verification)
+	if scope, subject, project, ok := memory.ReadScopeFromContext(ctx); ok && scope != "" && scope != memory.ScopeProject {
+		if subject != "" {
+			req.AgentID = subject
+		}
+		req.Project = project
+	}
 	if access.Bound(ctx) || access.HasFixedScope(ctx) {
 		var err error
 		req.AgentID, req.Project, err = access.Scope(ctx, req.AgentID, req.Project, access.Inject)
@@ -484,6 +490,9 @@ func stepPendingRumination(ctx context.Context, s *Service, req Request) (sectio
 	if s.rumination == nil || access.HasFixedScope(ctx) {
 		return draft, nil
 	}
+	if scope, _, _, ok := memory.ReadScopeFromContext(ctx); ok && scope != "" && scope != memory.ScopeProject {
+		return draft, nil
+	}
 	cands, err := s.rumination.Pending(ctx, 3)
 	if err != nil {
 		// Non-fatal: rumination surface is best-effort. The rest of the
@@ -535,6 +544,9 @@ func stepRecentSessions(ctx context.Context, s *Service, req Request) (sectionDr
 	if access.Bound(ctx) {
 		// Managed bindings scope private session goals and summaries to the
 		// exact bound session; continuity context supplies shared sources.
+		return sectionDraft{title: "recent sessions"}, nil
+	}
+	if scope, _, _, ok := memory.ReadScopeFromContext(ctx); ok && scope != "" && scope != memory.ScopeProject {
 		return sectionDraft{title: "recent sessions"}, nil
 	}
 	// Over-fetch so skipped rows do not starve the section.

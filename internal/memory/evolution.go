@@ -128,6 +128,16 @@ func NormalizeRestoreObservation(o Observation) (Observation, error) {
 	if o.TrustTier == "" {
 		o.TrustTier = TrustCurated
 	}
+	switch o.Scope {
+	case "", ScopeProject:
+		o.Scope = ""
+	case ScopePersonal:
+		if o.Project != "" {
+			return o, fmt.Errorf("restore: personal observation cannot carry project")
+		}
+	default:
+		return o, fmt.Errorf("restore: invalid scope %q", o.Scope)
+	}
 	var err error
 	o.TopicKey, err = NormalizeTopic(o.TopicKey)
 	if err != nil {
@@ -236,7 +246,7 @@ func validEvidenceStatus(status string) bool {
 // ReplacementPolicy applies domain safeguards to versions re-read inside the
 // write transaction. It does not authorize a replacement using source locators.
 func ReplacementPolicy(next, old *Observation, now time.Time, unpin, topicExplicit bool) error {
-	if next.ID == old.ID || next.AgentID != old.AgentID || next.Project != old.Project {
+	if next.ID == old.ID || next.AgentID != old.AgentID || next.Project != old.Project || next.Scope != old.Scope {
 		return fmt.Errorf("memory: replacement scope/self mismatch: %w", ErrConflict)
 	}
 	if !old.Live(now) || old.ValidFrom.After(now) {

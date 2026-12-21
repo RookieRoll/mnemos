@@ -292,6 +292,7 @@ type saveArgs struct {
 	Project          string             `json:"project,omitempty" jsonschema:"defaults to the project the server runs in; pass \"*\" for a memory that applies to every project"`
 	SessionID        string             `json:"session_id,omitempty"`
 	EventKey         string             `json:"event_key,omitempty" jsonschema:"stable retry key; reuse only for retries of the same save payload; scoped to the authorized subject and project"`
+	Scope            string             `json:"scope,omitempty" jsonschema:"optional explicit scope: project (requires project) or personal (requires no project; trusted subject only); omitted keeps legacy project behavior"`
 	ValidFrom        string             `json:"valid_from,omitempty" jsonschema:"RFC3339 fact-time lower bound"`
 	ValidUntil       string             `json:"valid_until,omitempty" jsonschema:"RFC3339 fact-time upper bound"`
 	Rationale        string             `json:"rationale,omitempty" jsonschema:"the WHY — surfaced in prewarm"`
@@ -314,20 +315,34 @@ func (s *Server) handleSave(ctx context.Context, req *mcpsdk.CallToolRequest, a 
 	if err := s.validateCallAgentIDs(req); err != nil {
 		return s.rejectWrite(start, err)
 	}
-	project, err := s.fixedResolvedProject(a.Project, true)
+	scope, err := toolScope(a.Scope)
 	if err != nil {
 		return s.rejectWrite(start, err)
 	}
-	if err := s.validateFixedWriteSession(ctx, a.SessionID, project); err != nil {
-		return s.rejectWrite(start, err)
-	}
-	if s.fixedAgentEnabled() {
-		ctx = s.withFixedScope(ctx, project)
-		if s.cfg.FixedHTTP {
-			ctx = access.WithSharedProjectRead(ctx)
+	var project string
+	if scope == "" {
+		project, err = s.fixedResolvedProject(a.Project, true)
+		if err != nil {
+			return s.rejectWrite(start, err)
 		}
+		if err := s.validateFixedWriteSession(ctx, a.SessionID, project); err != nil {
+			return s.rejectWrite(start, err)
+		}
+		if s.fixedAgentEnabled() {
+			ctx = s.withFixedScope(ctx, project)
+			if s.cfg.FixedHTTP {
+				ctx = access.WithSharedProjectRead(ctx)
+			}
+		}
+	} else {
+		ctx, project, err = s.prepareWriteScope(ctx, scope, a.AgentID, a.Project, a.SessionID)
+		if err != nil {
+			return s.rejectWrite(start, err)
+		}
+		a.AgentID = ""
 	}
 	in := memory.SaveInput{
+		Scope: scope,
 		Title: a.Title, Content: a.Content, Type: memory.ObsType(a.Type),
 		TopicKey: a.TopicKey, ReplacesID: a.ReplacesID, UnpinReplacement: a.UnpinReplacement, Evidence: toEvidence(a.Evidence),
 		Tags: a.Tags, Importance: a.Importance, TTLDays: a.TTLDays,
@@ -381,6 +396,7 @@ type searchArgs struct {
 	Limit              int                `json:"limit,omitempty"`
 	AgentID            string             `json:"agent_id,omitempty"`
 	Project            string             `json:"project,omitempty"`
+	Scope              string             `json:"scope,omitempty" jsonschema:"optional explicit scope: project (requires project), personal (no project), global, or combined (personal + current project visible + authorized global); omitted keeps legacy project behavior"`
 	IncludeStale       bool               `json:"include_stale,omitempty"`
 	IncludeRaw         bool               `json:"include_raw,omitempty" jsonschema:"true to include quarantined raw-tier observations (tool output, agent inference)"`
 	AsOf               string             `json:"as_of,omitempty"`
@@ -400,21 +416,37 @@ func (s *Server) handleSearch(ctx context.Context, req *mcpsdk.CallToolRequest, 
 	if err := s.validateCallAgentIDs(req); err != nil {
 		return nil, nil, err
 	}
+	scope, err := toolScope(a.Scope)
+	if err != nil {
+		return nil, nil, err
+	}
 	project := a.Project
-	if s.fixedAgentEnabled() {
-		resolved, err := s.fixedResolvedProject(project, false)
+	if scope == "" {
+		if s.fixedAgentEnabled() {
+			resolved, err := s.fixedResolvedProject(project, false)
+			if err != nil {
+				return nil, nil, err
+			}
+			project = resolved
+			ctx = s.withFixedScope(ctx, project)
+			if s.cfg.FixedHTTP {
+				ctx = access.WithSharedProjectRead(ctx)
+			}
+		} else if project == "" {
+			project = s.cfg.DefaultProject
+		}
+	} else {
+		var subject string
+		ctx, scope, subject, project, err = s.prepareReadScope(ctx, scope, a.AgentID, project)
 		if err != nil {
 			return nil, nil, err
 		}
-		project = resolved
-		ctx = s.withFixedScope(ctx, project)
-		if s.cfg.FixedHTTP {
-			ctx = access.WithSharedProjectRead(ctx)
+		if scope == memory.ScopePersonal || scope == memory.ScopeGlobal || scope == memory.ScopeCombined {
+			a.AgentID = subject
 		}
-	} else if project == "" {
-		project = s.cfg.DefaultProject
 	}
 	in := memory.SearchInput{
+		Scope: scope,
 		Query: a.Query, Type: memory.ObsType(a.Type), Tags: a.Tags, TopicKey: a.TopicKey,
 		MinImportance: a.MinImportance, Limit: a.Limit,
 		AgentID: a.AgentID, Project: project,
@@ -498,12 +530,33 @@ func (s *Server) handleSearch(ctx context.Context, req *mcpsdk.CallToolRequest, 
 // ---- mnemos_get / delete / link ---------------------------------------
 
 type idArgs struct {
-	ID string `json:"id"`
+	ID      string `json:"id"`
+	Project string `json:"project,omitempty"`
+	Scope   string `json:"scope,omitempty" jsonschema:"optional explicit scope: project (requires project) or personal (no project); omitted keeps legacy project behavior"`
 }
 
 func (s *Server) handleGet(ctx context.Context, req *mcpsdk.CallToolRequest, a idArgs) (*mcpsdk.CallToolResult, any, error) {
 	if err := s.validateCallAgentIDs(req); err != nil {
 		return nil, nil, err
+	}
+	scope, err := toolScope(a.Scope)
+	if err != nil {
+		return nil, nil, err
+	}
+	if scope != "" {
+		var subject string
+		ctx, scope, subject, project, err := s.prepareReadScope(ctx, scope, "", a.Project)
+		if err != nil {
+			return nil, nil, err
+		}
+		o, err := s.cfg.Memory.GetScoped(ctx, a.ID, memory.ScopedGetInput{Scope: scope, AgentID: subject, Project: project})
+		if err != nil {
+			if errors.Is(err, memory.ErrNotFound) {
+				return nil, nil, fmt.Errorf("observation not found: %s", a.ID)
+			}
+			return nil, nil, err
+		}
+		return jsonResult(o)
 	}
 	if s.fixedAgentEnabled() {
 		project, err := s.fixedLookupProjectForCall(ctx, req)
@@ -526,7 +579,20 @@ func (s *Server) handleDelete(ctx context.Context, req *mcpsdk.CallToolRequest, 
 	if err := s.validateCallAgentIDs(req); err != nil {
 		return nil, nil, err
 	}
-	if s.fixedAgentEnabled() {
+	scope, err := toolScope(a.Scope)
+	if err != nil {
+		return nil, nil, err
+	}
+	if scope == memory.ScopeGlobal || scope == memory.ScopeCombined {
+		return nil, nil, fmt.Errorf("%w: delete supports project or personal scope", access.ErrDenied)
+	}
+	if scope == memory.ScopeProject || scope == memory.ScopePersonal {
+		var werr error
+		ctx, _, werr = s.prepareWriteScope(ctx, scope, "", a.Project, "")
+		if werr != nil {
+			return nil, nil, werr
+		}
+	} else if s.fixedAgentEnabled() {
 		project, err := s.fixedLookupProjectForCall(ctx, req)
 		if err != nil {
 			return nil, nil, err
@@ -543,13 +609,27 @@ type linkArgs struct {
 	SourceID string `json:"source_id"`
 	TargetID string `json:"target_id"`
 	LinkType string `json:"link_type" jsonschema:"related|caused_by|supersedes|contradicts|refines"`
+	Project  string `json:"project,omitempty"`
+	Scope    string `json:"scope,omitempty" jsonschema:"optional explicit scope: project (requires project) or personal (no project); omitted keeps legacy project behavior"`
 }
 
 func (s *Server) handleLink(ctx context.Context, req *mcpsdk.CallToolRequest, a linkArgs) (*mcpsdk.CallToolResult, any, error) {
 	if err := s.validateCallAgentIDs(req); err != nil {
 		return nil, nil, err
 	}
-	if s.fixedAgentEnabled() {
+	scope, err := toolScope(a.Scope)
+	if err != nil {
+		return nil, nil, err
+	}
+	if scope == memory.ScopeGlobal || scope == memory.ScopeCombined {
+		return nil, nil, fmt.Errorf("%w: link supports project or personal scope", access.ErrDenied)
+	}
+	if scope == memory.ScopeProject || scope == memory.ScopePersonal {
+		ctx, _, err = s.prepareWriteScope(ctx, scope, "", a.Project, "")
+		if err != nil {
+			return nil, nil, err
+		}
+	} else if s.fixedAgentEnabled() {
 		project, err := s.fixedLookupProjectForCall(ctx, req)
 		if err != nil {
 			return nil, nil, err
@@ -570,9 +650,61 @@ type sessionStartArgs struct {
 	Goal          string                `json:"goal,omitempty" jsonschema:"improves skill and correction matching"`
 	Continuity    *continuity.OpenInput `json:"continuity,omitempty" jsonschema:"optional explicit v1 workspace/start-key protocol; agent/project/goal are resolved from the outer fields when supplied"`
 	ActionContext *actionContextArgs    `json:"action_context,omitempty" jsonschema:"optional immediate command or project-relative paths for action-cue matching; never persisted or logged"`
+	Scope         string                `json:"scope,omitempty" jsonschema:"optional explicit scope: personal (no project, owner-only personal session) or project (requires project); global/combined cannot open a session; omitted keeps legacy project behavior"`
 }
 
 func (s *Server) handleSessionStart(ctx context.Context, req *mcpsdk.CallToolRequest, a sessionStartArgs) (*mcpsdk.CallToolResult, any, error) {
+	scope, err := toolScope(a.Scope)
+	if err != nil {
+		return nil, nil, err
+	}
+	if scope == memory.ScopeGlobal || scope == memory.ScopeCombined {
+		return nil, nil, fmt.Errorf("%w: global/combined scope cannot open a session", access.ErrDenied)
+	}
+	if scope == memory.ScopeProject && (strings.TrimSpace(a.Project) == "" || a.Project == "*" || a.Project == GlobalProject) {
+		return nil, nil, fmt.Errorf("%w: project scope requires an explicit project", access.ErrDenied)
+	}
+	if scope == memory.ScopePersonal {
+		if strings.TrimSpace(a.Project) != "" || a.Project == "*" {
+			return nil, nil, fmt.Errorf("%w: personal session cannot carry project", access.ErrDenied)
+		}
+		if a.Continuity != nil {
+			return nil, nil, fmt.Errorf("%w: personal session does not support workspace continuity", access.ErrDenied)
+		}
+		if _, err := normalizeActionContext(a.ActionContext); err != nil {
+			return nil, nil, err
+		}
+		if err := s.applyFixedAgent(&a.AgentID); err != nil {
+			return nil, nil, err
+		}
+		if err := s.validateCallAgentIDs(req); err != nil {
+			return nil, nil, err
+		}
+		subject, err := s.scopeSubject(ctx, a.AgentID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if s.cfg.Memory == nil {
+			return nil, nil, fmt.Errorf("mcp: memory service unavailable")
+		}
+		ctx = access.WithPersonalScope(ctx, subject)
+		if s.cfg.Access != nil && !access.CapabilityAllowed(ctx, access.Inject) {
+			return nil, nil, fmt.Errorf("mcp: personal session start denied: %w", access.ErrDenied)
+		}
+		sess, err := s.cfg.Memory.OpenPersonalSession(ctx, subject, a.Goal)
+		if err != nil {
+			return nil, nil, err
+		}
+		if req != nil {
+			if err := s.bindCurrentSession(req.Session, sess.ID); err != nil {
+				return nil, nil, err
+			}
+		}
+		return jsonResult(map[string]any{
+			"session_id": sess.ID, "agent_id": subject, "scope": "personal",
+			"started_at": sess.StartedAt, "status": sess.Status, "goal": sess.Goal,
+		})
+	}
 	if a.Continuity != nil {
 		if s.cfg.Flow == nil || !s.cfg.Flow.SupportsContinuity() {
 			return continuityError(continuity.ErrUnsupported)
@@ -804,12 +936,46 @@ type sessionEndArgs struct {
 	Reflection    string   `json:"reflection,omitempty" jsonschema:"transferable lessons"`
 	Status        string   `json:"status,omitempty" jsonschema:"ok|failed|blocked|abandoned"`
 	OutcomeTags   []string `json:"outcome_tags,omitempty"`
+	Scope         string   `json:"scope,omitempty" jsonschema:"optional explicit scope: personal (owner-only personal session, no project) or project (requires project); omitted keeps legacy project behavior"`
 }
 
 func (s *Server) handleSessionEnd(ctx context.Context, req *mcpsdk.CallToolRequest, a sessionEndArgs) (*mcpsdk.CallToolResult, any, error) {
 	status := session.Status(a.Status)
 	if status == "" {
 		status = session.StatusOK
+	}
+	scope, err := toolScope(a.Scope)
+	if err != nil {
+		return nil, nil, err
+	}
+	if scope == memory.ScopeGlobal || scope == memory.ScopeCombined {
+		return nil, nil, fmt.Errorf("%w: global/combined scope cannot close a session", access.ErrDenied)
+	}
+	if scope == memory.ScopePersonal {
+		if strings.TrimSpace(a.Project) != "" || a.Project == "*" {
+			return nil, nil, fmt.Errorf("%w: personal session cannot carry project", access.ErrDenied)
+		}
+		if err := s.validateCallAgentIDs(req); err != nil {
+			return nil, nil, err
+		}
+		subject, err := s.scopeSubject(ctx, "")
+		if err != nil {
+			return nil, nil, err
+		}
+		if s.cfg.Memory == nil {
+			return nil, nil, fmt.Errorf("mcp: memory service unavailable")
+		}
+		ctx = access.WithPersonalScope(ctx, subject)
+		if err := s.cfg.Memory.ClosePersonalSession(ctx, subject, a.SessionID, string(status), a.Summary, a.Reflection, a.OutcomeTags); err != nil {
+			return sessionNotOwnedResult(&session.NotOwnedError{SessionID: a.SessionID})
+		}
+		if req != nil {
+			s.clearCurrentSession(req.Session, a.SessionID)
+		}
+		return textResult("session " + a.SessionID + " closed (" + string(status) + ")")
+	}
+	if scope == memory.ScopeProject && (strings.TrimSpace(a.Project) == "" || a.Project == "*" || a.Project == GlobalProject) {
+		return nil, nil, fmt.Errorf("%w: project scope requires an explicit project", access.ErrDenied)
 	}
 	closeInput := session.CloseInput{
 		ID: a.SessionID, Summary: a.Summary, Reflection: a.Reflection,
@@ -848,7 +1014,7 @@ func (s *Server) handleSessionEnd(ctx context.Context, req *mcpsdk.CallToolReque
 	if req != nil {
 		inv.CurrentSessionID = s.currentSession(req.Session)
 	}
-	err := s.cfg.Sessions.EndOwned(ctx, closeInput, inv)
+	err = s.cfg.Sessions.EndOwned(ctx, closeInput, inv)
 	if err != nil {
 		var rejected *session.NotOwnedError
 		if errors.As(err, &rejected) {
@@ -961,6 +1127,7 @@ type contextArgs struct {
 	Project   string `json:"project,omitempty"`
 	SessionID string `json:"session_id,omitempty" jsonschema:"required for recovery mode"`
 	Goal      string `json:"goal,omitempty"`
+	Scope     string `json:"scope,omitempty" jsonschema:"optional explicit query read scope: project|personal|global|combined; omitted keeps legacy project behavior"`
 }
 
 func (s *Server) handleContext(ctx context.Context, req *mcpsdk.CallToolRequest, a contextArgs) (*mcpsdk.CallToolResult, any, error) {
@@ -1016,16 +1183,35 @@ func (s *Server) handleContext(ctx context.Context, req *mcpsdk.CallToolRequest,
 	if a.Query == "" {
 		return nil, nil, fmt.Errorf("query is required when mode != 'recovery'")
 	}
+	scope, err := toolScope(a.Scope)
+	if err != nil {
+		return nil, nil, err
+	}
+	if a.Mode == "recovery" && scope != "" {
+		return nil, nil, fmt.Errorf("recovery mode supports project scope only through continuity")
+	}
 	project := a.Project
-	if s.fixedAgentEnabled() {
-		resolved, err := s.fixedResolvedProject(project, false)
+	if scope == "" {
+		if s.fixedAgentEnabled() {
+			resolved, err := s.fixedResolvedProject(project, false)
+			if err != nil {
+				return nil, nil, err
+			}
+			project = resolved
+			ctx = s.withFixedScope(ctx, project)
+		}
+	} else {
+		var subject string
+		ctx, scope, subject, project, err = s.prepareReadScope(ctx, scope, a.AgentID, project)
 		if err != nil {
 			return nil, nil, err
 		}
-		project = resolved
-		ctx = s.withFixedScope(ctx, project)
+		if scope == memory.ScopePersonal || scope == memory.ScopeGlobal || scope == memory.ScopeCombined {
+			a.AgentID = subject
+		}
 	}
 	block, err := s.cfg.Memory.Context(ctx, memory.ContextInput{
+		Scope: scope,
 		Query: a.Query, MaxTokens: a.MaxTokens,
 		AgentID: a.AgentID, Project: project,
 	})
@@ -1196,6 +1382,7 @@ type correctArgs struct {
 	Project        string   `json:"project,omitempty" jsonschema:"defaults to the project the server runs in; pass \"*\" for a memory that applies to every project"`
 	SessionID      string   `json:"session_id,omitempty"`
 	EventKey       string   `json:"event_key,omitempty" jsonschema:"stable retry key; retries of the same source event store once"`
+	Scope          string   `json:"scope,omitempty" jsonschema:"optional explicit scope: project (requires project) or personal (requires no project; trusted subject only); omitted keeps legacy project behavior"`
 	Importance     int      `json:"importance,omitempty" jsonschema:"defaults to 8 — corrections matter"`
 	Cues           []string `json:"cues,omitempty" jsonschema:"optional command/path action triggers"`
 	SourceKind     string   `json:"source_kind,omitempty" jsonschema:"user|tool|agent_inference|dream|import — omitted stays author-private; sharing requires both source_kind=user and trust_tier=curated explicit"`
@@ -1210,15 +1397,28 @@ func (s *Server) handleCorrect(ctx context.Context, req *mcpsdk.CallToolRequest,
 	if err := s.validateCallAgentIDs(req); err != nil {
 		return s.rejectWrite(start, err)
 	}
-	project, err := s.fixedResolvedProject(a.Project, true)
+	scope, err := toolScope(a.Scope)
 	if err != nil {
 		return s.rejectWrite(start, err)
 	}
-	if err := s.validateFixedWriteSession(ctx, a.SessionID, project); err != nil {
-		return s.rejectWrite(start, err)
-	}
-	if s.fixedAgentEnabled() {
-		ctx = s.withFixedScope(ctx, project)
+	var project string
+	if scope == "" {
+		project, err = s.fixedResolvedProject(a.Project, true)
+		if err != nil {
+			return s.rejectWrite(start, err)
+		}
+		if err := s.validateFixedWriteSession(ctx, a.SessionID, project); err != nil {
+			return s.rejectWrite(start, err)
+		}
+		if s.fixedAgentEnabled() {
+			ctx = s.withFixedScope(ctx, project)
+		}
+	} else {
+		ctx, project, err = s.prepareWriteScope(ctx, scope, a.AgentID, a.Project, a.SessionID)
+		if err != nil {
+			return s.rejectWrite(start, err)
+		}
+		a.AgentID = ""
 	}
 	importance := a.Importance
 	if importance == 0 {
@@ -1231,6 +1431,7 @@ func (s *Server) handleCorrect(ctx context.Context, req *mcpsdk.CallToolRequest,
 		"fix": a.Fix, "trigger_context": a.TriggerContext,
 	})
 	res, err := s.cfg.Memory.Save(ctx, memory.SaveInput{
+		Scope: scope,
 		Title: a.Title, Content: content, Type: memory.TypeCorrection,
 		Tags: a.Tags, Importance: importance,
 		AgentID: a.AgentID, Project: project, SessionID: a.SessionID, EventKey: a.EventKey,
@@ -1255,6 +1456,7 @@ type conventionArgs struct {
 	Tags       []string `json:"tags,omitempty"`
 	AgentID    string   `json:"agent_id,omitempty"`
 	EventKey   string   `json:"event_key,omitempty" jsonschema:"stable retry key; retries of the same source event store once"`
+	Scope      string   `json:"scope,omitempty" jsonschema:"optional explicit scope: project (requires project) or personal (requires no project; trusted subject only); omitted keeps legacy project behavior"`
 	Cues       []string `json:"cues,omitempty" jsonschema:"optional command/path action triggers"`
 	SourceKind string   `json:"source_kind,omitempty" jsonschema:"user|tool|agent_inference|dream|import — omitted stays author-private; sharing requires both source_kind=user and trust_tier=curated explicit"`
 	TrustTier  string   `json:"trust_tier,omitempty" jsonschema:"raw|curated|skill — only explicit user+curated shares; explicit user with omitted trust_tier is quarantined to raw and non-shareable"`
@@ -1268,21 +1470,35 @@ func (s *Server) handleConvention(ctx context.Context, req *mcpsdk.CallToolReque
 	if err := s.validateCallAgentIDs(req); err != nil {
 		return s.rejectWrite(start, err)
 	}
-	project, err := s.fixedResolvedProject(a.Project, true)
+	scope, err := toolScope(a.Scope)
 	if err != nil {
 		return s.rejectWrite(start, err)
 	}
-	if err := s.validateFixedWriteSession(ctx, "", project); err != nil {
-		return s.rejectWrite(start, err)
-	}
-	if s.fixedAgentEnabled() {
-		ctx = s.withFixedScope(ctx, project)
+	var project string
+	if scope == "" {
+		project, err = s.fixedResolvedProject(a.Project, true)
+		if err != nil {
+			return s.rejectWrite(start, err)
+		}
+		if err := s.validateFixedWriteSession(ctx, "", project); err != nil {
+			return s.rejectWrite(start, err)
+		}
+		if s.fixedAgentEnabled() {
+			ctx = s.withFixedScope(ctx, project)
+		}
+	} else {
+		ctx, project, err = s.prepareWriteScope(ctx, scope, a.AgentID, a.Project, "")
+		if err != nil {
+			return s.rejectWrite(start, err)
+		}
+		a.AgentID = ""
 	}
 	content := a.Rule
 	if a.Example != "" {
 		content += "\n\nExample:\n" + a.Example
 	}
 	res, err := s.cfg.Memory.Save(ctx, memory.SaveInput{
+		Scope: scope,
 		Title: a.Title, Content: content, Type: memory.TypeConvention,
 		Tags: a.Tags, Project: project, AgentID: a.AgentID, EventKey: a.EventKey,
 		Importance: 8, Rationale: a.Rationale,

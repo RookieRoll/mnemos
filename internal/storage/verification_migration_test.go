@@ -57,7 +57,7 @@ func TestSQLiteVerificationMigrationUpgradeRollbackAndIndexes(t *testing.T) {
 		t.Fatalf("upgrade 0018->0019: %v", err)
 	}
 	var count, latest int
-	if err := db.SQL().QueryRow(`SELECT count(*),max(version) FROM schema_migrations`).Scan(&count, &latest); err != nil || count != 19 || latest != 19 {
+	if err := db.SQL().QueryRow(`SELECT count(*),max(version) FROM schema_migrations`).Scan(&count, &latest); err != nil || count != 20 || latest != 20 {
 		t.Fatalf("ledger count=%d latest=%d err=%v", count, latest, err)
 	}
 	var content string
@@ -137,7 +137,7 @@ func TestSQLiteVerificationMigrationUpgradeRollbackAndIndexes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := again.SQL().QueryRow(`SELECT count(*),max(version) FROM schema_migrations`).Scan(&count, &latest); err != nil || count != 19 || latest != 19 {
+		if err := again.SQL().QueryRow(`SELECT count(*),max(version) FROM schema_migrations`).Scan(&count, &latest); err != nil || count != 20 || latest != 20 {
 			t.Fatalf("repeat Open ledger count=%d latest=%d err=%v", count, latest, err)
 		}
 		_ = again.Close()

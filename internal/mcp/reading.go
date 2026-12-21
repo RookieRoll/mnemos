@@ -15,7 +15,8 @@ import (
 type getManyArgs struct {
 	NativeCrossProject bool     `json:"native_cross_project,omitempty" jsonschema:"explicitly allow native notes from other projects within the configured root"`
 	IDs                []string `json:"ids" jsonschema:"1-32 observation IDs; first occurrences determine result order"`
-	Project            string   `json:"project" jsonschema:"required hard project scope"`
+	Project            string   `json:"project" jsonschema:"required hard project scope (empty only when scope=personal)"`
+	Scope              string   `json:"scope,omitempty" jsonschema:"optional explicit scope: project|personal|global|combined; omitted keeps legacy project behavior"`
 	AgentID            string   `json:"agent_id,omitempty"`
 	IncludeRaw         bool     `json:"include_raw,omitempty"`
 	IncludeStale       bool     `json:"include_stale,omitempty"`
@@ -30,14 +31,31 @@ func (s *Server) handleGetMany(ctx context.Context, req *mcpsdk.CallToolRequest,
 	if err := s.validateCallAgentIDs(req); err != nil {
 		return nil, nil, err
 	}
-	if s.fixedAgentEnabled() {
-		if strings.TrimSpace(a.Project) == "" {
-			return nil, nil, memory.ErrInvalidReadInput
+	scope, parseErr := toolScope(a.Scope)
+	if parseErr != nil {
+		return nil, nil, parseErr
+	}
+	project := a.Project
+	if scope == "" {
+		if s.fixedAgentEnabled() {
+			if strings.TrimSpace(a.Project) == "" {
+				return nil, nil, memory.ErrInvalidReadInput
+			}
+			ctx = s.withFixedScope(ctx, a.Project)
+			if s.cfg.FixedHTTP {
+				ctx = access.WithSharedProjectRead(ctx)
+			}
 		}
-		ctx = s.withFixedScope(ctx, a.Project)
-		if s.cfg.FixedHTTP {
-			ctx = access.WithSharedProjectRead(ctx)
+	} else {
+		var subject string
+		ctx, scope, subject, project, parseErr = s.prepareReadScope(ctx, scope, a.AgentID, a.Project)
+		if parseErr != nil {
+			return nil, nil, parseErr
 		}
+		if scope == memory.ScopePersonal || scope == memory.ScopeGlobal || scope == memory.ScopeCombined {
+			a.AgentID = subject
+		}
+		a.Project = project
 	}
 	if len(a.IDs) < 1 || len(a.IDs) > 32 {
 		return nil, nil, memory.ErrInvalidReadInput
@@ -53,7 +71,7 @@ func (s *Server) handleGetMany(ctx context.Context, req *mcpsdk.CallToolRequest,
 			}
 		}
 	}
-	in := memory.GetManyInput{IDs: obsIDs, Project: a.Project, AgentID: a.AgentID, IncludeRaw: a.IncludeRaw, IncludeStale: a.IncludeStale, MaxBytes: a.MaxBytes}
+	in := memory.GetManyInput{Scope: scope, IDs: obsIDs, Project: project, AgentID: a.AgentID, IncludeRaw: a.IncludeRaw, IncludeStale: a.IncludeStale, MaxBytes: a.MaxBytes}
 	if t, err := parseTime(a.AsOf); err != nil {
 		return nil, nil, err
 	} else if t != nil {

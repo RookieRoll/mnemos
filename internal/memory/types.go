@@ -144,6 +144,7 @@ type Observation struct {
 	SessionID      string
 	AgentID        string
 	Project        string
+	Scope          Scope `json:"scope,omitempty"`
 	Title          string
 	Content        string
 	Type           ObsType
@@ -256,6 +257,7 @@ type SaveInput struct {
 	SessionID  string
 	AgentID    string
 	Project    string
+	Scope      Scope `json:"scope,omitempty"`
 	Title      string
 	Content    string
 	Type       ObsType
@@ -344,6 +346,7 @@ type SearchInput struct {
 	Query         string
 	AgentID       string
 	Project       string
+	Scope         Scope  `json:"scope,omitempty"`
 	PreferProject string // soft affinity: downrank hits from OTHER projects instead of excluding them; project-less hits are global and never penalized. Moot when Project is set (hard filter).
 	Type          ObsType
 	Tags          []string
@@ -420,6 +423,7 @@ type ContextInput struct {
 	Query     string
 	AgentID   string
 	Project   string
+	Scope     Scope `json:"scope,omitempty"`
 	MaxTokens int
 }
 

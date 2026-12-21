@@ -112,6 +112,7 @@ func resolveNearDupTx(ctx context.Context, tx *sql.Tx, d *dbHandle, o *memory.Ob
 func nearDupByNormalizedHashTx(ctx context.Context, tx *sql.Tx, d *dbHandle, o *memory.Observation, cutoff, now time.Time) (*memory.Observation, error) {
 	rows, err := tx.QueryContext(ctx, d.selectObsSQL()+` WHERE agent_id = ?
 		   AND COALESCE(project, '') = ?
+		   AND scope = ?
 		   AND COALESCE(topic_key, '') = ?
 		   AND source_kind = ?
 		   AND trust_tier = ?
@@ -121,7 +122,7 @@ func nearDupByNormalizedHashTx(ctx context.Context, tx *sql.Tx, d *dbHandle, o *
 		   AND `+nearDupLivePredicate+`
 		   AND COALESCE(last_accessed_at, created_at) >= ?
 		 ORDER BY COALESCE(last_accessed_at, created_at) DESC, created_at DESC, id DESC`,
-		o.AgentID, o.Project, o.TopicKey, string(o.SourceKind), string(o.TrustTier), string(o.Type), pinnedInt(o.Pinned), nullableTime(o.ExpiresAt), o.ContentHashNormalized, now.UTC(), now.UTC(), now.UTC(), cutoff.UTC())
+		o.AgentID, o.Project, memory.Scope(o.Scope).DBValue(), o.TopicKey, string(o.SourceKind), string(o.TrustTier), string(o.Type), pinnedInt(o.Pinned), nullableTime(o.ExpiresAt), o.ContentHashNormalized, now.UTC(), now.UTC(), now.UTC(), cutoff.UTC())
 	if err != nil {
 		return nil, fmt.Errorf("storage: probe near-duplicate content: %w", err)
 	}
@@ -168,6 +169,7 @@ func nearDupBySessionTitleTx(ctx context.Context, tx *sql.Tx, d *dbHandle, o *me
 		   AND title = ?
 		   AND agent_id = ?
 		   AND COALESCE(project, '') = ?
+		   AND scope = ?
 		   AND COALESCE(topic_key, '') = ?
 		   AND source_kind = ?
 		   AND trust_tier = ?
@@ -177,7 +179,7 @@ func nearDupBySessionTitleTx(ctx context.Context, tx *sql.Tx, d *dbHandle, o *me
 		   AND `+nearDupLivePredicate+`
 		   AND created_at >= ?
 		 ORDER BY created_at DESC, id DESC`,
-		o.SessionID, o.Title, o.AgentID, o.Project, o.TopicKey, string(o.SourceKind), string(o.TrustTier), string(o.Type), pinnedInt(o.Pinned), nullableTime(o.ExpiresAt), now.UTC(), now.UTC(), now.UTC(), cutoff.UTC())
+		o.SessionID, o.Title, o.AgentID, o.Project, memory.Scope(o.Scope).DBValue(), o.TopicKey, string(o.SourceKind), string(o.TrustTier), string(o.Type), pinnedInt(o.Pinned), nullableTime(o.ExpiresAt), now.UTC(), now.UTC(), now.UTC(), cutoff.UTC())
 	if err != nil {
 		return nil, fmt.Errorf("storage: probe near-duplicate session title: %w", err)
 	}
@@ -236,6 +238,7 @@ func nearDupOutsideWindowTx(ctx context.Context, tx *sql.Tx, d *dbHandle, o *mem
 	cutoff := now.UTC().Add(-window)
 	rows, err := tx.QueryContext(ctx, d.selectObsSQL()+` WHERE agent_id = ?
 		   AND COALESCE(project, '') = ?
+		   AND scope = ?
 		   AND COALESCE(topic_key, '') = ?
 		   AND source_kind = ?
 		   AND trust_tier = ?
@@ -245,7 +248,7 @@ func nearDupOutsideWindowTx(ctx context.Context, tx *sql.Tx, d *dbHandle, o *mem
 		   AND `+nearDupLivePredicate+`
 		   AND COALESCE(last_accessed_at, created_at) < ?
 		 ORDER BY created_at DESC, id DESC`,
-		o.AgentID, o.Project, o.TopicKey, string(o.SourceKind), string(o.TrustTier), string(o.Type), pinnedInt(o.Pinned), nullableTime(o.ExpiresAt), o.ContentHashNormalized, now.UTC(), now.UTC(), now.UTC(), cutoff.UTC())
+		o.AgentID, o.Project, memory.Scope(o.Scope).DBValue(), o.TopicKey, string(o.SourceKind), string(o.TrustTier), string(o.Type), pinnedInt(o.Pinned), nullableTime(o.ExpiresAt), o.ContentHashNormalized, now.UTC(), now.UTC(), now.UTC(), cutoff.UTC())
 	if err != nil {
 		return nil, fmt.Errorf("storage: probe out-of-window near-duplicate: %w", err)
 	}

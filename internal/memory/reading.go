@@ -34,6 +34,7 @@ const (
 type GetManyInput struct {
 	IDs          []string  `json:"ids"`
 	Project      string    `json:"project"`
+	Scope        Scope     `json:"scope,omitempty"`
 	AgentID      string    `json:"agent_id,omitempty"`
 	IncludeRaw   bool      `json:"include_raw,omitempty"`
 	IncludeStale bool      `json:"include_stale,omitempty"`
@@ -68,6 +69,7 @@ type GetManyResult struct {
 type NeighborhoodInput struct {
 	ID           string    `json:"id"`
 	Project      string    `json:"project"`
+	Scope        Scope     `json:"scope,omitempty"`
 	AgentID      string    `json:"agent_id,omitempty"`
 	IncludeRaw   bool      `json:"include_raw,omitempty"`
 	IncludeStale bool      `json:"include_stale,omitempty"`
@@ -135,6 +137,7 @@ type NeighborhoodResult struct {
 type ScopedReadInput struct {
 	IDs                      []string
 	Project, AgentID         string
+	Scope                    Scope
 	IncludeRaw, IncludeStale bool
 	AsOf, Now                time.Time
 }
@@ -173,9 +176,13 @@ const DefaultReadMaxBytes = 32 * 1024
 // MaxReadBytes caps the aggregate encoded-object response budget.
 const MaxReadBytes = 256 * 1024
 
-func readScope(project, agent string, raw, stale bool, asOf, now time.Time) (ScopedReadInput, error) {
-	if strings.TrimSpace(project) == "" || len(project) > 4096 {
-		return ScopedReadInput{}, fmt.Errorf("memory: project must be non-empty and at most 4096 bytes: %w", ErrInvalidReadInput)
+func readScope(project, agent string, scope Scope, raw, stale bool, asOf, now time.Time) (ScopedReadInput, error) {
+	if scope == "" || scope == ScopeProject {
+		if strings.TrimSpace(project) == "" || len(project) > 4096 {
+			return ScopedReadInput{}, fmt.Errorf("memory: project must be non-empty and at most 4096 bytes: %w", ErrInvalidReadInput)
+		}
+	} else if len(project) > 4096 || project == "*" {
+		return ScopedReadInput{}, fmt.Errorf("memory: invalid project for %s scope: %w", scope, ErrInvalidReadInput)
 	}
 	if strings.TrimSpace(agent) == "" && agent != "" {
 		return ScopedReadInput{}, fmt.Errorf("memory: agent cannot be blank: %w", ErrInvalidReadInput)
@@ -183,7 +190,7 @@ func readScope(project, agent string, raw, stale bool, asOf, now time.Time) (Sco
 	if len(agent) > 256 {
 		return ScopedReadInput{}, fmt.Errorf("memory: agent exceeds 256 bytes: %w", ErrInvalidReadInput)
 	}
-	return ScopedReadInput{Project: project, AgentID: defaultString(agent, "default"), IncludeRaw: raw, IncludeStale: stale, AsOf: asOf.UTC(), Now: now.UTC()}, nil
+	return ScopedReadInput{Project: project, AgentID: defaultString(agent, "default"), Scope: scope, IncludeRaw: raw, IncludeStale: stale, AsOf: asOf.UTC(), Now: now.UTC()}, nil
 }
 
 func readBudget(n int) (int, error) {
@@ -207,15 +214,30 @@ func readID(id string) error {
 // successful returned bodies increment access, in one atomic update after reads.
 func (s *Service) GetMany(ctx context.Context, in GetManyInput) (*GetManyResult, error) {
 	ctx = WithVerificationPolicy(ctx, s.verification)
-	var err error
-	in.AgentID, in.Project, err = access.Scope(ctx, in.AgentID, in.Project, access.Recall)
+	readScopeKind, err := ParseScope(string(in.Scope))
 	if err != nil {
-		return nil, fmt.Errorf("memory: read scope denied: %w", err)
+		return nil, err
+	}
+	if readScopeKind == "" {
+		in.AgentID, in.Project, err = access.Scope(ctx, in.AgentID, in.Project, access.Recall)
+		if err != nil {
+			return nil, fmt.Errorf("memory: read scope denied: %w", err)
+		}
+	} else {
+		var subject, project string
+		ctx, readScopeKind, subject, project, err = resolveScopeActor(ctx, readScopeKind, in.AgentID, in.Project, access.Recall)
+		if err != nil {
+			return nil, fmt.Errorf("memory: read scope denied: %w", err)
+		}
+		if readScopeKind == ScopePersonal {
+			ctx = access.WithPersonalScope(ctx, subject)
+		}
+		in.AgentID, in.Project, in.Scope = subject, project, readScopeKind
 	}
 	if len(in.IDs) < 1 || len(in.IDs) > 32 {
 		return nil, fmt.Errorf("memory: batch requires 1..32 IDs: %w", ErrInvalidReadInput)
 	}
-	scope, err := readScope(in.Project, in.AgentID, in.IncludeRaw, in.IncludeStale, in.AsOf, s.clock())
+	scope, err := readScope(in.Project, in.AgentID, readScopeKind, in.IncludeRaw, in.IncludeStale, in.AsOf, s.clock())
 	if err != nil {
 		return nil, err
 	}
@@ -260,15 +282,27 @@ func (s *Service) GetMany(ctx context.Context, in GetManyInput) (*GetManyResult,
 	for _, o := range rows {
 		byID[o.ID] = o
 	}
+	var visible map[string]bool
+	if in.Scope != "" && len(byID) > 0 {
+		ids := make([]string, 0, len(byID))
+		for id := range byID {
+			ids = append(ids, id)
+		}
+		visible, err = s.recheckVisible(ctx, ids, in.Scope, in.AgentID, in.Project, in.IncludeStale, s.clock().UTC())
+		if err != nil {
+			return nil, err
+		}
+	}
 	out := &GetManyResult{Items: []ReadResult{}, MaxBytes: budget}
 	var accessed []string
 	sharedRead := access.SharedProjectReadFromContext(ctx)
+	ownScope := in.Scope == "" || in.Scope == ScopeProject
 	for _, id := range scope.IDs {
 		item := ReadResult{ID: id, Status: ReadUnavailable}
-		if o, ok := byID[id]; ok {
+		if o, ok := byID[id]; ok && (visible == nil || visible[id]) {
 			// Shared records stay read-only: only the current Bot's own rows
 			// receive access-count bookkeeping.
-			own := !sharedRead || o.AgentID == in.AgentID
+			own := ownScope && (!sharedRead || o.AgentID == in.AgentID)
 			// Embeddings are retrieval internals, not progressive-read payloads.
 			o.Embedding = nil
 			o.EmbeddingModel = ""
@@ -323,15 +357,30 @@ func neighborhoodLimit(n *int) (int, error) {
 // It neither increments detail access nor records injection events.
 func (s *Service) Neighborhood(ctx context.Context, in NeighborhoodInput) (*NeighborhoodResult, error) {
 	ctx = WithVerificationPolicy(ctx, s.verification)
-	var err error
-	in.AgentID, in.Project, err = access.Scope(ctx, in.AgentID, in.Project, access.Recall)
+	readScopeKind, err := ParseScope(string(in.Scope))
 	if err != nil {
-		return nil, fmt.Errorf("memory: read scope denied: %w", err)
+		return nil, err
+	}
+	if readScopeKind == "" {
+		in.AgentID, in.Project, err = access.Scope(ctx, in.AgentID, in.Project, access.Recall)
+		if err != nil {
+			return nil, fmt.Errorf("memory: read scope denied: %w", err)
+		}
+	} else {
+		var subject, project string
+		ctx, readScopeKind, subject, project, err = resolveScopeActor(ctx, readScopeKind, in.AgentID, in.Project, access.Recall)
+		if err != nil {
+			return nil, fmt.Errorf("memory: read scope denied: %w", err)
+		}
+		if readScopeKind == ScopePersonal {
+			ctx = access.WithPersonalScope(ctx, subject)
+		}
+		in.AgentID, in.Project, in.Scope = subject, project, readScopeKind
 	}
 	if err := readID(in.ID); err != nil {
 		return nil, err
 	}
-	scope, err := readScope(in.Project, in.AgentID, in.IncludeRaw, in.IncludeStale, in.AsOf, s.clock())
+	scope, err := readScope(in.Project, in.AgentID, readScopeKind, in.IncludeRaw, in.IncludeStale, in.AsOf, s.clock())
 	if err != nil {
 		return nil, err
 	}
@@ -365,6 +414,23 @@ func (s *Service) Neighborhood(ctx context.Context, in NeighborhoodInput) (*Neig
 		out.Window = &NeighborhoodWindow{BeforeCount: len(view.Before), AfterCount: len(view.After), BeforeLimit: before, AfterLimit: after, HasMoreBefore: view.HasMoreBefore, HasMoreAfter: view.HasMoreAfter}
 	}
 	rows := append(append(append([]Observation{}, view.Before...), *view.Anchor), view.After...)
+	if in.Scope != "" && len(rows) > 0 {
+		ids := make([]string, len(rows))
+		for i := range rows {
+			ids[i] = rows[i].ID
+		}
+		visible, rerr := s.recheckVisible(ctx, ids, in.Scope, in.AgentID, in.Project, in.IncludeStale, s.clock().UTC())
+		if rerr != nil {
+			return nil, rerr
+		}
+		filtered := rows[:0]
+		for i := range rows {
+			if visible[rows[i].ID] {
+				filtered = append(filtered, rows[i])
+			}
+		}
+		rows = filtered
+	}
 	for _, o := range rows {
 		if err := readID(o.ID); err != nil {
 			return nil, fmt.Errorf("memory: stored neighborhood ID exceeds response bounds")

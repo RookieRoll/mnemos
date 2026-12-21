@@ -233,6 +233,7 @@ func (s *Server) Handler() http.Handler {
 			content := fmt.Sprintf("**Tried:** %s\n\n**Wrong because:** %s\n\n**Fix:** %s",
 				in.Tried, in.WrongBecause, in.Fix)
 			res, err := s.mem.Save(r.Context(), memory.SaveInput{
+				Scope: memory.Scope(in.Scope),
 				Title: in.Title, Content: content, Type: memory.TypeCorrection,
 				Tags: in.Tags, Project: in.Project, AgentID: in.AgentID,
 				SessionID: in.SessionID, EventKey: in.EventKey, Importance: 8, Pinned: in.Pinned,
@@ -247,6 +248,7 @@ func (s *Server) Handler() http.Handler {
 				content += "\n\nExample:\n" + in.Example
 			}
 			res, err := s.mem.Save(r.Context(), memory.SaveInput{
+				Scope: memory.Scope(in.Scope),
 				Title: in.Title, Content: content, Type: memory.TypeConvention,
 				Tags: in.Tags, Project: in.Project, AgentID: in.AgentID,
 				EventKey: in.EventKey, Importance: 8, Rationale: in.Rationale, Pinned: in.Pinned,
@@ -269,6 +271,42 @@ func (s *Server) Handler() http.Handler {
 			}
 			err = s.touches.Record(r.Context(), in)
 			return http.StatusCreated, map[string]any{"ok": err == nil}, err
+		}))
+
+	// Global publications (explicit approval workflow) ----------------
+	mux.Handle("POST /v1/global/publications", jsonIn(
+		http.StatusBadRequest, nil,
+		func(r *http.Request, in globalPublicationRequest) (int, map[string]any, error) {
+			if in.ApplicableProject == nil {
+				return 0, nil, fmt.Errorf("applicable_project is required (use empty string explicitly for a no-project audience)")
+			}
+			input := memory.GlobalPublicationInput{
+				ObservationID: in.ObservationID, Project: in.Project,
+				AudienceSubject: in.AudienceSubject, ApplicableProject: *in.ApplicableProject,
+				ValidUntil: in.ValidUntil, EventKey: in.EventKey, Reason: in.Reason,
+			}
+			g, replayed, err := s.mem.ApplyGlobalPublication(r.Context(), input)
+			return http.StatusCreated, map[string]any{"grant": g, "replayed": replayed}, err
+		}))
+	mux.Handle("GET /v1/global/publications", pathOnly(
+		http.StatusInternalServerError, nil,
+		func(r *http.Request) (int, []memory.GlobalGrant, error) {
+			grants, err := s.mem.ListGlobalPublications(r.Context())
+			return http.StatusOK, grants, err
+		}))
+	mux.Handle("POST /v1/global/publications/{id}/approve", jsonIn(
+		http.StatusBadRequest, nil,
+		func(r *http.Request, in memory.GlobalApprovalInput) (int, map[string]any, error) {
+			in.GrantID = r.PathValue("id")
+			g, replayed, err := s.mem.ApproveGlobalPublication(r.Context(), in)
+			return http.StatusOK, map[string]any{"grant": g, "replayed": replayed}, err
+		}))
+	mux.Handle("POST /v1/global/publications/{id}/revoke", jsonIn(
+		http.StatusBadRequest, nil,
+		func(r *http.Request, in memory.GlobalApprovalInput) (int, map[string]any, error) {
+			in.GrantID = r.PathValue("id")
+			g, replayed, err := s.mem.RevokeGlobalPublication(r.Context(), in)
+			return http.StatusOK, map[string]any{"grant": g, "replayed": replayed}, err
 		}))
 
 	// Stats ----------------------------------------------------------
@@ -385,6 +423,16 @@ func (s *Server) Serve(ctx context.Context, addr string) error {
 
 // Request payloads ------------------------------------------------------
 
+type globalPublicationRequest struct {
+	ObservationID     string    `json:"observation_id"`
+	Project           string    `json:"project"`
+	AudienceSubject   string    `json:"audience_subject"`
+	ApplicableProject *string   `json:"applicable_project"`
+	ValidUntil        time.Time `json:"valid_until"`
+	EventKey          string    `json:"event_key"`
+	Reason            string    `json:"reason"`
+}
+
 type pinRequest struct {
 	Pinned bool `json:"pinned"`
 }
@@ -413,6 +461,7 @@ type correctRequest struct {
 	AgentID        string   `json:"agent_id"`
 	SessionID      string   `json:"session_id"`
 	EventKey       string   `json:"event_key,omitempty"`
+	Scope          string   `json:"scope,omitempty"`
 	Pinned         bool     `json:"pinned"`
 }
 
@@ -425,5 +474,6 @@ type conventionRequest struct {
 	Tags      []string `json:"tags"`
 	AgentID   string   `json:"agent_id"`
 	EventKey  string   `json:"event_key,omitempty"`
+	Scope     string   `json:"scope,omitempty"`
 	Pinned    bool     `json:"pinned"`
 }

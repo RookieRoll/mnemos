@@ -172,3 +172,15 @@ See [BACKUP.md](BACKUP.md) for the metadata-preserving snapshot path. These fiel
 add optional topic metadata, one owner-bound evidence table, and an optional original
 `replacement_hash` on existing supersession links for original-request retry identity; they do not
 introduce a topic hierarchy, revision ledger, check-history or source-document store.
+
+
+## Scope B (personal/global) and global publication API
+
+`POST /v1/observations`, `POST /v1/search`, `POST /v1/context`, `POST /v1/observations/batch`, `POST /v1/observations/neighborhood`, `POST /v1/correct`, `POST /v1/convention` accept optional `scope` (`project`, `personal`, `global`, `combined`); omitted keeps legacy project behavior. `GET /v1/capabilities` reports `scopes`, `personal_scope`, `global_publication`, and `scope_semantics` from live store support. Global grants are created and independently approved/revoked through trusted-host endpoints:
+
+- `POST /v1/global/publications` — body requires `observation_id`, `project`, `audience_subject`, explicit `applicable_project` (empty string explicitly means no-project audience; omitted is rejected), `valid_until`, `event_key`; only the caller's currently valid verified 8-type curated formal project record can be applied; personal records, wildcards, unverified records, and self-approval are rejected.
+- `GET /v1/global/publications` — lists grant metadata visible to the caller as author/requester/approver/audience or configured reviewer for the source project.
+- `POST /v1/global/publications/{id}/approve` — independent approver (`basis`, `event_key`); approver must be configured for the source project and bound to that project; approval is idempotent per event key.
+- `POST /v1/global/publications/{id}/revoke` — author/requester/approver/configured reviewer under matching project binding increments `revocation_version`; revoked grants are immediately invisible and replaying an old apply/approve never restores them.
+
+Reads check audience subject, applicable project, content hash/version, source project/author, 8-type curated formal eligibility, validity/expiry, latest trusted verification, and non-revoked status before sorting/pagination and re-verify before return; snapshot restore does not invent grants and personal rows remain owner-only.

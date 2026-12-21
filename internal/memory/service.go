@@ -185,20 +185,60 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (res *SaveResult, save
 		defer func() { s.writeStats.observe(time.Since(start), res, saveErr) }()
 	}
 	ctx = WithVerificationPolicy(ctx, s.verification)
-	var err error
-	in.AgentID, in.Project, err = access.Scope(ctx, in.AgentID, in.Project, access.Capture)
+	scope, err := ParseScope(string(in.Scope))
 	if err != nil {
-		return nil, fmt.Errorf("memory: save scope denied: %w", err)
+		return nil, err
 	}
-	in.AgentID, in.Project, err = access.Scope(ctx, in.AgentID, in.Project, access.Write)
-	if err != nil {
-		return nil, fmt.Errorf("memory: write scope denied: %w", err)
+	if scope == ScopeGlobal {
+		return nil, fmt.Errorf("memory: global scope is publication-only and cannot be written directly: %w", access.ErrDenied)
 	}
-	if identity, bound := access.IdentityFromContext(ctx); bound {
+	if scope == "" {
+		in.AgentID, in.Project, err = access.Scope(ctx, in.AgentID, in.Project, access.Capture)
+		if err != nil {
+			return nil, fmt.Errorf("memory: save scope denied: %w", err)
+		}
+		in.AgentID, in.Project, err = access.Scope(ctx, in.AgentID, in.Project, access.Write)
+		if err != nil {
+			return nil, fmt.Errorf("memory: write scope denied: %w", err)
+		}
+	} else {
+		var subject, project string
+		ctx, scope, subject, project, err = resolveScopeActor(ctx, scope, in.AgentID, in.Project, access.Capture)
+		if err != nil {
+			return nil, fmt.Errorf("memory: save scope denied: %w", err)
+		}
+		if !access.CapabilityAllowed(ctx, access.Write) {
+			return nil, fmt.Errorf("memory: write scope denied: %w", access.ErrDenied)
+		}
+		if scope == ScopePersonal {
+			ctx = access.WithPersonalScope(ctx, subject)
+			in.AgentID, in.Project = subject, ""
+		} else {
+			in.AgentID, in.Project = subject, project
+		}
+	}
+	if identity, bound := access.IdentityFromContext(ctx); bound && scope != ScopePersonal {
 		if in.SessionID != "" && in.SessionID != identity.SessionID {
 			return nil, fmt.Errorf("memory: save scope denied: %w", access.ErrDenied)
 		}
 		in.SessionID = identity.SessionID
+	}
+	if scope == ScopePersonal && in.SessionID != "" {
+		checker, ok := s.store.(interface {
+			PersonalSessionOwner(context.Context, string) (string, error)
+		})
+		if !ok {
+			return nil, fmt.Errorf("memory: personal session binding unavailable: %w", access.ErrDenied)
+		}
+		owner, err := checker.PersonalSessionOwner(ctx, in.SessionID)
+		if err != nil || owner != in.AgentID {
+			return nil, fmt.Errorf("memory: personal session scope conflict: %w", access.ErrDenied)
+		}
+		// The legacy observations.session_id column references project
+		// sessions only. Personal session ownership was validated above and
+		// checkpoints bind the personal session server-side, so the personal
+		// observation row carries no project-session foreign key.
+		in.SessionID = ""
 	}
 	canonicalCues := make([]string, 0, len(in.Cues))
 	seenCues := make(map[string]bool, len(in.Cues))
@@ -309,12 +349,19 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (res *SaveResult, save
 		payload := in
 		payload.EventKey = ""
 		payload.SessionID = ""
+		payload.Scope = ""
 		encoded, err := json.Marshal(payload)
 		if err != nil {
 			return nil, fmt.Errorf("memory: encode save event payload: %w", err)
 		}
 		payloadHash := sha256.Sum256(encoded)
-		event = &SaveEvent{Domain: "observation.save", SubjectID: agent, ProjectID: in.Project, Key: in.EventKey, PayloadHash: hex.EncodeToString(payloadHash[:])}
+		domain := "observation.save"
+		eventProject := in.Project
+		if scope == ScopePersonal {
+			domain = "observation.personal.save"
+			eventProject = ""
+		}
+		event = &SaveEvent{Domain: domain, SubjectID: agent, ProjectID: eventProject, Key: in.EventKey, PayloadHash: hex.EncodeToString(payloadHash[:])}
 	}
 	if !atomic {
 		if topic != "" || len(evidence) > 0 || in.ReplacesID != "" || len(in.Cues) > 0 {
@@ -336,11 +383,16 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (res *SaveResult, save
 
 	}
 
+	var obsScope Scope
+	if scope == ScopePersonal {
+		obsScope = ScopePersonal
+	}
 	o := &Observation{
 		ID:          ulid.Make().String(),
 		SessionID:   in.SessionID,
 		AgentID:     agent,
 		Project:     in.Project,
+		Scope:       obsScope,
 		Title:       in.Title,
 		Content:     in.Content,
 		Type:        in.Type,
@@ -732,10 +784,27 @@ func (s *Service) SearchWithMode(ctx context.Context, in SearchInput) ([]SearchR
 // (0, ScoreCeiling] honest.
 func (s *Service) SearchOutcome(ctx context.Context, in SearchInput) (SearchOutcome, error) {
 	ctx = WithVerificationPolicy(ctx, s.verification)
-	var scopeErr error
-	in.AgentID, in.Project, scopeErr = access.Scope(ctx, in.AgentID, in.Project, access.Recall)
-	if scopeErr != nil {
-		return SearchOutcome{Mode: RetrievalFTS}, fmt.Errorf("memory: recall scope denied: %w", scopeErr)
+	scope, err := ParseScope(string(in.Scope))
+	if err != nil {
+		return SearchOutcome{Mode: RetrievalFTS}, err
+	}
+	if scope == "" {
+		var scopeErr error
+		in.AgentID, in.Project, scopeErr = access.Scope(ctx, in.AgentID, in.Project, access.Recall)
+		if scopeErr != nil {
+			return SearchOutcome{Mode: RetrievalFTS}, fmt.Errorf("memory: recall scope denied: %w", scopeErr)
+		}
+	} else {
+		var subject, project string
+		var scopeErr error
+		ctx, scope, subject, project, scopeErr = resolveScopeActor(ctx, scope, in.AgentID, in.Project, access.Recall)
+		if scopeErr != nil {
+			return SearchOutcome{Mode: RetrievalFTS}, fmt.Errorf("memory: recall scope denied: %w", scopeErr)
+		}
+		if scope == ScopePersonal {
+			ctx = access.WithPersonalScope(ctx, subject)
+		}
+		in.AgentID, in.Project, in.Scope = subject, project, scope
 	}
 	topic, err := NormalizeTopic(in.TopicKey)
 	if err != nil {
@@ -924,7 +993,7 @@ func (s *Service) SearchOutcome(ctx context.Context, in SearchInput) (SearchOutc
 				refIDs := make([]string, 0, len(refs))
 				var warnParts []string
 				for _, r := range refs {
-					if access.HasFixedScope(ctx) && !visibleContradiction(in, r.Observation, shareRead, requireVerification) {
+					if (access.HasFixedScope(ctx) || in.Scope != "") && !visibleContradiction(in, r.Observation, shareRead, requireVerification) {
 						continue
 					}
 					refIDs = append(refIDs, r.Observation.ID)
@@ -970,6 +1039,26 @@ func (s *Service) SearchOutcome(ctx context.Context, in SearchInput) (SearchOutc
 				reason = "below_threshold"
 			}
 			return SearchOutcome{Results: []SearchResult{}, Mode: mode, LowConfidence: true, LowConfidenceReason: reason}, nil
+		}
+		kept = filtered
+	}
+
+	// Re-verify visibility for explicit scopes immediately before pagination
+	// and return; a concurrent revocation/verification change must not leak.
+	if in.Scope != "" && len(kept) > 0 {
+		ids := make([]string, len(kept))
+		for i := range kept {
+			ids[i] = kept[i].Observation.ID
+		}
+		visible, rerr := s.recheckVisible(ctx, ids, in.Scope, in.AgentID, in.Project, in.IncludeStale, s.clock().UTC())
+		if rerr != nil {
+			return SearchOutcome{Mode: mode}, rerr
+		}
+		filtered := kept[:0]
+		for i := range kept {
+			if visible[kept[i].Observation.ID] {
+				filtered = append(filtered, kept[i])
+			}
 		}
 		kept = filtered
 	}
@@ -1072,12 +1161,14 @@ func expansionVisible(in SearchInput, o Observation, shareRead bool, requireVeri
 	if in.Type != "" && string(o.Type) != string(in.Type) {
 		return false
 	}
-	if in.Project != "" && o.Project != in.Project {
-		return false
-	}
-	if in.AgentID != "" && o.AgentID != in.AgentID {
-		if !shareRead || !shareableForVerification(o, requireVerification) {
+	if in.Scope != ScopeGlobal && in.Scope != ScopeCombined {
+		if in.Project != "" && o.Project != in.Project {
 			return false
+		}
+		if in.AgentID != "" && o.AgentID != in.AgentID {
+			if in.Scope == ScopePersonal || !shareRead || !shareableForVerification(o, requireVerification) {
+				return false
+			}
 		}
 	}
 	if in.MinImportance > 0 && o.Importance < in.MinImportance {
@@ -1110,6 +1201,21 @@ func visibleContradiction(in SearchInput, o Observation, shareRead bool, require
 			return false
 		}
 	}
+	if in.Scope == ScopePersonal {
+		return o.AgentID == in.AgentID && o.Project == ""
+	}
+	if in.Scope == ScopeGlobal || in.Scope == ScopeCombined {
+		// Cross-author contradiction annotations require the target row itself
+		// to be independently approved; this annotator has no grant context, so
+		// it only keeps the caller's own rows to avoid leaking other records.
+		if o.AgentID != in.AgentID {
+			return false
+		}
+		if in.Scope == ScopeCombined && in.Project != "" && o.Project != "" && o.Project != in.Project {
+			return false
+		}
+		return true
+	}
 	if o.AgentID == in.AgentID && o.Project == in.Project {
 		return true
 	}
@@ -1131,14 +1237,32 @@ func snippetFrom(content string) string {
 // per token), and items are included in descending rank until the budget is
 // spent.
 func (s *Service) Context(ctx context.Context, in ContextInput) (*ContextBlock, error) {
-	var err error
-	in.AgentID, in.Project, err = access.Scope(ctx, in.AgentID, in.Project, access.Recall)
+	scope, err := ParseScope(string(in.Scope))
 	if err != nil {
-		return nil, fmt.Errorf("memory: recall scope denied: %w", err)
+		return nil, err
 	}
-	in.AgentID, in.Project, err = access.Scope(ctx, in.AgentID, in.Project, access.Inject)
-	if err != nil {
-		return nil, fmt.Errorf("memory: injection scope denied: %w", err)
+	if scope == "" {
+		in.AgentID, in.Project, err = access.Scope(ctx, in.AgentID, in.Project, access.Recall)
+		if err != nil {
+			return nil, fmt.Errorf("memory: recall scope denied: %w", err)
+		}
+		in.AgentID, in.Project, err = access.Scope(ctx, in.AgentID, in.Project, access.Inject)
+		if err != nil {
+			return nil, fmt.Errorf("memory: injection scope denied: %w", err)
+		}
+	} else {
+		var subject, project string
+		ctx, scope, subject, project, err = resolveScopeActor(ctx, scope, in.AgentID, in.Project, access.Recall)
+		if err != nil {
+			return nil, fmt.Errorf("memory: recall scope denied: %w", err)
+		}
+		if !access.CapabilityAllowed(ctx, access.Inject) {
+			return nil, fmt.Errorf("memory: injection scope denied: %w", access.ErrDenied)
+		}
+		if scope == ScopePersonal {
+			ctx = access.WithPersonalScope(ctx, subject)
+		}
+		in.AgentID, in.Project, in.Scope = subject, project, scope
 	}
 	maxTokens := in.MaxTokens
 	if maxTokens <= 0 {
@@ -1149,12 +1273,30 @@ func (s *Service) Context(ctx context.Context, in ContextInput) (*ContextBlock, 
 		Query:   in.Query,
 		AgentID: in.AgentID,
 		Project: in.Project,
+		Scope:   in.Scope,
 		Limit:   s.defaultLimit,
 	})
 	if err != nil {
 		return nil, err
 	}
 
+	if in.Scope != "" && len(results) > 0 {
+		ids := make([]string, len(results))
+		for i := range results {
+			ids[i] = results[i].Observation.ID
+		}
+		visible, rerr := s.recheckVisible(ctx, ids, in.Scope, in.AgentID, in.Project, false, s.clock().UTC())
+		if rerr != nil {
+			return nil, rerr
+		}
+		filtered := results[:0]
+		for i := range results {
+			if visible[results[i].Observation.ID] {
+				filtered = append(filtered, results[i])
+			}
+		}
+		results = filtered
+	}
 	block := &ContextBlock{}
 	seen := map[string]bool{}
 	scanner := safety.NewScanner()

@@ -74,6 +74,14 @@ type Capabilities struct {
 	// GraphRetrieval reports 1-hop expansion along refines and derived_from
 	// edges and contradiction-aware scoring during memory search.
 	GraphRetrieval bool `json:"graph_retrieval"`
+
+	// Scope support is reported from the live store capabilities. Clients
+	// must check these flags before sending the optional scope field; missing
+	// support keeps legacy project behavior only.
+	Scopes            []string `json:"scopes"`
+	PersonalScope     bool     `json:"personal_scope"`
+	GlobalPublication bool     `json:"global_publication"`
+	ScopeSemantics    string   `json:"scope_semantics"`
 }
 
 // pinnedMemorySemantics is the sentence that limits PinnedMemory. Unlike the
@@ -113,6 +121,19 @@ func (s *Service) Capabilities() Capabilities {
 	}
 	c.NearDupWindow, c.DeterministicDedupSemantics = s.dedupSemantics()
 	c.Tiers = c.tiers()
+	c.Scopes = []string{"project"}
+	if _, ok := s.store.(PersonalScopeStore); ok {
+		c.PersonalScope = true
+		c.Scopes = append(c.Scopes, "personal")
+	}
+	if _, ok := s.store.(GlobalPublicationStore); ok {
+		c.GlobalPublication = true
+		c.Scopes = append(c.Scopes, "global")
+	}
+	if c.PersonalScope && c.GlobalPublication {
+		c.Scopes = append(c.Scopes, "combined")
+	}
+	c.ScopeSemantics = "empty scope keeps legacy project behavior; project requires explicit project; personal requires a trusted subject and no project; global is publication-only through independent approval and never a direct write or session; combined reads the caller's personal plus current project visibility plus explicitly authorized global grants"
 	return c
 }
 

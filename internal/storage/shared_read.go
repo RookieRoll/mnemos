@@ -35,7 +35,7 @@ func appendSharedKnowledgePredicate(ctx context.Context, sb *strings.Builder, ar
 	}
 	prefix := table + "."
 	types := memory.SharedKnowledgeTypes
-	sb.WriteString("(" + prefix + "agent_id <> ? AND " + prefix + "trust_tier = 'curated' AND " + prefix + "obs_type IN (" + placeholders(len(types)) + ")")
+	sb.WriteString("(" + prefix + "scope = 'project' AND " + prefix + "agent_id <> ? AND " + prefix + "trust_tier = 'curated' AND " + prefix + "obs_type IN (" + placeholders(len(types)) + ")")
 	args = append(args, ownerAgent)
 	for _, t := range types {
 		args = append(args, string(t))
@@ -65,6 +65,9 @@ func appendSharedKnowledgePredicate(ctx context.Context, sb *strings.Builder, ar
 // defaultGraphSearchInput derives the scope available on ctx for legacy graph
 // query callers that do not carry a SearchInput.
 func defaultGraphSearchInput(ctx context.Context) memory.SearchInput {
+	if scope, subject, project, ok := memory.ReadScopeFromContext(ctx); ok && scope != "" && scope != memory.ScopeProject {
+		return memory.SearchInput{Scope: scope, AgentID: subject, Project: project}
+	}
 	if agent, project, ok := access.FixedScopeFromContext(ctx); ok {
 		return memory.SearchInput{AgentID: agent, Project: project}
 	}
@@ -81,21 +84,23 @@ func graphSearchInstant(in memory.SearchInput) time.Time {
 	return time.Now().UTC()
 }
 
-// appendSearchScopePredicate pushes the search scope into a graph SQL query.
-// In a fixed shared-read context it admits the caller's own rows plus the
-// same-project shareable projection; otherwise it applies the supplied scope.
-func appendSearchScopePredicate(sb *strings.Builder, args []any, alias string, ctx context.Context, in memory.SearchInput, at time.Time) []any {
+// appendProjectVisibility writes the legacy/project visibility clause
+// (own rows in the selected project, or shared same-project knowledge in a
+// fixed shared-read context) prefixed with AND. It always excludes the
+// personal domain.
+func appendProjectVisibility(sb *strings.Builder, args []any, alias string, ctx context.Context, in memory.SearchInput, at time.Time) []any {
 	prefix := ""
 	if alias != "" {
 		prefix = alias + "."
 	}
 	if sharedReadEnabled(ctx, in.Project, in.AgentID, in.IncludeRaw, in.IncludeStale, in.AsOf) {
-		sb.WriteString(" AND " + prefix + "project = ? AND (" + prefix + "agent_id = ? OR ")
+		sb.WriteString(" AND " + prefix + "scope = 'project' AND " + prefix + "project = ? AND (" + prefix + "agent_id = ? OR ")
 		args = append(args, in.Project, in.AgentID)
 		args = appendSharedKnowledgePredicate(ctx, sb, args, alias, in.AgentID, at)
 		sb.WriteString(")")
 		return args
 	}
+	sb.WriteString(" AND " + prefix + "scope = 'project'")
 	if in.Project != "" {
 		sb.WriteString(" AND " + prefix + "project = ?")
 		args = append(args, in.Project)
@@ -107,10 +112,105 @@ func appendSearchScopePredicate(sb *strings.Builder, args []any, alias string, c
 	return args
 }
 
+// appendPersonalVisibility writes the owner-only personal clause.
+func appendPersonalVisibility(sb *strings.Builder, args []any, alias, subject string) []any {
+	prefix := ""
+	if alias != "" {
+		prefix = alias + "."
+	}
+	if subject == "" {
+		sb.WriteString(" 1=0")
+		return args
+	}
+	sb.WriteString(" " + prefix + "scope = 'personal' AND " + prefix + "agent_id = ? AND COALESCE(" + prefix + "project, '') = ''")
+	args = append(args, subject)
+	return args
+}
+
+// appendGlobalGrantPredicate writes the explicit approved-global-grant clause.
+// It joins the original project observation by all bound fields: author,
+// source project, content hash/version, formal 8 types, curated tier, live/
+// expiry, and a current trusted matching-hash approve verification event.
+// Revoked/rejected/stale/untrusted/expired grants never match. applicable
+// project is matched exactly (” is the explicit no-project audience).
+func appendGlobalGrantPredicate(sb *strings.Builder, args []any, alias, subject, applicableProject string, at time.Time) []any {
+	table := alias
+	if table == "" {
+		table = "observations"
+	}
+	prefix := table + "."
+	if subject == "" {
+		sb.WriteString(" 1=0")
+		return args
+	}
+	types := memory.SharedKnowledgeTypes
+	now := at.UTC()
+	sb.WriteString(" EXISTS (SELECT 1 FROM observation_global_grants gg WHERE gg.observation_id = " + prefix + "id" +
+		" AND gg.status = 'approved' AND gg.audience_subject = ? AND gg.applicable_project = ? AND gg.valid_until > ?" +
+		" AND gg.content_hash = COALESCE(" + prefix + "content_hash, '') AND gg.author_id = " + prefix + "agent_id" +
+		" AND gg.source_project = COALESCE(" + prefix + "project, '') AND " + prefix + "scope = 'project'" +
+		" AND " + prefix + "trust_tier = 'curated' AND " + prefix + "obs_type IN (" + placeholders(len(types)) + ")" +
+		" AND " + prefix + "valid_from <= ? AND " + prefix + "invalidated_at IS NULL" +
+		" AND (" + prefix + "valid_until IS NULL OR " + prefix + "valid_until > ?)" +
+		" AND (" + prefix + "expires_at IS NULL OR " + prefix + "expires_at > ?)" +
+		" AND EXISTS (SELECT 1 FROM observation_verifications v WHERE v.observation_id = " + prefix + "id" +
+		" AND v.project = COALESCE(" + prefix + "project, '') AND v.author_id = " + prefix + "agent_id" +
+		" AND v.content_hash = COALESCE(" + prefix + "content_hash, '') AND v.decision = 'approve' AND v.trusted = 1" +
+		" AND v.revision = (SELECT MAX(v2.revision) FROM observation_verifications v2 WHERE v2.observation_id = " + prefix + "id" + ")))")
+	args = append(args, subject, applicableProject, now)
+	for _, t := range types {
+		args = append(args, string(t))
+	}
+	args = append(args, now, now, now)
+	return args
+}
+
+// appendSearchScopePredicate pushes the explicit read scope into search and
+// graph SQL queries. Empty scope keeps legacy project/shared behavior (old
+// clients); explicit personal/global/combined add only their bounded domains.
+func appendSearchScopePredicate(sb *strings.Builder, args []any, alias string, ctx context.Context, in memory.SearchInput, at time.Time) []any {
+	prefix := ""
+	if alias != "" {
+		prefix = alias + "."
+	}
+	scope := in.Scope
+	switch scope {
+	case memory.ScopePersonal:
+		sb.WriteString(" AND (")
+		args = appendPersonalVisibility(sb, args, alias, in.AgentID)
+		sb.WriteString(")")
+		return args
+	case memory.ScopeGlobal:
+		sb.WriteString(" AND (")
+		args = appendGlobalGrantPredicate(sb, args, alias, in.AgentID, in.Project, at)
+		sb.WriteString(")")
+		return args
+	case memory.ScopeCombined:
+		sb.WriteString(" AND ((")
+		args = appendPersonalVisibility(sb, args, alias, in.AgentID)
+		sb.WriteString(")")
+		if in.Project != "" {
+			sb.WriteString(" OR (1=1")
+			args = appendProjectVisibility(sb, args, alias, ctx, in, at)
+			sb.WriteString(")")
+		}
+		sb.WriteString(" OR (")
+		args = appendGlobalGrantPredicate(sb, args, alias, in.AgentID, in.Project, at)
+		sb.WriteString("))")
+		return args
+	default:
+		sb.WriteString(" AND (1=1")
+		args = appendProjectVisibility(sb, args, alias, ctx, in, at)
+		sb.WriteString(")")
+		_ = prefix
+		return args
+	}
+}
+
 // appendContradictionScopePredicate keeps legacy non-fixed contradiction
 // semantics intact while enforcing fixed-scope ownership/sharing in SQL.
 func appendContradictionScopePredicate(sb *strings.Builder, args []any, alias string, ctx context.Context, in memory.SearchInput, at time.Time) []any {
-	if !access.HasFixedScope(ctx) {
+	if !access.HasFixedScope(ctx) && in.Scope == "" {
 		return args
 	}
 	return appendSearchScopePredicate(sb, args, alias, ctx, in, at)
@@ -158,4 +258,24 @@ func appendNeighborSearchPredicate(sb *strings.Builder, args []any, db *dbHandle
 		args = append(args, tag)
 	}
 	return args
+}
+
+// applyReadScopeContext lets legacy helper readers (prewarm/search helpers
+// that do not accept a SearchInput) honor the explicit read scope chosen by a
+// trusted transport handler. Explicit input scope always wins; legacy empty
+// scope without a context marker keeps original project behavior.
+func applyReadScopeContext(ctx context.Context, in memory.SearchInput) memory.SearchInput {
+	if in.Scope != "" {
+		return in
+	}
+	scope, subject, project, ok := memory.ReadScopeFromContext(ctx)
+	if !ok || scope == "" || scope == memory.ScopeProject {
+		return in
+	}
+	in.Scope = scope
+	if subject != "" {
+		in.AgentID = subject
+	}
+	in.Project = project
+	return in
 }

@@ -34,9 +34,10 @@ func writeObservationTx(ctx context.Context, tx *sql.Tx, d *dbHandle, o *memory.
 	// exactly as the memory layer computed it and never inferred here: an empty
 	// value stays NULL, which is also what every pre-0012 row carries, so a
 	// NULL never matches a near-duplicate probe.
-	_, err = tx.ExecContext(ctx, `INSERT INTO observations (`+obsColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	scopeDB := memory.Scope(o.Scope).DBValue()
+	_, err = tx.ExecContext(ctx, `INSERT INTO observations (`+obsColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		o.ID, nullableStr(o.SessionID), o.AgentID, nullableStr(o.Project), o.Title, o.Content, string(o.Type), string(tags), o.Importance,
-		o.AccessCount, nullableTime(o.LastAccessedAt), o.CreatedAt.UTC(), o.ValidFrom.UTC(), nullableTime(o.ValidUntil), nullableTime(o.InvalidatedAt), nullableTime(o.ExpiresAt), nullableStr(o.ContentHash), nullableStr(o.Structured), nullableStr(o.Rationale), encodeVector(o.Embedding), nullableStr(o.EmbeddingModel), nullableTime(o.LastExportedAt), string(o.SourceKind), string(o.TrustTier), string(parents), pinnedInt(o.Pinned), nullableStr(o.TopicKey), nullableStr(o.ContentHashNormalized))
+		o.AccessCount, nullableTime(o.LastAccessedAt), o.CreatedAt.UTC(), o.ValidFrom.UTC(), nullableTime(o.ValidUntil), nullableTime(o.InvalidatedAt), nullableTime(o.ExpiresAt), nullableStr(o.ContentHash), nullableStr(o.Structured), nullableStr(o.Rationale), encodeVector(o.Embedding), nullableStr(o.EmbeddingModel), nullableTime(o.LastExportedAt), string(o.SourceKind), string(o.TrustTier), string(parents), pinnedInt(o.Pinned), nullableStr(o.TopicKey), nullableStr(o.ContentHashNormalized), scopeDB)
 	if err != nil {
 		return fmt.Errorf("storage: insert observation version: %w", err)
 	}
@@ -110,7 +111,7 @@ func sameOwnerIdentity(a, b memory.Observation) bool {
 	if b.TopicKey == "" && len(b.Evidence) == 0 {
 		b.TopicKey = a.TopicKey
 	}
-	return a.ID == b.ID && a.AgentID == b.AgentID && a.Project == b.Project && a.SessionID == b.SessionID && a.Title == b.Title && a.Content == b.Content && a.Type == b.Type && a.CreatedAt.Equal(b.CreatedAt) && a.ValidFrom.Equal(b.ValidFrom) && a.TopicKey == b.TopicKey && a.ContentHash == b.ContentHash && a.Rationale == b.Rationale && a.Structured == b.Structured && a.SourceKind == b.SourceKind && reflect.DeepEqual(coalesceSliceStr(a.Tags), coalesceSliceStr(b.Tags)) && reflect.DeepEqual(coalesceSliceStr(a.DerivedFrom), coalesceSliceStr(b.DerivedFrom))
+	return a.ID == b.ID && a.AgentID == b.AgentID && a.Project == b.Project && a.Scope == b.Scope && a.SessionID == b.SessionID && a.Title == b.Title && a.Content == b.Content && a.Type == b.Type && a.CreatedAt.Equal(b.CreatedAt) && a.ValidFrom.Equal(b.ValidFrom) && a.TopicKey == b.TopicKey && a.ContentHash == b.ContentHash && a.Rationale == b.Rationale && a.Structured == b.Structured && a.SourceKind == b.SourceKind && reflect.DeepEqual(coalesceSliceStr(a.Tags), coalesceSliceStr(b.Tags)) && reflect.DeepEqual(coalesceSliceStr(a.DerivedFrom), coalesceSliceStr(b.DerivedFrom))
 }
 
 func (s *obsStore) restoreWithEvidence(ctx context.Context, input *memory.Observation) (bool, error) {
@@ -179,7 +180,7 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 	}
 	defer func() { _ = tx.Rollback() }()
 	if in.Event != nil {
-		if in.Event.Domain == "" || in.Event.SubjectID == "" || in.Event.ProjectID == "" || in.Event.Key == "" || in.Event.PayloadHash == "" {
+		if in.Event.Domain == "" || in.Event.SubjectID == "" || in.Event.Key == "" || in.Event.PayloadHash == "" || (in.Event.ProjectID == "" && in.Event.Domain != "observation.personal.save") {
 			return nil, fmt.Errorf("storage: invalid observation save event")
 		}
 		if err := lockScopedReceipt(ctx, tx, s.db, in.Event.Domain, in.Event.SubjectID, in.Event.ProjectID, in.Event.Key); err != nil {
@@ -283,7 +284,7 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 			return nil, err
 		}
 	} else {
-		rows, err := tx.QueryContext(ctx, s.db.selectObsSQL()+` WHERE agent_id=? AND COALESCE(project,'')=? AND content_hash=? AND COALESCE(topic_key,'')=? AND invalidated_at IS NULL AND (valid_until IS NULL OR valid_until>?) AND (expires_at IS NULL OR expires_at>?) ORDER BY created_at,id`, o.AgentID, o.Project, o.ContentHash, o.TopicKey, in.Now, in.Now)
+		rows, err := tx.QueryContext(ctx, s.db.selectObsSQL()+` WHERE agent_id=? AND COALESCE(project,'')=? AND scope=? AND content_hash=? AND COALESCE(topic_key,'')=? AND invalidated_at IS NULL AND (valid_until IS NULL OR valid_until>?) AND (expires_at IS NULL OR expires_at>?) ORDER BY created_at,id`, o.AgentID, o.Project, memory.Scope(o.Scope).DBValue(), o.ContentHash, o.TopicKey, in.Now, in.Now)
 		if err != nil {
 			return nil, fmt.Errorf("storage: read dedup candidates: %w", err)
 		}

@@ -14,11 +14,35 @@ import (
 
 func scopedReadWhere(ctx context.Context, in memory.ScopedReadInput) (string, []any, error) {
 	if in.Project == "" || in.AgentID == "" {
-		return "", nil, fmt.Errorf("storage: scoped read needs project and agent: %w", memory.ErrInvalidReadInput)
+		if in.AgentID == "" || (in.Scope != memory.ScopePersonal && in.Scope != memory.ScopeGlobal && in.Scope != memory.ScopeCombined) {
+			return "", nil, fmt.Errorf("storage: scoped read needs project and agent: %w", memory.ErrInvalidReadInput)
+		}
 	}
 	at := in.AsOf
 	if at.IsZero() {
 		at = in.Now
+	}
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	if in.Scope == memory.ScopePersonal || in.Scope == memory.ScopeGlobal || in.Scope == memory.ScopeCombined {
+		var sb strings.Builder
+		args := appendSearchScopePredicate(&sb, nil, "", ctx, memory.SearchInput{
+			AgentID: in.AgentID, Project: in.Project, Scope: in.Scope,
+			IncludeRaw: in.IncludeRaw, IncludeStale: in.IncludeStale, AsOf: in.AsOf,
+		}, at)
+		where := strings.TrimPrefix(sb.String(), " AND ")
+		if !in.IncludeRaw {
+			where += " AND trust_tier != 'raw'"
+		}
+		if !in.IncludeStale && in.Scope != memory.ScopeGlobal {
+			where += ` AND valid_from <= ?
+		 AND (invalidated_at IS NULL OR invalidated_at > ?)
+		 AND (valid_until IS NULL OR valid_until > ?)
+		 AND (expires_at IS NULL OR expires_at > ?)`
+			args = append(args, at.UTC(), at.UTC(), at.UTC(), at.UTC())
+		}
+		return strings.TrimSpace(where), args, nil
 	}
 	var where string
 	var args []any
@@ -31,17 +55,17 @@ func scopedReadWhere(ctx context.Context, in memory.ScopedReadInput) (string, []
 				at = time.Now().UTC()
 			}
 			var sb strings.Builder
-			sb.WriteString("project = ? AND (agent_id = ? OR ")
+			sb.WriteString("project = ? AND scope = 'project' AND (agent_id = ? OR ")
 			args = append(args, in.Project, in.AgentID)
 			args = appendSharedKnowledgePredicate(ctx, &sb, args, "", in.AgentID, at)
 			sb.WriteString(")")
 			where = sb.String()
 		} else {
-			where = "project = ? AND agent_id = ?"
+			where = "project = ? AND scope = 'project' AND agent_id = ?"
 			args = []any{in.Project, in.AgentID}
 		}
 	} else {
-		where = "(project = ? OR project IS NULL OR project = '') AND agent_id = ?"
+		where = "scope = 'project' AND (project = ? OR project IS NULL OR project = '') AND agent_id = ?"
 		args = []any{in.Project, in.AgentID}
 	}
 	if !in.IncludeRaw {

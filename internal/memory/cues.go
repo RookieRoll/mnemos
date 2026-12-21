@@ -95,13 +95,37 @@ func (s *CueService) List(ctx context.Context, agentID, project string) ([]CueCa
 	if agentID == "" {
 		agentID = "default"
 	}
-	return s.store.ListLive(ctx, agentID, project, time.Now().UTC())
+	now := time.Now().UTC()
+	candidates, err := s.store.ListLive(ctx, agentID, project, now)
+	if err != nil {
+		return nil, err
+	}
+	scope, subject, scopedProject, hasScope := ReadScopeFromContext(ctx)
+	if !hasScope || scope == "" || scope == ScopeProject {
+		return candidates, nil
+	}
+	checker, ok := s.store.(ReadVisibilityRechecker)
+	if !ok {
+		return nil, fmt.Errorf("cue: visibility recheck unavailable")
+	}
+	out := candidates[:0]
+	for _, c := range candidates {
+		vis, err := checker.RecheckReadVisible(ctx, c.Observation.ID, scope, subject, scopedProject, false, now)
+		if err != nil {
+			return nil, fmt.Errorf("cue: recheck visibility: %w", err)
+		}
+		if vis {
+			out = append(out, c)
+		}
+	}
+	return out, nil
 }
 
 // CueMatchInput is the action and knowledge scope being checked before execution.
 type CueMatchInput struct {
 	AgentID string
 	Project string
+	Scope   Scope
 	Command string
 	Path    string
 	// Paths lists additional project-relative paths to check in one lookup.
@@ -135,6 +159,9 @@ func (s *CueService) Match(ctx context.Context, in CueMatchInput) ([]CueMatch, e
 	if in.Now.IsZero() {
 		in.Now = time.Now().UTC()
 	}
+	if in.Scope != "" {
+		ctx = WithReadScope(ctx, in.Scope, in.AgentID, in.Project)
+	}
 	candidates, err := s.store.ListLive(ctx, in.AgentID, in.Project, in.Now)
 	if err != nil {
 		return nil, fmt.Errorf("cue: list live candidates: %w", err)
@@ -144,8 +171,28 @@ func (s *CueService) Match(ctx context.Context, in CueMatchInput) ([]CueMatch, e
 		o := candidate.Observation
 		// Recheck after the store read: a source can invalidate a row while
 		// its cue list is being assembled, and test stores may be broader.
-		if o.AgentID != in.AgentID || (o.Project != "" && o.Project != in.Project) || !o.Live(in.Now) || o.ValidFrom.After(in.Now) || o.TrustTier == TrustRaw {
+		if in.Scope == ScopePersonal {
+			if o.Scope != ScopePersonal || o.AgentID != in.AgentID {
+				continue
+			}
+		} else if in.Scope != ScopeGlobal && in.Scope != ScopeCombined {
+			if o.Scope == ScopePersonal || o.AgentID != in.AgentID || (o.Project != "" && o.Project != in.Project) {
+				continue
+			}
+		}
+		if !o.Live(in.Now) || o.ValidFrom.After(in.Now) || o.TrustTier == TrustRaw {
 			continue
+		}
+		if in.Scope != "" {
+			if checker, ok := s.store.(ReadVisibilityRechecker); ok {
+				vis, verr := checker.RecheckReadVisible(ctx, o.ID, in.Scope, in.AgentID, in.Project, false, in.Now)
+				if verr != nil {
+					return nil, fmt.Errorf("cue: recheck visibility: %w", verr)
+				}
+				if !vis {
+					continue
+				}
+			}
 		}
 		var matched []string
 		for _, raw := range candidate.Cues {

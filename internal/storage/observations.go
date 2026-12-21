@@ -39,7 +39,7 @@ const obsColumns = `
 	content_hash, structured, rationale,
 	embedding, embedding_model, last_exported_at,
 	source_kind, trust_tier, derived_from,
-	pinned, topic_key, content_hash_normalized`
+	pinned, topic_key, content_hash_normalized, scope`
 
 func liveObsSQL(alias string) string {
 	prefix := ""
@@ -342,6 +342,7 @@ var _ memory.RetirementStore = (*obsStore)(nil)
 var _ memory.GuardedRetirementStore = (*obsStore)(nil)
 
 func (s *obsStore) Search(ctx context.Context, in memory.SearchInput) ([]memory.SearchResult, error) {
+	in = applyReadScopeContext(ctx, in)
 	limit := in.Limit
 	if limit <= 0 {
 		limit = 20
@@ -508,24 +509,37 @@ func (s *obsStore) ListPinned(ctx context.Context, agentID, project string, limi
 		limit = 50
 	}
 	now := time.Now().UTC()
-	query := s.db.selectObsSQL() + ` WHERE pinned = 1 AND trust_tier != 'raw' AND ` + liveObsSQL("")
+	scope, subject, scopeProject, hasScope := memory.ReadScopeFromContext(ctx)
+	if hasScope && scope != "" && scope != memory.ScopeProject {
+		if subject != "" {
+			agentID = subject
+		}
+		project = scopeProject
+	}
+	var sb strings.Builder
+	sb.WriteString(s.db.selectObsSQL() + ` WHERE pinned = 1 AND trust_tier != 'raw' AND ` + liveObsSQL(""))
 	args := []any{now, now}
-	if agentID != "" {
-		query += ` AND agent_id = ?`
-		args = append(args, agentID)
+	if hasScope && (scope == memory.ScopePersonal || scope == memory.ScopeGlobal || scope == memory.ScopeCombined) {
+		args = appendSearchScopePredicate(&sb, args, "", ctx, memory.SearchInput{AgentID: agentID, Project: project, Scope: scope}, now)
+	} else {
+		sb.WriteString(` AND scope = 'project'`)
+		if agentID != "" {
+			sb.WriteString(` AND agent_id = ?`)
+			args = append(args, agentID)
+		}
+		if project != "" {
+			// Global pins (NULL/empty project) stay visible in every project by
+			// legacy display contract. Ownership belongs to write/read-by-ID paths:
+			// memory.Service uses access.EnforceStored to reject unattributed rows
+			// in fixed scope, so display visibility never grants edit rights.
+			sb.WriteString(` AND (project = ? OR project IS NULL OR project = '')`)
+			args = append(args, project)
+		}
 	}
-	if project != "" {
-		// Global pins (NULL/empty project) stay visible in every project by
-		// legacy display contract. Ownership belongs to write/read-by-ID paths:
-		// memory.Service uses access.EnforceStored to reject unattributed rows
-		// in fixed scope, so display visibility never grants edit rights.
-		query += ` AND (project = ? OR project IS NULL OR project = '')`
-		args = append(args, project)
-	}
-	query += ` ORDER BY importance DESC, created_at ASC LIMIT ?`
+	sb.WriteString(` ORDER BY importance DESC, created_at ASC LIMIT ?`)
 	args = append(args, limit)
 
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.db.QueryContext(ctx, sb.String(), args...)
 	if err != nil {
 		return nil, fmt.Errorf("list pinned: %w", err)
 	}
@@ -749,6 +763,7 @@ func (s *obsStore) ListMissingEmbeddings(ctx context.Context, limit int) ([]memo
 // ponytail: unbounded scoped read; the recall benchmark documents the
 // measured ~10k-row ceiling. Revisit with a LIMIT or an index only if it bites.
 func (s *obsStore) ListEmbeddings(ctx context.Context, in memory.SearchInput) ([]memory.Observation, error) {
+	in = applyReadScopeContext(ctx, in)
 	asOf := in.AsOf
 	if asOf.IsZero() {
 		asOf = time.Now().UTC()
@@ -984,6 +999,7 @@ type obsScanDest struct {
 	pinned                    *int64
 	topicKey                  *sql.NullString
 	normalizedHash            *sql.NullString
+	scope                     *string
 	evidenceJSON              *string
 	verificationJSON          *string
 	verificationLegacy        *int64
@@ -1021,6 +1037,7 @@ func newObsScanDest(o *memory.Observation) obsScanDest {
 		pinned:             new(int64),
 		topicKey:           &sql.NullString{},
 		normalizedHash:     &sql.NullString{},
+		scope:              new(string),
 		evidenceJSON:       new(string),
 		verificationJSON:   new(string),
 		verificationLegacy: new(int64),
@@ -1037,7 +1054,7 @@ func (d obsScanDest) args() []any {
 		d.contentHash, d.structured, d.rationale,
 		d.embedding, d.embeddingModel, d.lastExportedAt,
 		d.sourceKind, d.trustTier, d.derivedFromJSON,
-		d.pinned, d.topicKey, d.normalizedHash, d.evidenceJSON,
+		d.pinned, d.topicKey, d.normalizedHash, d.scope, d.evidenceJSON,
 		d.verificationJSON, d.verificationLegacy,
 	}
 }
@@ -1062,6 +1079,9 @@ func (d obsScanDest) finalise() error {
 	d.o.Pinned = *d.pinned != 0
 	d.o.TopicKey = d.topicKey.String
 	d.o.ContentHashNormalized = d.normalizedHash.String
+	if *d.scope == string(memory.ScopePersonal) {
+		d.o.Scope = memory.ScopePersonal
+	}
 	if err := json.Unmarshal([]byte(*d.evidenceJSON), &d.o.Evidence); err != nil {
 		return fmt.Errorf("storage: decode evidence metadata: %w", err)
 	}

@@ -6,9 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 
+	"fmt"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"strings"
+
 	"github.com/polyxmedia/mnemos/internal/access"
 	"github.com/polyxmedia/mnemos/internal/continuity"
+	"github.com/polyxmedia/mnemos/internal/memory"
 )
 
 // continuityValidationMiddleware keeps SDK-generated strict schemas intact but
@@ -82,6 +86,7 @@ type checkpointArgs struct {
 	ExpectedRevision *int64             `json:"expected_revision"`
 	RequestID        string             `json:"request_id"`
 	Visibility       string             `json:"visibility,omitempty"`
+	Scope            string             `json:"scope,omitempty" jsonschema:"optional explicit scope: personal (owner-only personal checkpoint, no project) or project (requires project); omitted keeps legacy continuity behavior"`
 	Payload          *checkpointPayload `json:"payload,omitempty"`
 }
 
@@ -110,6 +115,24 @@ func (in checkpointArgs) input() continuity.CheckpointInput {
 }
 
 func (s *Server) handleCheckpoint(ctx context.Context, req *mcpsdk.CallToolRequest, in checkpointArgs) (*mcpsdk.CallToolResult, any, error) {
+	scope, err := toolScope(in.Scope)
+	if err != nil {
+		return scopeContinuityError(err)
+	}
+	if scope == memory.ScopePersonal {
+		if req != nil && req.Params != nil {
+			if err := continuity.DecodeJSON(req.Params.Arguments, &in); err != nil {
+				return continuityError(err)
+			}
+		}
+		return s.handlePersonalCheckpoint(ctx, req, in)
+	}
+	if scope != "" && scope != memory.ScopeProject {
+		return scopeContinuityError(fmt.Errorf("%w: scope is not valid for checkpoints", access.ErrDenied))
+	}
+	if scope == memory.ScopeProject && (strings.TrimSpace(in.Project) == "" || in.Project == "*") {
+		return scopeContinuityError(fmt.Errorf("%w: project scope requires an explicit project", access.ErrDenied))
+	}
 	if s.cfg.Continuity == nil {
 		return continuityError(continuity.ErrUnsupported)
 	}
@@ -143,6 +166,24 @@ func (s *Server) handleCheckpoint(ctx context.Context, req *mcpsdk.CallToolReque
 }
 
 func (s *Server) handleResumeContext(ctx context.Context, req *mcpsdk.CallToolRequest, in continuity.ContextInput) (*mcpsdk.CallToolResult, any, error) {
+	scope, err := toolScope(in.Scope)
+	if err != nil {
+		return scopeContinuityError(err)
+	}
+	if scope == memory.ScopePersonal {
+		if req != nil && req.Params != nil {
+			if err := continuity.DecodeJSON(req.Params.Arguments, &in); err != nil {
+				return continuityError(err)
+			}
+		}
+		return s.handlePersonalResumeContext(ctx, req, in)
+	}
+	if scope != "" && scope != memory.ScopeProject {
+		return scopeContinuityError(fmt.Errorf("%w: scope is not valid for resume", access.ErrDenied))
+	}
+	if scope == memory.ScopeProject && (strings.TrimSpace(in.Project) == "" || in.Project == "*") {
+		return scopeContinuityError(fmt.Errorf("%w: project scope requires an explicit project", access.ErrDenied))
+	}
 	if s.cfg.Continuity == nil {
 		return continuityError(continuity.ErrUnsupported)
 	}

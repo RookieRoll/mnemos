@@ -1,0 +1,38 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/polyxmedia/mnemos/internal/memory"
+)
+
+// RecheckReadVisible re-reads one row against the current scope predicate and
+// current persisted grant/verification state. It is the pre-return check for
+// explicit-scope reads so a concurrent revocation or verification change is
+// observed even if a candidate was assembled earlier.
+func (s *obsStore) RecheckReadVisible(ctx context.Context, id string, scope memory.Scope, agentID, project string, includeStale bool, at time.Time) (bool, error) {
+	in := memory.SearchInput{Scope: scope, AgentID: agentID, Project: project, IncludeRaw: false, IncludeStale: includeStale}
+	var sb strings.Builder
+	sb.WriteString("SELECT 1 FROM observations WHERE id = ?")
+	args := []any{id}
+	args = appendSearchScopePredicate(&sb, args, "", ctx, in, at)
+	if !includeStale {
+		t := at.UTC()
+		sb.WriteString(" AND valid_from <= ? AND invalidated_at IS NULL AND (valid_until IS NULL OR valid_until > ?) AND (expires_at IS NULL OR expires_at > ?)")
+		args = append(args, t, t, t)
+	}
+	var one int
+	err := s.db.QueryRowContext(ctx, sb.String(), args...).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("storage: recheck read visibility: %w", err)
+	}
+	return true, nil
+}

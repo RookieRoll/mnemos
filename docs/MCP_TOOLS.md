@@ -17,6 +17,10 @@ The tool descriptions below document the complete `maintenance` profile, includi
 
 Writes that omit `project` (`mnemos_save`, `mnemos_correct`, `mnemos_convention`, `mnemos_touch`, `mnemos_session_start`) land in the project the server was started in, which is the basename of its working directory. Claude Code and Codex start the server in the project root. Pass `"project": "*"` to save a memory that applies to every project. In fixed HTTP identity mode the startup directory is never a default project: operations that accept `project` require a non-empty explicit value (except an existing continuity workspace binding), and tools without a `project` argument may reverse-look up the verified session's bound project.
 
+## Optional scopes (Scope B)
+
+Tool names and original required parameters are unchanged. Read/write/continuity tools accept an optional `scope`; omitting it keeps the legacy project behavior and old clients must not be sent new-scope requirements. `project` requires an explicit non-empty, non-`*` project; `personal` requires a trusted subject confirmed with no project (no `project` value); `global` is read-only and `combined` reads the caller's personal plus current project visibility plus explicitly authorized global grants. `global` cannot be written directly or used to open a session/checkpoint. `mnemos_get_many` keeps its required `project` field for old clients; pass `"project": ""` with `scope: "personal"` for a no-project personal batch. Global publication/approval/revocation use the trusted-host HTTP endpoints (`/v1/global/publications`, `POST /v1/global/publications/{id}/approve`, `POST /v1/global/publications/{id}/revoke`); only the owner's verified, currently valid, 8-type curated formal project record is eligible, approvers cannot self-approve, and replay after revocation never restores access. Personal sessions/checkpoints are owner-only and reject project/workspace fields. Check `/v1/capabilities` `scopes` before using a scope when talking to an older server.
+
 ## Shared session continuity (explicit v1)
 
 Continuity restores reported progress into a new independent session, not a
