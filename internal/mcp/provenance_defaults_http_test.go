@@ -22,7 +22,7 @@ func TestSaveCorrectConventionProvenanceDefaultsNeverShareUnlessBothExplicit(t *
 		wantAuthor bool
 	}
 	combos := []combo{
-		{"only_source_user", "user", "", "user", "skill", false, true},
+		{"only_source_user", "user", "", "user", "raw", false, false},
 		{"only_trust_curated", "", "curated", "agent_inference", "curated", false, true},
 		{"both_omitted", "", "", "agent_inference", "curated", false, true},
 		{"explicit_user_curated", "user", "curated", "user", "curated", true, true},

@@ -163,14 +163,6 @@ func PolarityConflict(a, b string) bool {
 	if na == nb || NormalizeContentForHash(a) == NormalizeContentForHash(b) {
 		return false
 	}
-	// Weak matches (same session + title) may compare bodies that differ
-	// substantially. Once either body contains a negation or an antonym term,
-	// a substantive change is ambiguous and must be preserved for review
-	// rather than folded. This catches equal-count negations, swapped objects
-	// ("启用缓存 禁用日志" vs "禁用缓存 启用日志") and double negations.
-	if hasPolarityLexeme(na) && hasPolarityLexeme(nb) {
-		return true
-	}
 	if negationCount(na) != negationCount(nb) {
 		return true
 	}
@@ -179,7 +171,41 @@ func PolarityConflict(a, b string) bool {
 			return true
 		}
 	}
+	// Both bodies carry polarity/negation clues but no single pair decides the
+	// direction (equal-count negations, swapped objects, double negation):
+	// treat this as an explicit conflict requiring separate records.
+	if hasPolarityLexeme(na) && hasPolarityLexeme(nb) {
+		return true
+	}
 	return false
+}
+
+// PolarityReviewNeeded is the conservative weak-match guard: after a
+// substantive body change, a negation or polarity term on EITHER side keeps
+// both records for review. It catches one-sided cases such as 启用缓存 vs
+// 停用缓存 or 允许访问 vs 驳回访问 where the counterpart term is not in the
+// antonym table.
+func PolarityReviewNeeded(a, b string) bool {
+	if PolarityConflict(a, b) {
+		return true
+	}
+	na, nb := normalizePolarityText(a), normalizePolarityText(b)
+	if na == nb || NormalizeContentForHash(a) == NormalizeContentForHash(b) {
+		return false
+	}
+	return hasPolarityLexeme(na) || hasPolarityLexeme(nb)
+}
+
+// PolarityReasonSuffix distinguishes an explicit opposite-conclusion conflict
+// from a conservative one-sided preservation notice for advisory hints.
+func PolarityReasonSuffix(a, b string) string {
+	if !PolarityReviewNeeded(a, b) {
+		return ""
+	}
+	if PolarityConflict(a, b) {
+		return "_opposite_polarity"
+	}
+	return "_conservative_polarity"
 }
 
 func hasPolarityLexeme(text string) bool {
@@ -208,7 +234,7 @@ var polarityPairs = []polarityPair{
 	{"keep", "remove"}, {"keep", "delete"}, {"retain", "remove"}, {"retain", "delete"},
 	{"include", "exclude"}, {"add", "remove"}, {"increase", "decrease"},
 	{"true", "false"}, {"valid", "invalid"}, {"support", "unsupported"},
-	{"pass", "fail"}, {"start", "stop"}, {"open", "close"}, {"accept", "reject"},
+	{"start", "stop"}, {"open", "close"}, {"accept", "reject"},
 }
 
 // Chinese negation phrases are matched longest-first so overlapping markers

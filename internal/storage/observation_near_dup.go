@@ -142,7 +142,7 @@ func firstNormalizedObs(rows *sql.Rows, content, what string) (*memory.Observati
 	want := memory.NormalizeContentForHash(content)
 	for i := range obs {
 		if memory.NormalizeContentForHash(obs[i].Content) == want &&
-			!memory.PolarityConflict(obs[i].Content, content) {
+			!memory.PolarityReviewNeeded(obs[i].Content, content) {
 			return &obs[i], nil
 		}
 	}
@@ -193,7 +193,7 @@ func nearDupBySessionTitleTx(ctx context.Context, tx *sql.Tx, d *dbHandle, o *me
 	for i := range obs {
 		if slices.Equal(numericTokens(obs[i].Content), numericTokens(o.Content)) &&
 			memory.NearDupCodeContent(obs[i].Content) == codeContent &&
-			!memory.PolarityConflict(obs[i].Content, o.Content) {
+			!memory.PolarityReviewNeeded(obs[i].Content, o.Content) {
 			return &obs[i], nil
 		}
 	}

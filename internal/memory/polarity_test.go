@@ -3,6 +3,7 @@ package memory_test
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -66,21 +67,36 @@ func TestNearDupRejectsNegationAndConclusionReversal(t *testing.T) {
 		}
 		return res
 	}
-	for i, pair := range [][2]string{
-		{"启用 JWT 鉴权", "禁用 JWT 鉴权"},
-		{"Enable feature flags", "Disable feature flags"},
-		{"保留缓存", "移除缓存"},
-		{"启用缓存 禁用日志", "禁用缓存 启用日志"},
-		{"允许读取 拒绝写入", "拒绝读取 允许写入"},
-		{"不得禁用缓存", "不得不禁用缓存"},
-	} {
+	cases := []struct {
+		a, b       string
+		wantSuffix string
+	}{
+		{"启用 JWT 鉴权", "禁用 JWT 鉴权", "_opposite_polarity"},
+		{"Enable feature flags", "Disable feature flags", "_opposite_polarity"},
+		{"保留缓存", "移除缓存", "_opposite_polarity"},
+		{"启用缓存 禁用日志", "禁用缓存 启用日志", "_opposite_polarity"},
+		{"允许读取 拒绝写入", "拒绝读取 允许写入", "_opposite_polarity"},
+		{"不得禁用缓存", "不得不禁用缓存", "_opposite_polarity"},
+		{"启用缓存", "停用缓存", "_conservative_polarity"},
+		{"允许访问", "驳回访问", "_conservative_polarity"},
+	}
+	for i, tc := range cases {
 		now = now.Add(2 * time.Hour)
 		title := "policy " + string(rune('a'+i))
-		first := save(title, pair[0])
+		first := save(title, tc.a)
 		now = now.Add(time.Minute)
-		second := save(title, pair[1])
+		second := save(title, tc.b)
 		if second.NearDup != nil || second.Observation.ID == first.Observation.ID || second.Deduped {
-			t.Fatalf("opposite conclusion %q vs %q folded: second=%+v", pair[0], pair[1], second)
+			t.Fatalf("polarity conflict %q vs %q folded: second=%+v", tc.a, tc.b, second)
+		}
+		reason := ""
+		for _, h := range second.ConflictHints {
+			if h.ID == first.Observation.ID {
+				reason = h.Reason
+			}
+		}
+		if reason == "" || !strings.HasSuffix(reason, tc.wantSuffix) {
+			t.Fatalf("conflict reason=%q want suffix %q for %q vs %q (hints=%+v)", reason, tc.wantSuffix, tc.a, tc.b, second.ConflictHints)
 		}
 	}
 	var rows, nearDups int
@@ -90,7 +106,38 @@ func TestNearDupRejectsNegationAndConclusionReversal(t *testing.T) {
 	if err := db.SQL().QueryRow("SELECT COUNT(*) FROM observation_near_dups").Scan(&nearDups); err != nil {
 		t.Fatal(err)
 	}
-	if rows != 12 || nearDups != 0 {
-		t.Fatalf("rows=%d near_dups=%d want 12/0", rows, nearDups)
+	if rows != 16 || nearDups != 0 {
+		t.Fatalf("rows=%d near_dups=%d want 16/0", rows, nearDups)
+	}
+}
+
+func TestSingleSidedPolarityNeedsReviewWithDistinctReason(t *testing.T) {
+	conservative := [][2]string{
+		{"启用缓存", "停用缓存"},
+		{"允许访问", "驳回访问"},
+	}
+	for _, pair := range conservative {
+		if memory.PolarityConflict(pair[0], pair[1]) {
+			t.Errorf("PolarityConflict(%q, %q)=true, want false for single-sided clue", pair[0], pair[1])
+		}
+		if !memory.PolarityReviewNeeded(pair[0], pair[1]) {
+			t.Errorf("PolarityReviewNeeded(%q, %q)=false, want true", pair[0], pair[1])
+		}
+		if got := memory.PolarityReasonSuffix(pair[0], pair[1]); got != "_conservative_polarity" {
+			t.Errorf("PolarityReasonSuffix(%q, %q)=%q, want _conservative_polarity", pair[0], pair[1], got)
+		}
+	}
+	opposite := [2]string{"启用缓存", "禁用缓存"}
+	if !memory.PolarityConflict(opposite[0], opposite[1]) || !memory.PolarityReviewNeeded(opposite[0], opposite[1]) {
+		t.Fatalf("explicit opposite pair was not detected")
+	}
+	if got := memory.PolarityReasonSuffix(opposite[0], opposite[1]); got != "_opposite_polarity" {
+		t.Fatalf("explicit opposite suffix=%q, want _opposite_polarity", got)
+	}
+	if memory.PolarityReviewNeeded("first pass at the release notes", "第二版 Release notes with unicode café́！") {
+		t.Fatal("ordinary prose rewrite without polarity terms must stay foldable")
+	}
+	if got := memory.PolarityReasonSuffix("first pass at the release notes", "第二版 Release notes with unicode café́！"); got != "" {
+		t.Fatalf("ordinary prose rewrite suffix=%q, want empty", got)
 	}
 }

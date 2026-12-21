@@ -128,7 +128,7 @@ Store an agent-curated observation.
 | `agent_id`, `project`, `session_id` |   | scoping; `project` defaults to the server's project, `"*"` for global |
 | `valid_from`, `valid_until` |   | ISO-8601 fact-time bounds |
 | `source_kind` |   | `user`, `tool`, `agent_inference`, `dream`, `import`; omitted defaults to `agent_inference` (author-private). Same-project cross-Bot sharing requires BOTH `source_kind=user` AND `trust_tier=curated` to be explicitly supplied. |
-| `trust_tier` |   | `raw`, `curated`, `skill`; defaults to `curated` only when omitted as part of the author-private default. Omitting either provenance field keeps the record outside sharing; omitted `source_kind` with explicit `skill` is clamped to `raw`; omitting `trust_tier` with explicit `source_kind=user` stays author-visible (`skill`) but non-shareable; explicit non-`user` sources clamp to `raw`. |
+| `trust_tier` |   | `raw`, `curated`, `skill`; defaults to `curated` only when omitted as part of the author-private default. Omitting either provenance field keeps the record outside sharing; omitted `source_kind` with explicit `skill` is clamped to `raw`; omitting `trust_tier` with explicit `source_kind=user` preserves the real source as `user/raw` (non-shareable; readable by the author with `include_raw`); explicit non-`user` sources clamp to `raw`. |
 | `derived_from` |   | parent observation IDs |
 | `topic_key` |   | optional case-sensitive grouping key, trimmed UTF-8 up to 256 bytes; same topic appends |
 | `replaces_id` |   | explicit expected live same-agent/project target; replacement is atomic |

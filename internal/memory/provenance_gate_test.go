@@ -196,7 +196,7 @@ func TestProvenancePartialDefaultsAreAuthorReadableButNeverShared(t *testing.T) 
 		wantShared       bool
 		wantAuthorSearch bool
 	}{
-		{"only_source_user", memory.SourceUser, "", memory.SourceUser, memory.TrustSkill, false, true},
+		{"only_source_user", memory.SourceUser, "", memory.SourceUser, memory.TrustRaw, false, false},
 		{"only_trust_curated", "", memory.TrustCurated, memory.SourceAgentInference, memory.TrustCurated, false, true},
 		{"both_omitted", "", "", memory.SourceAgentInference, memory.TrustCurated, false, true},
 		{"explicit_user_curated", memory.SourceUser, memory.TrustCurated, memory.SourceUser, memory.TrustCurated, true, true},

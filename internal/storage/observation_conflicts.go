@@ -29,9 +29,10 @@ func listConflictHintsTx(ctx context.Context, tx *sql.Tx, d *dbHandle, o *memory
 	shared := sharedReadEnabled(ctx, o.Project, o.AgentID, false, false, time.Time{})
 	var sb strings.Builder
 	if byTitle {
-		// Same-title fallback is only an advisory index; avoid loading full
-		// bodies, embeddings or evidence when no topic_key was supplied.
-		sb.WriteString(`SELECT id, agent_id, title FROM observations WHERE project = ? AND `)
+		// Same-title fallback is only an advisory index; bound the body prefix
+		// used for polarity hints and never load embeddings or evidence when no
+		// topic_key was supplied.
+		sb.WriteString(`SELECT id, agent_id, title, substr(content, 1, 512) FROM observations WHERE project = ? AND `)
 	} else {
 		sb.WriteString(`SELECT id, agent_id, title, content FROM observations WHERE project = ? AND `)
 	}
@@ -67,11 +68,7 @@ func listConflictHintsTx(ctx context.Context, tx *sql.Tx, d *dbHandle, o *memory
 	for rows.Next() {
 		var c hintRow
 		var err error
-		if byTitle {
-			err = rows.Scan(&c.id, &c.agentID, &c.title)
-		} else {
-			err = rows.Scan(&c.id, &c.agentID, &c.title, &c.content)
-		}
+		err = rows.Scan(&c.id, &c.agentID, &c.title, &c.content)
 		if err != nil {
 			_ = rows.Close()
 			return nil, fmt.Errorf("storage: scan conflict hints: %w", err)
@@ -99,9 +96,7 @@ func listConflictHintsTx(ctx context.Context, tx *sql.Tx, d *dbHandle, o *memory
 		if c.agentID != o.AgentID {
 			reason = "cross_author_" + scope
 		}
-		if !byTitle && memory.PolarityConflict(c.content, o.Content) {
-			reason += "_opposite_polarity"
-		}
+		reason += memory.PolarityReasonSuffix(c.content, o.Content)
 		hints = append(hints, memory.ConflictHint{ID: c.id, AgentID: c.agentID, Title: c.title, Reason: reason})
 	}
 	return hints, nil

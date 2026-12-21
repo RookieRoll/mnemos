@@ -296,7 +296,7 @@ type saveArgs struct {
 	ValidUntil       string             `json:"valid_until,omitempty" jsonschema:"RFC3339 fact-time upper bound"`
 	Rationale        string             `json:"rationale,omitempty" jsonschema:"the WHY — surfaced in prewarm"`
 	SourceKind       string             `json:"source_kind,omitempty" jsonschema:"user|tool|agent_inference|dream|import — omitted defaults to agent_inference (author-private); cross-Bot sharing requires source_kind=user AND trust_tier=curated to be BOTH explicitly set"`
-	TrustTier        string             `json:"trust_tier,omitempty" jsonschema:"raw|curated|skill — both source_kind and trust_tier must be explicit for sharing; explicit non-user source or omitted source_kind with skill is clamped/quarantined; omitted trust_tier stays author-visible but non-shareable"`
+	TrustTier        string             `json:"trust_tier,omitempty" jsonschema:"raw|curated|skill — both source_kind and trust_tier must be explicit for sharing; explicit non-user source or omitted source_kind with skill is clamped/quarantined; explicit user with omitted trust_tier is quarantined to raw and non-shareable"`
 	DerivedFrom      []string           `json:"derived_from,omitempty" jsonschema:"parent observation IDs this memory was derived from"`
 	TopicKey         string             `json:"topic_key,omitempty" jsonschema:"optional exact case-sensitive topic; shared topic appends unless replaces_id is explicit"`
 	ReplacesID       string             `json:"replaces_id,omitempty" jsonschema:"expected live same-scope version to replace atomically"`
@@ -1155,7 +1155,7 @@ type correctArgs struct {
 	Importance     int      `json:"importance,omitempty" jsonschema:"defaults to 8 — corrections matter"`
 	Cues           []string `json:"cues,omitempty" jsonschema:"optional command/path action triggers"`
 	SourceKind     string   `json:"source_kind,omitempty" jsonschema:"user|tool|agent_inference|dream|import — omitted stays author-private; sharing requires both source_kind=user and trust_tier=curated explicit"`
-	TrustTier      string   `json:"trust_tier,omitempty" jsonschema:"raw|curated|skill — only explicit user+curated shares; omitted trust_tier remains author-visible but non-shareable"`
+	TrustTier      string   `json:"trust_tier,omitempty" jsonschema:"raw|curated|skill — only explicit user+curated shares; explicit user with omitted trust_tier is quarantined to raw and non-shareable"`
 }
 
 func (s *Server) handleCorrect(ctx context.Context, req *mcpsdk.CallToolRequest, a correctArgs) (*mcpsdk.CallToolResult, any, error) {
@@ -1209,7 +1209,7 @@ type conventionArgs struct {
 	EventKey   string   `json:"event_key,omitempty" jsonschema:"stable retry key; retries of the same source event store once"`
 	Cues       []string `json:"cues,omitempty" jsonschema:"optional command/path action triggers"`
 	SourceKind string   `json:"source_kind,omitempty" jsonschema:"user|tool|agent_inference|dream|import — omitted stays author-private; sharing requires both source_kind=user and trust_tier=curated explicit"`
-	TrustTier  string   `json:"trust_tier,omitempty" jsonschema:"raw|curated|skill — only explicit user+curated shares; omitted trust_tier remains author-visible but non-shareable"`
+	TrustTier  string   `json:"trust_tier,omitempty" jsonschema:"raw|curated|skill — only explicit user+curated shares; explicit user with omitted trust_tier is quarantined to raw and non-shareable"`
 }
 
 func (s *Server) handleConvention(ctx context.Context, req *mcpsdk.CallToolRequest, a conventionArgs) (*mcpsdk.CallToolResult, any, error) {

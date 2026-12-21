@@ -251,9 +251,10 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (*SaveResult, error) {
 		}
 	case sourceExplicit && !trustExplicit:
 		if sourceKind == SourceUser {
-			// Author-visible (not raw) but deliberately outside the curated
-			// sharing tier because trust_tier was not explicitly provided.
-			trustTier = TrustSkill
+			// Preserve the real source_kind but quarantine the record to raw:
+			// trust_tier was not explicitly provided, so it must not enter the
+			// curated sharing layer or masquerade as a promoted skill.
+			trustTier = TrustRaw
 		} else {
 			trustTier = clampTrustTier(sourceKind, TrustCurated)
 		}
