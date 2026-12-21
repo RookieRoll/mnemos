@@ -985,47 +985,45 @@ type obsScanDest struct {
 	topicKey                  *sql.NullString
 	normalizedHash            *sql.NullString
 	evidenceJSON              *string
-	verificationDecision      *string
-	verificationReviewer      *string
-	verificationContentHash   *string
-	verificationRevision      *int64
-	verificationProject       *string
-	verificationAuthor        *string
-	verificationTrusted       *int64
+	verificationJSON          *string
 	verificationLegacy        *int64
+}
+
+type verificationProjectionJSON struct {
+	Decision    string `json:"decision"`
+	ReviewerID  string `json:"reviewer_id"`
+	ContentHash string `json:"content_hash"`
+	Revision    int    `json:"revision"`
+	Project     string `json:"project"`
+	AuthorID    string `json:"author_id"`
+	Trusted     int    `json:"trusted"`
 }
 
 func newObsScanDest(o *memory.Observation) obsScanDest {
 	return obsScanDest{
-		o:                       o,
-		sessID:                  &sql.NullString{},
-		project:                 &sql.NullString{},
-		contentHash:             &sql.NullString{},
-		structured:              &sql.NullString{},
-		rationale:               &sql.NullString{},
-		embeddingModel:          &sql.NullString{},
-		lastAcc:                 &sql.NullTime{},
-		validUntil:              &sql.NullTime{},
-		invalidatedAt:           &sql.NullTime{},
-		expiresAt:               &sql.NullTime{},
-		lastExportedAt:          &sql.NullTime{},
-		tagsJSON:                new(string),
-		embedding:               new([]byte),
-		sourceKind:              new(string),
-		trustTier:               new(string),
-		derivedFromJSON:         new(string),
-		pinned:                  new(int64),
-		topicKey:                &sql.NullString{},
-		normalizedHash:          &sql.NullString{},
-		evidenceJSON:            new(string),
-		verificationDecision:    new(string),
-		verificationReviewer:    new(string),
-		verificationContentHash: new(string),
-		verificationRevision:    new(int64),
-		verificationProject:     new(string),
-		verificationAuthor:      new(string),
-		verificationTrusted:     new(int64),
-		verificationLegacy:      new(int64),
+		o:                  o,
+		sessID:             &sql.NullString{},
+		project:            &sql.NullString{},
+		contentHash:        &sql.NullString{},
+		structured:         &sql.NullString{},
+		rationale:          &sql.NullString{},
+		embeddingModel:     &sql.NullString{},
+		lastAcc:            &sql.NullTime{},
+		validUntil:         &sql.NullTime{},
+		invalidatedAt:      &sql.NullTime{},
+		expiresAt:          &sql.NullTime{},
+		lastExportedAt:     &sql.NullTime{},
+		tagsJSON:           new(string),
+		embedding:          new([]byte),
+		sourceKind:         new(string),
+		trustTier:          new(string),
+		derivedFromJSON:    new(string),
+		pinned:             new(int64),
+		topicKey:           &sql.NullString{},
+		normalizedHash:     &sql.NullString{},
+		evidenceJSON:       new(string),
+		verificationJSON:   new(string),
+		verificationLegacy: new(int64),
 	}
 }
 
@@ -1040,9 +1038,7 @@ func (d obsScanDest) args() []any {
 		d.embedding, d.embeddingModel, d.lastExportedAt,
 		d.sourceKind, d.trustTier, d.derivedFromJSON,
 		d.pinned, d.topicKey, d.normalizedHash, d.evidenceJSON,
-		d.verificationDecision, d.verificationReviewer, d.verificationContentHash,
-		d.verificationRevision, d.verificationProject, d.verificationAuthor,
-		d.verificationTrusted, d.verificationLegacy,
+		d.verificationJSON, d.verificationLegacy,
 	}
 }
 
@@ -1073,24 +1069,30 @@ func (d obsScanDest) finalise() error {
 		d.o.Evidence = nil
 	}
 	d.o.LegacyBaseline = *d.verificationLegacy != 0
-	if decision := *d.verificationDecision; decision != "" {
-		d.o.VerificationRevision = int(*d.verificationRevision)
-		switch decision {
-		case "approve":
-			if *d.verificationTrusted != 0 && *d.verificationContentHash == d.o.ContentHash &&
-				*d.verificationProject == d.o.Project &&
-				*d.verificationAuthor == d.o.AgentID {
-				d.o.VerificationStatus = memory.VerificationStatusApproved
-				d.o.VerifiedBy = *d.verificationReviewer
-			} else {
-				d.o.VerificationStatus = memory.VerificationStatusStale
+	if raw := *d.verificationJSON; raw != "" {
+		var v verificationProjectionJSON
+		if err := json.Unmarshal([]byte(raw), &v); err != nil {
+			return fmt.Errorf("storage: decode verification projection: %w", err)
+		}
+		if v.Decision != "" {
+			d.o.VerificationRevision = v.Revision
+			switch v.Decision {
+			case "approve":
+				if v.Trusted != 0 && v.ContentHash == d.o.ContentHash &&
+					v.Project == d.o.Project &&
+					v.AuthorID == d.o.AgentID {
+					d.o.VerificationStatus = memory.VerificationStatusApproved
+					d.o.VerifiedBy = v.ReviewerID
+				} else {
+					d.o.VerificationStatus = memory.VerificationStatusStale
+				}
+			case "reject":
+				d.o.VerificationStatus = memory.VerificationStatusRejected
+			case "revoke":
+				d.o.VerificationStatus = memory.VerificationStatusRevoked
+			default:
+				d.o.VerificationStatus = v.Decision
 			}
-		case "reject":
-			d.o.VerificationStatus = memory.VerificationStatusRejected
-		case "revoke":
-			d.o.VerificationStatus = memory.VerificationStatusRevoked
-		default:
-			d.o.VerificationStatus = decision
 		}
 	}
 	return nil

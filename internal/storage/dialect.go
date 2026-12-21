@@ -141,31 +141,33 @@ func (d *dbHandle) evidenceProjection(alias string) string {
 }
 
 func (d *dbHandle) selectObsSQL() string {
-	return "SELECT " + obsColumns + ", " + d.evidenceProjection("observations") + ", " + verificationProjection("observations") + " FROM observations"
+	return "SELECT " + obsColumns + ", " + d.evidenceProjection("observations") + ", " + d.verificationProjection("observations") + " FROM observations"
 }
 
 func (d *dbHandle) observationProjection(alias string) string {
-	return prefixed(alias, obsColumns) + ", " + d.evidenceProjection(alias) + ", " + verificationProjection(alias)
+	return prefixed(alias, obsColumns) + ", " + d.evidenceProjection(alias) + ", " + d.verificationProjection(alias)
 }
 
 // verificationProjection reads the latest append-only verification event and
 // the server-recorded legacy marker for an observation without adding stored
-// columns to observations. The revision unique index makes each event scalar
-// lookup an index seek on both backends.
-func verificationProjection(alias string) string {
+// columns to observations. The event fields are packed into one correlated
+// JSON lookup so each observation performs one index seek on the revision
+// unique index instead of seven equivalent seeks; the decoded fields match
+// the previous scalar projection exactly.
+func (d *dbHandle) verificationProjection(alias string) string {
 	prefix := ""
 	if alias != "" {
 		prefix = alias + "."
 	}
 	id := prefix + "id"
+	var object string
+	if d.isPostgres() {
+		object = "json_build_object('decision', v.decision, 'reviewer_id', v.reviewer_id, 'content_hash', v.content_hash, 'revision', v.revision, 'project', v.project, 'author_id', v.author_id, 'trusted', v.trusted)::text"
+	} else {
+		object = "json_object('decision', v.decision, 'reviewer_id', v.reviewer_id, 'content_hash', v.content_hash, 'revision', v.revision, 'project', v.project, 'author_id', v.author_id, 'trusted', v.trusted)"
+	}
 	return strings.Join([]string{
-		"COALESCE((SELECT v.decision FROM observation_verifications v WHERE v.observation_id = " + id + " ORDER BY v.revision DESC LIMIT 1), '')",
-		"COALESCE((SELECT v.reviewer_id FROM observation_verifications v WHERE v.observation_id = " + id + " ORDER BY v.revision DESC LIMIT 1), '')",
-		"COALESCE((SELECT v.content_hash FROM observation_verifications v WHERE v.observation_id = " + id + " ORDER BY v.revision DESC LIMIT 1), '')",
-		"COALESCE((SELECT v.revision FROM observation_verifications v WHERE v.observation_id = " + id + " ORDER BY v.revision DESC LIMIT 1), 0)",
-		"COALESCE((SELECT v.project FROM observation_verifications v WHERE v.observation_id = " + id + " ORDER BY v.revision DESC LIMIT 1), '')",
-		"COALESCE((SELECT v.author_id FROM observation_verifications v WHERE v.observation_id = " + id + " ORDER BY v.revision DESC LIMIT 1), '')",
-		"COALESCE((SELECT v.trusted FROM observation_verifications v WHERE v.observation_id = " + id + " ORDER BY v.revision DESC LIMIT 1), 0)",
+		"COALESCE((SELECT " + object + " FROM observation_verifications v WHERE v.observation_id = " + id + " ORDER BY v.revision DESC LIMIT 1), '')",
 		"CASE WHEN EXISTS (SELECT 1 FROM observation_verification_legacy b WHERE b.observation_id = " + id + " AND b.project = COALESCE(" + prefix + "project, '') AND b.author_id = " + prefix + "agent_id AND b.content_hash = COALESCE(" + prefix + "content_hash, '')) THEN 1 ELSE 0 END",
 	}, ", ")
 }
