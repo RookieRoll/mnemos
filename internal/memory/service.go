@@ -874,6 +874,8 @@ func (s *Service) SearchOutcome(ctx context.Context, in SearchInput) (SearchOutc
 	// Pull a wider net than the caller asked for so ranking has room to
 	// re-order. This is the cheap part; network/context cost is downstream.
 	in.Limit = limit * 3
+	now := s.clock().UTC()
+	ctx = WithAuthTime(ctx, now)
 
 	// Recall source 1: keyword (FTS5 BM25).
 	raw, err := s.store.Search(ctx, in)
@@ -908,7 +910,6 @@ func (s *Service) SearchOutcome(ctx context.Context, in SearchInput) (SearchOutc
 		return SearchOutcome{Mode: RetrievalFTS}, err
 	}
 
-	now := s.clock().UTC()
 	vectorSignal := false
 	kept := raw[:0] // filter in place: no signal, no result
 	for i := range raw {
@@ -1105,11 +1106,7 @@ func (s *Service) SearchOutcome(ctx context.Context, in SearchInput) (SearchOutc
 		for i := range kept {
 			ids[i] = kept[i].Observation.ID
 		}
-		at := in.AsOf
-		if at.IsZero() {
-			at = s.clock().UTC()
-		}
-		visible, rerr := s.recheckVisible(ctx, ids, in.Scope, in.AgentID, in.Project, in.IncludeRaw, in.IncludeStale, at)
+		visible, rerr := s.recheckVisible(ctx, ids, in.Scope, in.AgentID, in.Project, in.IncludeRaw, in.IncludeStale, in.AsOf, now)
 		if rerr != nil {
 			return SearchOutcome{Mode: mode}, rerr
 		}
@@ -1346,7 +1343,7 @@ func (s *Service) Context(ctx context.Context, in ContextInput) (*ContextBlock, 
 		for i := range results {
 			ids[i] = results[i].Observation.ID
 		}
-		visible, rerr := s.recheckVisible(ctx, ids, in.Scope, in.AgentID, in.Project, false, false, s.clock().UTC())
+		visible, rerr := s.recheckVisible(ctx, ids, in.Scope, in.AgentID, in.Project, false, false, time.Time{}, s.clock().UTC())
 		if rerr != nil {
 			return nil, rerr
 		}

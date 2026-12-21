@@ -102,6 +102,23 @@ func GlobalReadEnabled(ctx context.Context) bool {
 	return v
 }
 
+type authTimeContextKey struct{}
+
+// WithAuthTime records the current authorization instant for a read. It is
+// distinct from SearchInput.AsOf, which only selects the historical validity
+// window of a record: grants, verification revocations and permissions are
+// always evaluated at this current instant.
+func WithAuthTime(ctx context.Context, at time.Time) context.Context {
+	return context.WithValue(ctx, authTimeContextKey{}, at.UTC())
+}
+
+// AuthTimeFromContext returns the current authorization instant attached by a
+// Service read; direct store callers fall back to time.Now().
+func AuthTimeFromContext(ctx context.Context) (time.Time, bool) {
+	t, ok := ctx.Value(authTimeContextKey{}).(time.Time)
+	return t, ok && !t.IsZero()
+}
+
 // resolveScopeActor validates the optional scope and resolves the trusted
 // subject/project for writes. Empty scope keeps legacy project behavior.
 // personal requires no project and a trusted subject; global is not a write
@@ -229,11 +246,21 @@ type ReadVisibilityRechecker interface {
 	RecheckReadVisible(ctx context.Context, id string, scope Scope, agentID, project string, includeRaw, includeStale bool, at time.Time) (bool, error)
 }
 
+// ReadVisibilityRecheckerAt separates the historical validity instant (asOf,
+// zero for a live query) from the current authorization instant (now). Storage
+// implements this so a historical read cannot resurrect a revoked/expired
+// grant or a revoked verification, while an own record expired after asOf stays
+// readable at asOf.
+type ReadVisibilityRecheckerAt interface {
+	RecheckReadVisibleAt(ctx context.Context, id string, scope Scope, agentID, project string, includeRaw, includeStale bool, asOf, now time.Time) (bool, error)
+}
+
 // recheckVisible returns the set of visible IDs for an explicit scope. Legacy
-// empty scope returns nil and leaves the historical path untouched. IncludeRaw
-// and the query instant are forwarded unchanged so initial screening and the
+// empty scope returns nil and leaves the historical path untouched. IncludeRaw,
+// the original historical instant (asOf, may be zero) and the current
+// authorization instant are forwarded unchanged so initial screening and the
 // pre-return recheck apply identical filters.
-func (s *Service) recheckVisible(ctx context.Context, ids []string, scope Scope, agentID, project string, includeRaw, includeStale bool, at time.Time) (map[string]bool, error) {
+func (s *Service) recheckVisible(ctx context.Context, ids []string, scope Scope, agentID, project string, includeRaw, includeStale bool, asOf, now time.Time) (map[string]bool, error) {
 	if scope == "" {
 		return nil, nil
 	}
@@ -241,12 +268,23 @@ func (s *Service) recheckVisible(ctx context.Context, ids []string, scope Scope,
 	if !ok {
 		return nil, fmt.Errorf("memory: visibility recheck unavailable")
 	}
+	atChecker, hasAt := s.store.(ReadVisibilityRecheckerAt)
 	visible := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		if visible[id] {
 			continue
 		}
-		ok, err := checker.RecheckReadVisible(ctx, id, scope, agentID, project, includeRaw, includeStale, at)
+		var ok bool
+		var err error
+		if hasAt {
+			ok, err = atChecker.RecheckReadVisibleAt(ctx, id, scope, agentID, project, includeRaw, includeStale, asOf, now)
+		} else {
+			at := asOf
+			if at.IsZero() {
+				at = now
+			}
+			ok, err = checker.RecheckReadVisible(ctx, id, scope, agentID, project, includeRaw, includeStale, at)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -300,7 +338,7 @@ func (s *Service) GetScoped(ctx context.Context, id string, in ScopedGetInput) (
 	if err != nil {
 		return nil, err
 	}
-	visible, err := s.recheckVisible(ctx, []string{id}, scope, subject, project, false, false, s.clock().UTC())
+	visible, err := s.recheckVisible(ctx, []string{id}, scope, subject, project, false, false, time.Time{}, s.clock().UTC())
 	if err != nil {
 		return nil, err
 	}

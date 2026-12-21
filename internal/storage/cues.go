@@ -26,6 +26,12 @@ func (s *CueStore) RecheckReadVisible(ctx context.Context, id string, scope memo
 	return (&obsStore{db: s.db}).RecheckReadVisible(ctx, id, scope, agentID, project, includeRaw, includeStale, at)
 }
 
+// RecheckReadVisibleAt delegates with separate historical validity and current
+// authorization instants for cue candidates.
+func (s *CueStore) RecheckReadVisibleAt(ctx context.Context, id string, scope memory.Scope, agentID, project string, includeRaw, includeStale bool, asOf, now time.Time) (bool, error) {
+	return (&obsStore{db: s.db}).RecheckReadVisibleAt(ctx, id, scope, agentID, project, includeRaw, includeStale, asOf, now)
+}
+
 // HasBindings reports whether a logical export would omit action cue bindings.
 func (s *CueStore) HasBindings(ctx context.Context) (bool, error) {
 	var found bool

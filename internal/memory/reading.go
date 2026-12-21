@@ -289,11 +289,11 @@ func (s *Service) GetMany(ctx context.Context, in GetManyInput) (*GetManyResult,
 		for id := range byID {
 			ids = append(ids, id)
 		}
-		at := in.AsOf
-		if at.IsZero() {
-			at = s.clock().UTC()
+		now := scope.Now
+		if now.IsZero() {
+			now = s.clock().UTC()
 		}
-		visible, err = s.recheckVisible(ctx, ids, in.Scope, in.AgentID, in.Project, in.IncludeRaw, in.IncludeStale, at)
+		visible, err = s.recheckVisible(ctx, ids, in.Scope, in.AgentID, in.Project, in.IncludeRaw, in.IncludeStale, in.AsOf, now)
 		if err != nil {
 			return nil, err
 		}
@@ -425,11 +425,11 @@ func (s *Service) Neighborhood(ctx context.Context, in NeighborhoodInput) (*Neig
 		for i := range rows {
 			ids[i] = rows[i].ID
 		}
-		at := in.AsOf
-		if at.IsZero() {
-			at = s.clock().UTC()
+		now := scope.Now
+		if now.IsZero() {
+			now = s.clock().UTC()
 		}
-		visible, rerr := s.recheckVisible(ctx, ids, in.Scope, in.AgentID, in.Project, in.IncludeRaw, in.IncludeStale, at)
+		visible, rerr := s.recheckVisible(ctx, ids, in.Scope, in.AgentID, in.Project, in.IncludeRaw, in.IncludeStale, in.AsOf, now)
 		if rerr != nil {
 			return nil, rerr
 		}

@@ -84,6 +84,25 @@ func graphSearchInstant(in memory.SearchInput) time.Time {
 	return time.Now().UTC()
 }
 
+// searchAuthTime is the current authorization instant. Service reads attach
+// it to ctx; direct store callers fall back to wall clock. It is deliberately
+// distinct from in.AsOf (record validity interval only).
+func searchAuthTime(ctx context.Context) time.Time {
+	if at, ok := memory.AuthTimeFromContext(ctx); ok {
+		return at.UTC()
+	}
+	return time.Now().UTC()
+}
+
+// recordValidityInstant returns the historical instant selected by as_of, or
+// the current authorization instant for a live query.
+func recordValidityInstant(asOf, authAt time.Time) time.Time {
+	if !asOf.IsZero() {
+		return asOf.UTC()
+	}
+	return authAt.UTC()
+}
+
 // appendProjectVisibility writes the legacy/project visibility clause
 // (own rows in the selected project, or shared same-project knowledge in a
 // fixed shared-read context) prefixed with AND. It always excludes the
@@ -128,7 +147,7 @@ func appendPersonalVisibility(sb *strings.Builder, args []any, alias, subject st
 // expiry, and a current trusted matching-hash approve verification event.
 // Revoked/rejected/stale/untrusted/expired grants never match. applicable
 // project is matched exactly (” is the explicit no-project audience).
-func appendGlobalGrantPredicate(ctx context.Context, sb *strings.Builder, args []any, alias, subject, applicableProject string, at time.Time) []any {
+func appendGlobalGrantPredicate(ctx context.Context, sb *strings.Builder, args []any, alias, subject, applicableProject string, authAt time.Time) []any {
 	table := alias
 	if table == "" {
 		table = "observations"
@@ -139,7 +158,12 @@ func appendGlobalGrantPredicate(ctx context.Context, sb *strings.Builder, args [
 		return args
 	}
 	types := memory.SharedKnowledgeTypes
-	now := at.UTC()
+	// Grant expiry, row liveness and the latest verification are current
+	// authorization facts: neither as_of nor include_stale may resurrect them.
+	now := authAt.UTC()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
 	sb.WriteString(" EXISTS (SELECT 1 FROM observation_global_grants gg WHERE gg.observation_id = " + prefix + "id" +
 		" AND gg.status = 'approved' AND gg.audience_subject = ? AND gg.applicable_project = ? AND gg.valid_until > ?" +
 		" AND gg.content_hash = COALESCE(" + prefix + "content_hash, '') AND gg.author_id = " + prefix + "agent_id" +
@@ -163,11 +187,15 @@ func appendGlobalGrantPredicate(ctx context.Context, sb *strings.Builder, args [
 // appendSearchScopePredicate pushes the explicit read scope into search and
 // graph SQL queries. Empty scope keeps legacy project/shared behavior (old
 // clients); explicit personal/global/combined add only their bounded domains.
-func appendSearchScopePredicate(sb *strings.Builder, args []any, alias string, ctx context.Context, in memory.SearchInput, at time.Time) []any {
+func appendSearchScopePredicate(sb *strings.Builder, args []any, alias string, ctx context.Context, in memory.SearchInput, authAt time.Time) []any {
 	prefix := ""
 	if alias != "" {
 		prefix = alias + "."
 	}
+	if authAt.IsZero() {
+		authAt = searchAuthTime(ctx)
+	}
+	recordAt := recordValidityInstant(in.AsOf, authAt)
 	scope := in.Scope
 	switch scope {
 	case memory.ScopePersonal:
@@ -177,28 +205,31 @@ func appendSearchScopePredicate(sb *strings.Builder, args []any, alias string, c
 		return args
 	case memory.ScopeGlobal:
 		sb.WriteString(" AND (")
-		args = appendGlobalGrantPredicate(ctx, sb, args, alias, in.AgentID, in.Project, at)
+		args = appendGlobalGrantPredicate(ctx, sb, args, alias, in.AgentID, in.Project, authAt)
 		sb.WriteString(")")
 		return args
 	case memory.ScopeCombined:
 		// Shared-table combined reads contain only project visibility and
 		// approved global grants; personal rows are merged from the dedicated
-		// personal storage by the caller.
+		// personal storage by the caller. Project/shared visibility uses the
+		// record validity instant (and keeps same-project sharing for a live
+		// query even when global publication is disabled); global grants use
+		// the current authorization instant.
 		if in.Project != "" {
 			sb.WriteString(" AND ((1=1")
-			args = appendProjectVisibility(sb, args, alias, ctx, in, at)
+			args = appendProjectVisibility(sb, args, alias, ctx, in, recordAt)
 			sb.WriteString(") OR (")
-			args = appendGlobalGrantPredicate(ctx, sb, args, alias, in.AgentID, in.Project, at)
+			args = appendGlobalGrantPredicate(ctx, sb, args, alias, in.AgentID, in.Project, authAt)
 			sb.WriteString("))")
 			return args
 		}
 		sb.WriteString(" AND (")
-		args = appendGlobalGrantPredicate(ctx, sb, args, alias, in.AgentID, in.Project, at)
+		args = appendGlobalGrantPredicate(ctx, sb, args, alias, in.AgentID, in.Project, authAt)
 		sb.WriteString(")")
 		return args
 	default:
 		sb.WriteString(" AND (1=1")
-		args = appendProjectVisibility(sb, args, alias, ctx, in, at)
+		args = appendProjectVisibility(sb, args, alias, ctx, in, recordAt)
 		sb.WriteString(")")
 		_ = prefix
 		return args

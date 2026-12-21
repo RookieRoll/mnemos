@@ -18,19 +18,17 @@ func scopedReadWhere(ctx context.Context, in memory.ScopedReadInput) (string, []
 			return "", nil, fmt.Errorf("storage: scoped read needs project and agent: %w", memory.ErrInvalidReadInput)
 		}
 	}
-	at := in.AsOf
-	if at.IsZero() {
-		at = in.Now
+	authAt := in.Now
+	if authAt.IsZero() {
+		authAt = searchAuthTime(ctx)
 	}
-	if at.IsZero() {
-		at = time.Now().UTC()
-	}
+	at := recordValidityInstant(in.AsOf, authAt)
 	if in.Scope == memory.ScopePersonal || in.Scope == memory.ScopeGlobal || in.Scope == memory.ScopeCombined {
 		var sb strings.Builder
 		args := appendSearchScopePredicate(&sb, nil, "", ctx, memory.SearchInput{
 			AgentID: in.AgentID, Project: in.Project, Scope: in.Scope,
 			IncludeRaw: in.IncludeRaw, IncludeStale: in.IncludeStale, AsOf: in.AsOf,
-		}, at)
+		}, authAt)
 		where := strings.TrimPrefix(sb.String(), " AND ")
 		if !in.IncludeRaw {
 			where += " AND trust_tier != 'raw'"
@@ -51,9 +49,6 @@ func scopedReadWhere(ctx context.Context, in memory.ScopedReadInput) (string, []
 	// unavailable. Fixed scope treats stored empty attribution as unowned.
 	if access.HasFixedScope(ctx) {
 		if sharedReadEnabled(ctx, in.Project, in.AgentID, in.IncludeRaw, in.IncludeStale, in.AsOf) {
-			if at.IsZero() {
-				at = time.Now().UTC()
-			}
 			var sb strings.Builder
 			sb.WriteString("project = ? AND scope = 'project' AND (agent_id = ? OR ")
 			args = append(args, in.Project, in.AgentID)

@@ -185,7 +185,7 @@ func pgSnippet(title, content string, tokens []string, maxRunes int) string {
 	return s
 }
 
-func (s *obsStore) searchPostgres(ctx context.Context, in memory.SearchInput, limit int, asOf time.Time) ([]memory.SearchResult, error) {
+func (s *obsStore) searchPostgres(ctx context.Context, in memory.SearchInput, limit int, asOf, authAt time.Time) ([]memory.SearchResult, error) {
 	if in.Scope == memory.ScopePersonal {
 		return personalSearch(ctx, s.db, in, limit, asOf)
 	}
@@ -209,7 +209,7 @@ func (s *obsStore) searchPostgres(ctx context.Context, in memory.SearchInput, li
 	predicate, matchArgs := pgSearchPredicate([]string{"o.title", "o.content", "o.tags::text"}, "o.search_vector", tokens, tsq, s.db.trgm)
 	sb.WriteString(`SELECT ` + s.db.observationProjection("o") + `, (` + strings.Join(scoreParts, " + ") + `) AS score, '' AS snip FROM observations o WHERE ` + predicate)
 	args = append(args, matchArgs...)
-	args = appendSearchScopePredicate(&sb, args, "o", ctx, in, asOf)
+	args = appendSearchScopePredicate(&sb, args, "o", ctx, in, authAt)
 	if in.TopicKey != "" {
 		sb.WriteString(` AND o.topic_key = ?`)
 		args = append(args, in.TopicKey)
@@ -237,8 +237,19 @@ func (s *obsStore) searchPostgres(ctx context.Context, in memory.SearchInput, li
 		sb.WriteString(` AND ` + s.db.tagExistsPredicate("o"))
 		args = append(args, tag)
 	}
-	sb.WriteString(` ORDER BY score DESC, o.created_at DESC, o.id LIMIT ?`)
-	args = append(args, limit)
+	if in.Scope == memory.ScopeCombined {
+		// Rank project candidates by the same final comparable lexical score as
+		// personal candidates before LIMIT; ts_rank/BM25 ordering here would
+		// truncate an older strong match before the unified merge.
+		tokens, exact := personalSearchTokens(in.Query)
+		orderExpr, orderArgs := lexicalScoreSQL("o", tokens, exact)
+		sb.WriteString(` ORDER BY (` + orderExpr + `) DESC, o.created_at DESC, o.id ASC LIMIT ?`)
+		args = append(args, orderArgs...)
+		args = append(args, limit)
+	} else {
+		sb.WriteString(` ORDER BY score DESC, o.created_at DESC, o.id LIMIT ?`)
+		args = append(args, limit)
+	}
 
 	rows, err := s.db.QueryContext(ctx, sb.String(), args...)
 	if err != nil {

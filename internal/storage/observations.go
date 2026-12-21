@@ -430,15 +430,13 @@ func (s *obsStore) Search(ctx context.Context, in memory.SearchInput) ([]memory.
 	if limit <= 0 {
 		limit = 20
 	}
-	asOf := in.AsOf
-	if asOf.IsZero() {
-		asOf = time.Now().UTC()
-	}
+	authAt := searchAuthTime(ctx)
+	asOf := recordValidityInstant(in.AsOf, authAt)
 	if strings.TrimSpace(in.Query) == "" {
 		return nil, fmt.Errorf("search: query is required")
 	}
 	if s.db.isPostgres() {
-		return s.searchPostgres(ctx, in, limit, asOf)
+		return s.searchPostgres(ctx, in, limit, asOf, authAt)
 	}
 	if in.Scope == memory.ScopePersonal {
 		return personalSearch(ctx, s.db, in, limit, asOf)
@@ -453,7 +451,7 @@ func (s *obsStore) Search(ctx context.Context, in memory.SearchInput) ([]memory.
 	  JOIN observations o ON o.rowid = observations_fts.rowid
 	 WHERE observations_fts MATCH ?`)
 
-	args = appendSearchScopePredicate(&sb, args, "o", ctx, in, asOf)
+	args = appendSearchScopePredicate(&sb, args, "o", ctx, in, authAt)
 	if in.TopicKey != "" {
 		sb.WriteString(` AND o.topic_key = ?`)
 		args = append(args, in.TopicKey)
@@ -494,7 +492,14 @@ func (s *obsStore) Search(ctx context.Context, in memory.SearchInput) ([]memory.
 		args = append(args, filterArgs...)
 	}
 
-	sb.WriteString(` ORDER BY score, o.created_at DESC, o.id LIMIT ?`)
+	orderBy := ` ORDER BY score, o.created_at DESC, o.id LIMIT ?`
+	if in.Scope == memory.ScopeCombined {
+		tokens, exact := personalSearchTokens(in.Query)
+		scoreExpr, scoreArgs := lexicalScoreSQL("o", tokens, exact)
+		orderBy = ` ORDER BY (` + scoreExpr + `) DESC, o.created_at DESC, o.id ASC LIMIT ?`
+		args = append(args, scoreArgs...)
+	}
+	sb.WriteString(orderBy)
 	args = append(args, limit)
 
 	rows, err := s.db.QueryContext(ctx, sb.String(), args...)
@@ -942,17 +947,15 @@ func (s *obsStore) ListMissingEmbeddings(ctx context.Context, limit int) ([]memo
 // measured ~10k-row ceiling. Revisit with a LIMIT or an index only if it bites.
 func (s *obsStore) ListEmbeddings(ctx context.Context, in memory.SearchInput) ([]memory.Observation, error) {
 	in = applyReadScopeContext(ctx, in)
-	asOf := in.AsOf
-	if asOf.IsZero() {
-		asOf = time.Now().UTC()
-	}
+	authAt := searchAuthTime(ctx)
+	asOf := recordValidityInstant(in.AsOf, authAt)
 	if in.Scope == memory.ScopePersonal {
 		return personalListEmbeddings(ctx, s.db, in, asOf)
 	}
 	var sb strings.Builder
 	sb.WriteString(s.db.selectObsSQL() + ` WHERE embedding IS NOT NULL`)
 	args := []any{}
-	args = appendSearchScopePredicate(&sb, args, "", ctx, in, asOf)
+	args = appendSearchScopePredicate(&sb, args, "", ctx, in, authAt)
 	if in.TopicKey != "" {
 		sb.WriteString(` AND topic_key = ?`)
 		args = append(args, in.TopicKey)
@@ -1040,7 +1043,8 @@ func (s *obsStore) ListNeighborsForSearch(ctx context.Context, ids []string, in 
 	if in.Scope == memory.ScopePersonal {
 		return personalNeighborsForSearch(ctx, s.db, ids, in, perParent)
 	}
-	at := graphSearchInstant(in)
+	authAt := searchAuthTime(ctx)
+	at := recordValidityInstant(in.AsOf, authAt)
 	ph := placeholders(len(ids))
 	var query strings.Builder
 	query.WriteString(`
@@ -1079,7 +1083,7 @@ func (s *obsStore) ListNeighborsForSearch(ctx context.Context, ids []string, in 
 	for _, id := range ids {
 		args = append(args, id)
 	}
-	args = appendSearchScopePredicate(&query, args, "o", ctx, in, at)
+	args = appendSearchScopePredicate(&query, args, "o", ctx, in, authAt)
 	args = appendGraphValidityPredicate(&query, args, "o", in, at)
 	args = appendNeighborSearchPredicate(&query, args, s.db, "o", in)
 	query.WriteString(`
@@ -1164,7 +1168,8 @@ func (s *obsStore) ListContradictorsForSearch(ctx context.Context, ids []string,
 	if in.Scope == memory.ScopePersonal {
 		return personalContradictorsForSearch(ctx, s.db, ids, in)
 	}
-	at := graphSearchInstant(in)
+	authAt := searchAuthTime(ctx)
+	at := recordValidityInstant(in.AsOf, authAt)
 	ph := placeholders(len(ids))
 	var query strings.Builder
 	query.WriteString(`
@@ -1189,7 +1194,7 @@ func (s *obsStore) ListContradictorsForSearch(ctx context.Context, ids []string,
 	for _, id := range ids {
 		args = append(args, id)
 	}
-	args = appendContradictionScopePredicate(&query, args, "o", ctx, in, at)
+	args = appendContradictionScopePredicate(&query, args, "o", ctx, in, authAt)
 	args = appendGraphValidityPredicate(&query, args, "o", in, at)
 	query.WriteString(`
 		 ORDER BY e.candidate_id, e.other_id`)

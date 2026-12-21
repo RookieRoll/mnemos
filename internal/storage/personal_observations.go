@@ -127,6 +127,29 @@ func personalSearchTokens(query string) ([]string, string) {
 	return strings.Fields(exact), exact
 }
 
+// lexicalScoreSQL builds the bound-parameter SQL expression equivalent to
+// personalLexicalScore for prefix-qualified observation columns. SQLite and
+// PostgreSQL use the same expression so a domain can rank its candidates by
+// the final cross-domain comparable score BEFORE applying LIMIT.
+func lexicalScoreSQL(prefix string, tokens []string, exact string) (string, []any) {
+	col := func(name string) string {
+		if prefix == "" {
+			return name
+		}
+		return prefix + "." + name
+	}
+	parts := make([]string, 0, len(tokens)+1)
+	args := make([]any, 0, len(tokens)*3+1)
+	for _, tok := range tokens {
+		pat := "%" + escapeLike(tok) + "%"
+		parts = append(parts, `(CASE WHEN LOWER(`+col("title")+`) LIKE ? ESCAPE '\' THEN 6.0 ELSE 0 END + CASE WHEN LOWER(`+col("content")+`) LIKE ? ESCAPE '\' THEN 2.0 ELSE 0 END + CASE WHEN LOWER(CAST(`+col("tags")+` AS TEXT)) LIKE ? ESCAPE '\' THEN 1.0 ELSE 0 END)`)
+		args = append(args, pat, pat, pat)
+	}
+	parts = append(parts, `CASE WHEN LOWER(TRIM(`+col("title")+`)) = ? THEN 8.0 ELSE 0 END`)
+	args = append(args, exact)
+	return strings.Join(parts, " + "), args
+}
+
 // personalLexicalScore is the shared SQLite/PostgreSQL lexical relevance scale
 // (title 6, body 2, tags 1 per query token, plus an exact-title bonus). It is
 // used for personal ranking and for cross-domain combined ranking so personal
@@ -198,19 +221,10 @@ func personalSearch(ctx context.Context, db *dbHandle, in memory.SearchInput, li
 	}
 	// Rank by relevance BEFORE applying LIMIT; otherwise newer weak matches can
 	// evict an older exact-title row before scoring. The tie-breakers make
-	// repeated calls/limits produce stable prefixes.
-	var scoreParts []string
-	for _, tok := range tokens {
-		pat := "%" + escapeLike(tok) + "%"
-		scoreParts = append(scoreParts, `(CASE WHEN LOWER(po.title) LIKE ? ESCAPE '\' THEN 6.0 ELSE 0 END + CASE WHEN LOWER(po.content) LIKE ? ESCAPE '\' THEN 2.0 ELSE 0 END + CASE WHEN LOWER(CAST(po.tags AS TEXT)) LIKE ? ESCAPE '\' THEN 1.0 ELSE 0 END)`)
-		args = append(args, pat, pat, pat)
-	}
-	scoreExpr := strings.Join(scoreParts, " + ")
-	if scoreExpr == "" {
-		scoreExpr = "0.0"
-	}
-	scoreExpr += ` + CASE WHEN LOWER(TRIM(po.title)) = ? THEN 8.0 ELSE 0 END`
-	args = append(args, exact)
+	// repeated calls/limits produce stable prefixes. The expression is shared
+	// with the unified cross-domain candidate ranking.
+	scoreExpr, scoreArgs := lexicalScoreSQL("po", tokens, exact)
+	args = append(args, scoreArgs...)
 	sb.WriteString(` ORDER BY (` + scoreExpr + `) DESC, po.created_at DESC, po.id ASC LIMIT ?`)
 	args = append(args, limit)
 	rows, err := db.QueryContext(ctx, sb.String(), args...)
@@ -269,8 +283,8 @@ func personalSnippet(content string, tokens []string, maxRunes int) string {
 }
 
 func mergeScopedSearchResults(base, extra []memory.SearchResult, limit int, query string) []memory.SearchResult {
-	if len(extra) == 0 {
-		return base
+	if len(base) == 0 && len(extra) == 0 {
+		return nil
 	}
 	tokens, exact := personalSearchTokens(query)
 	byID := make(map[string]int, len(base))

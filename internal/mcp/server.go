@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"sync"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -73,6 +74,15 @@ type Config struct {
 	// session creation and must derive policy from trusted host state.
 	Access     access.Repository
 	HostPolicy func(context.Context, string) (access.Policy, bool, error)
+	// HostTask is an optional independent trusted callback invoked on every
+	// tools/call and resources/read request after the transport has established
+	// the trusted subject and server-side current task identifier. It receives
+	// only those server-derived values (never request payload fields or
+	// headers) and must return the verified task's project state or an error.
+	// Missing, mismatched, expired, revoked, unknown or cross-task state fails
+	// closed before the handler runs. A task cannot be reused across MCP
+	// connections or after its transport session ends.
+	HostTask func(ctx context.Context, subjectID, taskID string) (access.TrustedTask, error)
 }
 
 // NewServer constructs an MCP server with all Mnemos tools and resources
@@ -226,6 +236,9 @@ func (s *Server) accessPolicyMiddleware(next mcpsdk.MethodHandler) mcpsdk.Method
 		if s.cfg.Memory != nil {
 			ctx = s.cfg.Memory.ReadContext(ctx)
 		}
+		var taskSession *mcpsdk.ServerSession
+		var taskSessionID string
+		var taskSkip bool
 		if s.cfg.Access != nil && (method == "tools/call" || method == "resources/read") {
 			switch req := request.(type) {
 			case *mcpsdk.CallToolRequest:
@@ -234,6 +247,10 @@ func (s *Server) accessPolicyMiddleware(next mcpsdk.MethodHandler) mcpsdk.Method
 					if s.managedSession(req.Session) || req.Params == nil || req.Params.Name != "mnemos_session_start" || s.cfg.HostPolicy == nil {
 						return nil, fmt.Errorf("mcp: trusted bound session required")
 					}
+					// Fresh unmanaged connection provisioning a session: no
+					// bound task state exists yet, so HostTask is not called
+					// and any personal/no-project request stays closed.
+					taskSkip = true
 				} else {
 					if req.Params != nil && req.Params.Name == "mnemos_session_start" {
 						return nil, fmt.Errorf("mcp: connection already owns a session")
@@ -243,6 +260,8 @@ func (s *Server) accessPolicyMiddleware(next mcpsdk.MethodHandler) mcpsdk.Method
 						return nil, fmt.Errorf("mcp: trusted bound session unavailable")
 					}
 					ctx = access.WithEffective(ctx, effective)
+					taskSession = req.Session
+					taskSessionID = sessionID
 				}
 			case *mcpsdk.ReadResourceRequest:
 				sessionID := s.currentSession(req.Session)
@@ -251,10 +270,72 @@ func (s *Server) accessPolicyMiddleware(next mcpsdk.MethodHandler) mcpsdk.Method
 					return nil, fmt.Errorf("mcp: trusted bound session required for resources")
 				}
 				ctx = access.WithEffective(ctx, effective)
+				taskSession = req.Session
+				taskSessionID = sessionID
 			}
+		} else if s.cfg.HostTask != nil && (method == "tools/call" || method == "resources/read") {
+			switch req := request.(type) {
+			case *mcpsdk.CallToolRequest:
+				taskSession = req.Session
+				taskSessionID = s.currentSession(req.Session)
+			case *mcpsdk.ReadResourceRequest:
+				taskSession = req.Session
+				taskSessionID = s.currentSession(req.Session)
+			}
+		}
+		if s.cfg.HostTask != nil && (method == "tools/call" || method == "resources/read") && !taskSkip {
+			subject := s.hostTaskSubject(ctx)
+			taskID := taskSessionID
+			if taskID == "" && s.fixedAgentEnabled() && taskSession != nil {
+				taskID = taskSession.ID()
+			}
+			if subject == "" || taskID == "" {
+				return nil, fmt.Errorf("mcp: trusted task binding required: %w", access.ErrDenied)
+			}
+			task, err := s.cfg.HostTask(ctx, subject, taskID)
+			if err != nil {
+				return nil, fmt.Errorf("mcp: trusted task unavailable: %w", err)
+			}
+			if err := s.validateHostTask(ctx, subject, task); err != nil {
+				return nil, err
+			}
+			ctx = access.WithTrustedTask(ctx, task)
 		}
 		return next(ctx, method, request)
 	}
+}
+
+// hostTaskSubject returns only server-established identity: an effective
+// policy subject wins, else a configured fixed transport identity. Request
+// payload labels are never consulted.
+func (s *Server) hostTaskSubject(ctx context.Context) string {
+	if identity, ok := access.IdentityFromContext(ctx); ok && strings.TrimSpace(identity.SubjectID) != "" {
+		return identity.SubjectID
+	}
+	if s.fixedAgentEnabled() {
+		return s.cfg.FixedAgentID
+	}
+	return ""
+}
+
+// validateHostTask rejects unknown or mismatched task state. Project-bound
+// policy identity requires an explicit bound project equal to the identity;
+// fixed transports may attach explicit bound or explicit no-project tasks,
+// with project match enforced by handlers. Handlers still validate the
+// requested scope against the attached task state.
+func (s *Server) validateHostTask(ctx context.Context, subject string, task access.TrustedTask) error {
+	if strings.TrimSpace(task.SubjectID) != subject {
+		return fmt.Errorf("mcp: trusted task subject mismatch: %w", access.ErrDenied)
+	}
+	if err := access.ValidateTrustedTask(access.WithTrustedTask(ctx, task)); err != nil {
+		return fmt.Errorf("mcp: invalid trusted task state: %w", access.ErrDenied)
+	}
+	if identity, ok := access.IdentityFromContext(ctx); ok {
+		if task.Project != access.TaskProjectExplicitBound || task.ProjectID != identity.ProjectID {
+			return fmt.Errorf("mcp: trusted task project conflicts with policy identity: %w", access.ErrDenied)
+		}
+	}
+	return nil
 }
 
 func (s *Server) provisionHostPolicy(ctx context.Context, connection *mcpsdk.ServerSession, sessionID string) error {
