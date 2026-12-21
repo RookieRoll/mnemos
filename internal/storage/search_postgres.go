@@ -206,21 +206,7 @@ func (s *obsStore) searchPostgres(ctx context.Context, in memory.SearchInput, li
 	predicate, matchArgs := pgSearchPredicate([]string{"o.title", "o.content", "o.tags::text"}, "o.search_vector", tokens, tsq, s.db.trgm)
 	sb.WriteString(`SELECT ` + s.db.observationProjection("o") + `, (` + strings.Join(scoreParts, " + ") + `) AS score, '' AS snip FROM observations o WHERE ` + predicate)
 	args = append(args, matchArgs...)
-	if sharedReadEnabled(ctx, in.Project, in.AgentID, in.IncludeRaw, in.IncludeStale, in.AsOf) {
-		sb.WriteString(` AND o.project = ? AND (o.agent_id = ? OR `)
-		args = append(args, in.Project, in.AgentID)
-		args = appendSharedKnowledgePredicate(ctx, &sb, args, "o", in.AgentID, asOf)
-		sb.WriteString(`)`)
-	} else {
-		if in.AgentID != "" {
-			sb.WriteString(` AND o.agent_id = ?`)
-			args = append(args, in.AgentID)
-		}
-		if in.Project != "" {
-			sb.WriteString(` AND o.project = ?`)
-			args = append(args, in.Project)
-		}
-	}
+	args = appendSearchScopePredicate(&sb, args, "o", ctx, in, asOf)
 	if in.TopicKey != "" {
 		sb.WriteString(` AND o.topic_key = ?`)
 		args = append(args, in.TopicKey)

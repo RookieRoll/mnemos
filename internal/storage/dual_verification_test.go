@@ -917,3 +917,164 @@ func TestDualVerificationSnapshotHistoryRestoreUntrustedAndConflict(t *testing.T
 		}
 	})
 }
+
+func TestDualUnifiedSearchScopePredicatePermissionsOrderAndHistory(t *testing.T) {
+	b := newDualBackend(t)
+	t.Run(b.name(), func(t *testing.T) {
+		ctx := context.Background()
+		db := b.open()
+		clockNow := time.Date(2026, 12, 21, 8, 0, 0, 0, time.UTC)
+		mkSvc := func(strict bool) *memory.Service {
+			return memory.NewService(memory.Config{
+				Store:    db.Observations(),
+				Embedder: dualEmbedder{dim: 4, vec: []float32{1, 0, 0, 0}},
+				Clock:    func() time.Time { return clockNow },
+				Verification: memory.VerificationConfig{
+					Enabled: true, RequireForNewSharing: strict,
+					Reviewers: map[string][]string{"proj": {"reviewer"}, "other": {"reviewer"}},
+				},
+			})
+		}
+		compat := mkSvc(false)
+		strict := mkSvc(true)
+		reviewCtx := access.WithFixedScope(ctx, "reviewer", "proj")
+		sharedB := sharedContext(ctx, "bot-b", "proj")
+		save := func(s *memory.Service, in memory.SaveInput, at time.Time) *memory.Observation {
+			t.Helper()
+			clockNow = at
+			res, err := s.Save(ctx, in)
+			if err != nil {
+				t.Fatalf("save %s: %v", in.Title, err)
+			}
+			return res.Observation
+		}
+		base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+		own := save(compat, memory.SaveInput{AgentID: "bot-b", Project: "proj", Title: "unifiedscope own", Content: "unifiedscope own body", Type: memory.TypePattern, Importance: 6}, base.Add(time.Minute))
+		legacy := save(compat, memory.SaveInput{AgentID: "bot-a", Project: "proj", Title: "unifiedscope legacy", Content: "unifiedscope legacy body", Type: memory.TypeConvention, Importance: 6, SourceKind: memory.SourceUser, TrustTier: memory.TrustCurated}, base.Add(2*time.Minute))
+		approved := save(compat, memory.SaveInput{AgentID: "bot-a", Project: "proj", Title: "unifiedscope approved", Content: "unifiedscope approved body", Type: memory.TypePattern, Importance: 6}, base.Add(3*time.Minute))
+		if _, err := compat.VerifyObservation(reviewCtx, memory.VerifyInput{ObservationID: approved.ID, Project: "proj", Decision: memory.VerificationApprove, EventKey: "scope-approve", ExpectedRevision: 0}); err != nil {
+			t.Fatal(err)
+		}
+		revoked := save(compat, memory.SaveInput{AgentID: "bot-a", Project: "proj", Title: "unifiedscope revoked", Content: "unifiedscope revoked body", Type: memory.TypePattern, Importance: 6}, base.Add(4*time.Minute))
+		revApprove, err := compat.VerifyObservation(reviewCtx, memory.VerifyInput{ObservationID: revoked.ID, Project: "proj", Decision: memory.VerificationApprove, EventKey: "scope-rev-approve", ExpectedRevision: 0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := compat.VerifyObservation(reviewCtx, memory.VerifyInput{ObservationID: revoked.ID, Project: "proj", Decision: memory.VerificationRevoke, EventKey: "scope-rev-revoke", ExpectedRevision: revApprove.Event.Revision}); err != nil {
+			t.Fatal(err)
+		}
+		rejected := save(compat, memory.SaveInput{AgentID: "bot-a", Project: "proj", Title: "unifiedscope rejected", Content: "unifiedscope rejected body", Type: memory.TypeConvention, Importance: 6, SourceKind: memory.SourceUser, TrustTier: memory.TrustCurated}, base.Add(5*time.Minute))
+		if _, err := compat.VerifyObservation(reviewCtx, memory.VerifyInput{ObservationID: rejected.ID, Project: "proj", Decision: memory.VerificationReject, EventKey: "scope-reject", ExpectedRevision: 0}); err != nil {
+			t.Fatal(err)
+		}
+		_ = save(compat, memory.SaveInput{AgentID: "bot-a", Project: "proj", Title: "unifiedscope private", Content: "unifiedscope private body", Type: memory.TypePattern, Importance: 6}, base.Add(6*time.Minute))
+		_ = save(compat, memory.SaveInput{AgentID: "bot-a", Project: "other", Title: "unifiedscope otherproject", Content: "unifiedscope otherproject body", Type: memory.TypeConvention, Importance: 6, SourceKind: memory.SourceUser, TrustTier: memory.TrustCurated}, base.Add(7*time.Minute))
+
+		wantVisible := map[string]string{own.ID: "bot-b", legacy.ID: "bot-a", approved.ID: "bot-a"}
+		searchSet := func(s *memory.Service, c context.Context, q string, limit int) map[string]string {
+			t.Helper()
+			hits, err := s.Search(c, memory.SearchInput{Query: q, Limit: limit})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string]string{}
+			for _, h := range hits {
+				got[h.Observation.ID] = h.Observation.AgentID
+			}
+			return got
+		}
+		for label, s := range map[string]*memory.Service{"compat": compat, "strict": strict} {
+			got := searchSet(s, sharedB, "unifiedscope", 10)
+			if len(got) != len(wantVisible) {
+				t.Fatalf("%s full search ids=%v want %v", label, got, wantVisible)
+			}
+			for id, author := range wantVisible {
+				if got[id] != author {
+					t.Fatalf("%s search id=%s author=%q want %q (all=%v)", label, id, got[id], author, got)
+				}
+			}
+			// LIMIT applies after the unified WHERE predicate; hidden rows do
+			// not consume page slots.
+			page := searchSet(s, sharedB, "unifiedscope", 2)
+			if len(page) != 2 {
+				t.Fatalf("%s paginated search len=%d want 2 (%v)", label, len(page), page)
+			}
+			for id := range page {
+				if _, ok := wantVisible[id]; !ok {
+					t.Fatalf("%s paginated search leaked %s", label, id)
+				}
+			}
+			// Plain fixed scope (no shared marker) remains own-only.
+			plain := searchSet(s, access.WithFixedScope(ctx, "bot-b", "proj"), "unifiedscope", 10)
+			if len(plain) != 1 || plain[own.ID] != "bot-b" {
+				t.Fatalf("%s plain fixed search=%v want own only", label, plain)
+			}
+		}
+		// Context policy for direct storage vector/title reads comes from the
+		// service; use ListEmbeddings through each service via Search is covered,
+		// and direct storage context with policy verifies the shared vector order.
+		for label, strictFlag := range map[string]bool{"compat": false, "strict": true} {
+			vecCtx := memory.WithVerificationPolicy(access.WithSharedProjectRead(access.WithFixedScope(ctx, "bot-b", "proj")), memory.VerificationConfig{Enabled: true, RequireForNewSharing: strictFlag, Reviewers: map[string][]string{"proj": {"reviewer"}}})
+			rows, err := db.Observations().ListEmbeddings(vecCtx, memory.SearchInput{AgentID: "bot-b", Project: "proj"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var gotIDs []string
+			for _, o := range rows {
+				if o.ID == own.ID || o.ID == legacy.ID || o.ID == approved.ID || o.ID == revoked.ID || o.ID == rejected.ID {
+					gotIDs = append(gotIDs, o.ID)
+				}
+			}
+			wantOrder := []string{approved.ID, legacy.ID, own.ID}
+			if len(gotIDs) != len(wantOrder) || gotIDs[0] != wantOrder[0] || gotIDs[1] != wantOrder[1] || gotIDs[2] != wantOrder[2] {
+				t.Fatalf("%s vector order=%v want %v", label, gotIDs, wantOrder)
+			}
+			if len(rows) != 3 {
+				t.Fatalf("%s vector rows=%d want 3", label, len(rows))
+			}
+		}
+
+		// Historical AsOf: shared expansion is disabled for historical reads,
+		// own historical row remains visible and future/invalidated shared rows
+		// do not leak; current reads still see the shared row.
+		clockNow = base.Add(10 * time.Minute)
+		ownHist, err := compat.Save(ctx, memory.SaveInput{AgentID: "bot-b", Project: "proj", Title: "historicalscope own", Content: "historicalscope own body", Type: memory.TypePattern, Importance: 6})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sharedHist, err := compat.Save(ctx, memory.SaveInput{AgentID: "bot-a", Project: "proj", Title: "historicalscope shared", Content: "historicalscope shared body", Type: memory.TypeConvention, Importance: 6, SourceKind: memory.SourceUser, TrustTier: memory.TrustCurated})
+		if err != nil {
+			t.Fatal(err)
+		}
+		clockNow = base.Add(20 * time.Minute)
+		if _, err := db.sql.ExecContext(ctx, `UPDATE observations SET invalidated_at=? WHERE id=?`, base.Add(20*time.Minute), ownHist.Observation.ID); err != nil {
+			t.Fatal(err)
+		}
+		past := base.Add(15 * time.Minute)
+		ftsStrict := memory.NewService(memory.Config{
+			Store: db.Observations(),
+			Verification: memory.VerificationConfig{
+				Enabled: true, RequireForNewSharing: true,
+				Reviewers: map[string][]string{"proj": {"reviewer"}},
+			},
+		})
+		histHits, err := ftsStrict.Search(sharedB, memory.SearchInput{Query: "historicalscope", Limit: 10, AsOf: past})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(histHits) != 1 || histHits[0].Observation.ID != ownHist.Observation.ID || histHits[0].Observation.AgentID != "bot-b" {
+			t.Fatalf("historical AsOf hits=%+v want own historical row only", histHits)
+		}
+		nowHits, err := ftsStrict.Search(sharedB, memory.SearchInput{Query: "historicalscope", Limit: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		nowIDs := map[string]bool{}
+		for _, h := range nowHits {
+			nowIDs[h.Observation.ID] = true
+		}
+		if nowIDs[ownHist.Observation.ID] || !nowIDs[sharedHist.Observation.ID] || len(nowIDs) != 1 {
+			t.Fatalf("current strict hits=%v want shared baseline only", nowIDs)
+		}
+	})
+}
