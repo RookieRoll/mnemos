@@ -19,6 +19,10 @@ func TestPolarityConflictDetection(t *testing.T) {
 		{"Enable feature flags", "Do not enable feature flags"},
 		{"允许访问", "禁止访问"},
 		{"not supported", "supported"},
+		{"启用缓存 禁用日志", "禁用缓存 启用日志"},
+		{"允许读取 拒绝写入", "拒绝读取 允许写入"},
+		{"不得禁用缓存", "不得不禁用缓存"},
+		{"不允许不使用缓存", "不允许使用缓存"},
 	}
 	for _, pair := range conflicts {
 		if !memory.PolarityConflict(pair[0], pair[1]) {
@@ -66,6 +70,9 @@ func TestNearDupRejectsNegationAndConclusionReversal(t *testing.T) {
 		{"启用 JWT 鉴权", "禁用 JWT 鉴权"},
 		{"Enable feature flags", "Disable feature flags"},
 		{"保留缓存", "移除缓存"},
+		{"启用缓存 禁用日志", "禁用缓存 启用日志"},
+		{"允许读取 拒绝写入", "拒绝读取 允许写入"},
+		{"不得禁用缓存", "不得不禁用缓存"},
 	} {
 		now = now.Add(2 * time.Hour)
 		title := "policy " + string(rune('a'+i))
@@ -83,7 +90,7 @@ func TestNearDupRejectsNegationAndConclusionReversal(t *testing.T) {
 	if err := db.SQL().QueryRow("SELECT COUNT(*) FROM observation_near_dups").Scan(&nearDups); err != nil {
 		t.Fatal(err)
 	}
-	if rows != 6 || nearDups != 0 {
-		t.Fatalf("rows=%d near_dups=%d want 6/0", rows, nearDups)
+	if rows != 12 || nearDups != 0 {
+		t.Fatalf("rows=%d near_dups=%d want 12/0", rows, nearDups)
 	}
 }

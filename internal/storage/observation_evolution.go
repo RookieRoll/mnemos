@@ -192,6 +192,24 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 			if err := json.Unmarshal([]byte(resultJSON), &result); err != nil {
 				return nil, fmt.Errorf("storage: decode observation save replay: %w", err)
 			}
+			// Replayed receipts must not re-expose a stale cross-author hint:
+			// the referenced row may since have been demoted, invalidated,
+			// expired or deleted. Same-author hints remain within the caller's
+			// own visibility boundary.
+			if result.Observation != nil && len(result.ConflictHints) > 0 {
+				own := result.Observation.AgentID
+				kept := make([]memory.ConflictHint, 0, len(result.ConflictHints))
+				for _, h := range result.ConflictHints {
+					if h.AgentID == own {
+						kept = append(kept, h)
+					}
+				}
+				if len(kept) == 0 {
+					result.ConflictHints = nil
+				} else {
+					result.ConflictHints = kept
+				}
+			}
 			result.Replayed = true
 			return &result, nil
 		}
@@ -203,11 +221,17 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 	if err := lockObservationDedupScope(ctx, tx, s.db, o.AgentID, o.Project, o.TopicKey); err != nil {
 		return nil, err
 	}
-	// A waiting save sampled Now before it acquired the write/dedup lock. Once
-	// the lock is held, re-sample the same injectable clock so SQL and Go exact,
-	// near-duplicate, expiry and window decisions share the post-lock time, and
-	// bump/provenance/receipt updates cannot move timestamps backwards behind a
-	// prior committer. The observation's own lifecycle fields stay untouched.
+	if in.ReplacesID != "" {
+		if err := lockReplacementTarget(ctx, tx, s.db, in.ReplacesID); err != nil {
+			return nil, err
+		}
+	}
+	// A waiting save sampled Now before it acquired every write/dedup/target
+	// lock. Once all locks are held, re-sample the same injectable clock so SQL
+	// and Go exact, near-duplicate, replacement eligibility, expiry and window
+	// decisions share the post-lock time, and bump/provenance/receipt updates
+	// cannot move timestamps backwards behind a prior committer. The
+	// observation's own lifecycle fields stay untouched.
 	if in.Clock != nil {
 		in.Now = in.Clock().UTC()
 	}
@@ -217,9 +241,6 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 	var nearDupHint string
 	var conflictHints []memory.ConflictHint
 	if in.ReplacesID != "" {
-		if err := lockReplacementTarget(ctx, tx, s.db, in.ReplacesID); err != nil {
-			return nil, err
-		}
 		rows, err := tx.QueryContext(ctx, "SELECT source_id,COALESCE(replacement_hash,'') FROM observation_links WHERE target_id=? AND link_type='supersedes'", in.ReplacesID)
 		if err != nil {
 			return nil, fmt.Errorf("storage: read successor: %w", err)

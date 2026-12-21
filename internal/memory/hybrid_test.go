@@ -130,3 +130,15 @@ func TestFillDefaultsPerField(t *testing.T) {
 		t.Errorf("cos window defaulted to [%v,%v], want [%v,%v]", p.CosLow, p.CosHigh, d.CosLow, d.CosHigh)
 	}
 }
+
+func TestHybridAlphaZeroIsPreserved(t *testing.T) {
+	for _, alpha := range []float64{0, .5, 1} {
+		svc := NewService(Config{Hybrid: HybridParamsWithAlpha(alpha)})
+		if got := svc.HybridAlpha(); got != alpha {
+			t.Fatalf("alpha=%v effective=%v", alpha, got)
+		}
+	}
+	if got := NewService(Config{}).HybridAlpha(); got != 0.5 {
+		t.Fatalf("all-zero HybridParams should select default alpha 0.5, got %v", got)
+	}
+}

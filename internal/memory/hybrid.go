@@ -12,7 +12,9 @@ import "math"
 type HybridParams struct {
 	// Alpha is the keyword weight in the relevance mean (0..1, default 0.5).
 	// 1.0 is pure keyword, 0.0 pure semantic. Unlike the other fields, 0 is
-	// a legal setting here, not an "unset" marker, so it never defaults.
+	// a legal setting here, not an "unset" marker, so it never defaults once
+	// the struct is non-zero; build pure-vector params via HybridParamsWithAlpha(0)
+	// or from DefaultHybridParams() because all-zero HybridParams{} selects defaults.
 	Alpha float64
 	// BM25K is the saturation constant of the keyword transform
 	// n = b/(b+k): a raw BM25 magnitude of k normalises to relevance 0.5.
@@ -34,6 +36,16 @@ const ScoreCeiling = 1.2
 // DefaultHybridParams returns literature-backed defaults.
 func DefaultHybridParams() HybridParams {
 	return HybridParams{Alpha: 0.5, BM25K: 8.0, CosLow: 0.2, CosHigh: 0.8}
+}
+
+// HybridParamsWithAlpha builds a fully-defaulted HybridParams with the given
+// keyword weight. Use this (or start from DefaultHybridParams and overwrite
+// Alpha) when Alpha may be 0 for pure-vector retrieval, because the all-zero
+// HybridParams{} value means "unspecified" and selects the 0.5 default.
+func HybridParamsWithAlpha(alpha float64) HybridParams {
+	p := DefaultHybridParams()
+	p.Alpha = alpha
+	return p
 }
 
 // fillDefaults replaces unset transform parameters with their defaults,

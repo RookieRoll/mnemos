@@ -113,12 +113,82 @@ func TestLowConfidenceThresholdBlocksLowScoreGraphNeighbours(t *testing.T) {
 		t.Fatalf("blocked result missing low-confidence reason: %+v", blocked)
 	}
 
-	// A threshold below the parent score still admits the seed and its neighbour.
-	passing, err := serviceWithThreshold(db, parentScore-0.01).SearchOutcome(ctx, memory.SearchInput{Query: "qxalpha qxbeta qxgamma qxdelta qxepsilon qxzeta qxeta qxtheta qxiota qxkappa", Project: "proj"})
+	// A threshold between the neighbour and parent score admits the seed but
+	// must still filter the low-score graph neighbour in the final pass.
+	if len(probe.Results) < 2 {
+		t.Fatalf("fixture neighbour missing: %+v", probe.Results)
+	}
+	neighbourScore := probe.Results[1].Score
+	if neighbourScore >= parentScore {
+		t.Fatalf("fixture neighbour score %v should be below parent %v", neighbourScore, parentScore)
+	}
+	mid := (neighbourScore + parentScore) / 2
+	passing, err := serviceWithThreshold(db, mid).SearchOutcome(ctx, memory.SearchInput{Query: "qxalpha qxbeta qxgamma qxdelta qxepsilon qxzeta qxeta qxtheta qxiota qxkappa", Project: "proj"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(passing.Results) <= 1 || passing.LowConfidence {
-		t.Fatalf("passing seed should mount neighbour: %+v", passing)
+	if len(passing.Results) != 1 || passing.Results[0].Observation.ID != "lc-parent" || passing.LowConfidence {
+		t.Fatalf("low-score graph neighbour was not filtered after final scoring: %+v", passing)
+	}
+	if len(passing.Results) > 1 || passing.Results[0].ExpandedFrom != "" {
+		t.Fatalf("filtered neighbour still present: %+v", passing.Results)
+	}
+}
+
+func TestLowConfidenceThresholdBlocksContradictionDowngrade(t *testing.T) {
+	ctx := context.Background()
+	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "low-confidence-contradiction.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	now := time.Now().UTC()
+	insert := func(id, title, content string) {
+		t.Helper()
+		o := &memory.Observation{
+			ID: id, AgentID: "bot-a", Project: "proj", Title: title, Content: content,
+			Type: memory.TypeDecision, Importance: 10, CreatedAt: now, ValidFrom: now,
+			SourceKind: memory.SourceUser, TrustTier: memory.TrustCurated,
+		}
+		if err := db.Observations().Insert(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	targetContent := "zqalpha zqbeta zqgamma zqdelta zqepsilon zqzeta zqeta zqtheta zqiota zqkappa zqalpha zqbeta zqgamma zqdelta zqepsilon zqzeta zqeta zqtheta zqiota zqkappa"
+	insert("target", "发布规范", targetContent)
+	for i := 0; i < 20; i++ {
+		insert("noise-"+string(rune('a'+i)), "背景文档", "unrelated background document "+string(rune('a'+i)))
+	}
+	svc := memory.NewService(memory.Config{Store: db.Observations()})
+	query := "zqalpha zqbeta zqgamma zqdelta zqepsilon zqzeta zqeta zqtheta zqiota zqkappa"
+	before, err := svc.SearchOutcome(ctx, memory.SearchInput{Query: query, Project: "proj"})
+	if err != nil || len(before.Results) == 0 {
+		t.Fatalf("baseline search failed: %+v err=%v", before, err)
+	}
+	originalScore := before.Results[0].Score
+	insert("refuter", "相反规范", "completely unrelated refutation text")
+	if err := svc.Link(ctx, "refuter", "target", memory.LinkContradicts); err != nil {
+		t.Fatal(err)
+	}
+	afterLink, err := svc.SearchOutcome(ctx, memory.SearchInput{Query: query, Project: "proj"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var downgraded float64
+	for _, hit := range afterLink.Results {
+		if hit.Observation.ID == "target" {
+			downgraded = hit.Score
+		}
+	}
+	if downgraded <= 0 || downgraded >= originalScore {
+		t.Fatalf("contradiction did not downgrade target: before=%v after=%v", originalScore, downgraded)
+	}
+	mid := (downgraded + originalScore) / 2
+	gated, err := serviceWithThreshold(db, mid).SearchOutcome(ctx, memory.SearchInput{Query: query, Project: "proj"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gated.Results) != 0 || !gated.LowConfidence || gated.LowConfidenceReason != "below_threshold" {
+		t.Fatalf("contradiction-downgraded hit escaped final threshold: %+v", gated)
 	}
 }

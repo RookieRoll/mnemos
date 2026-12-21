@@ -13,8 +13,7 @@ import (
 func memoryServiceConfig(search config.SearchConfig, store memory.Store, embedder memory.Embedder, recorder memory.InjectionRecorder) memory.Config {
 	rank := memory.DefaultRankParams()
 	rank.DecayRate = search.DecayRate
-	hybrid := memory.DefaultHybridParams()
-	hybrid.Alpha = search.HybridAlpha
+	hybrid := memory.HybridParamsWithAlpha(search.HybridAlpha)
 	// File loading validates this duration. A zero-valued SearchConfig used by
 	// an embedded caller keeps the service default rather than disabling it.
 	var nearDupWindow *time.Duration

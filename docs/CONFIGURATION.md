@@ -133,7 +133,7 @@ Omitting a field uses the default shown above. Boolean `false`, empty strings an
 
 | `server.transport` | `stdio` | 服务传输方式：`stdio` 或 `http`。 |
 | `search.near_dup_window` | `24h` | 近重复合并窗口，非负 Go duration；`0s` 关闭近重复合并，精确内容去重保留。所有 CLI、MCP 和 HTTP 保存路径使用同一配置。 |
-| `search.low_confidence_threshold` | `0` | 低置信度拒答门槛（composite score）；`0` 关闭并保持旧行为。启用后最高分低于门槛时 search 返回空 `results` 并附 `low_confidence_reason`；图扩展只挂载已通过门槛的种子。 |
+| `search.low_confidence_threshold` | `0` | 低置信度拒答门槛（composite score）；`0` 关闭并保持旧行为。启用后先在主命中/图扩展种子前过滤，再在图扩展与矛盾降分后的最终评分再次过滤；最终无命中达到门槛时 search 返回空 `results` 并附 `low_confidence_reason`（`below_threshold` 或 `no_results`）。 `hybrid_alpha=0` 表示纯向量模式（三路校准需显式构造参数）。 |
 | `server.http_addr` | `:8080` | HTTP 服务监听地址；仅 HTTP 模式使用。 |
 | `server.api_key` | 空 | HTTP API bearer key；为空时不启用 key 校验。按密钥管理，不要提交到仓库。 |
 | `mcp.profile` | `core` | 启动时固定工具面：`core` 只注册九个常用任务工具；`maintenance` 恢复完整既有 MCP 工具集合。未知值在启动前拒绝。默认值改变是 0.17.0 的 MCP 工具面破坏性变更；需要高级工具的宿主须显式设为 `maintenance` 并重启。 |

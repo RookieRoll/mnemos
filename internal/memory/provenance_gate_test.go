@@ -176,3 +176,78 @@ func TestEventKeyReplayPreservesProvenanceAndRejectsChangedPayload(t *testing.T)
 		t.Fatalf("conflicting replay mutated provenance: %+v err=%v", stored, err)
 	}
 }
+
+func TestProvenancePartialDefaultsAreAuthorReadableButNeverShared(t *testing.T) {
+	ctx := context.Background()
+	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "provenance-combos.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	svc := memory.NewService(memory.Config{Store: db.Observations()})
+	ctxA := access.WithFixedScope(ctx, "bot-a", "proj")
+	ctxB := access.WithSharedProjectRead(access.WithFixedScope(ctx, "bot-b", "proj"))
+	cases := []struct {
+		name             string
+		source           memory.SourceKind
+		trust            memory.TrustTier
+		wantSource       memory.SourceKind
+		wantTrust        memory.TrustTier
+		wantShared       bool
+		wantAuthorSearch bool
+	}{
+		{"only_source_user", memory.SourceUser, "", memory.SourceUser, memory.TrustSkill, false, true},
+		{"only_trust_curated", "", memory.TrustCurated, memory.SourceAgentInference, memory.TrustCurated, false, true},
+		{"both_omitted", "", "", memory.SourceAgentInference, memory.TrustCurated, false, true},
+		{"explicit_user_curated", memory.SourceUser, memory.TrustCurated, memory.SourceUser, memory.TrustCurated, true, true},
+		{"omitted_source_skill", "", memory.TrustSkill, memory.SourceAgentInference, memory.TrustRaw, false, false},
+	}
+	find := func(ctx context.Context, svc *memory.Service, token string, includeRaw bool) map[string]memory.Observation {
+		t.Helper()
+		hits, err := svc.Search(ctx, memory.SearchInput{Query: token, Project: "proj", IncludeRaw: includeRaw, Limit: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]memory.Observation{}
+		for _, h := range hits {
+			out[h.Observation.ID] = h.Observation
+		}
+		return out
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			token := "provcomb" + string(rune('a'+i)) + "token"
+			res, err := svc.Save(ctxA, memory.SaveInput{
+				AgentID: "bot-a", Project: "proj", Title: "combo " + tc.name,
+				Content: token + " provenance combination body", Type: memory.TypeDecision,
+				SourceKind: tc.source, TrustTier: tc.trust,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := res.Observation
+			if got.SourceKind != tc.wantSource || got.TrustTier != tc.wantTrust {
+				t.Fatalf("stored provenance=%s/%s want %s/%s", got.SourceKind, got.TrustTier, tc.wantSource, tc.wantTrust)
+			}
+			if memory.ShareableObservation(*got) != tc.wantShared {
+				t.Fatalf("ShareableObservation=%v want %v (%+v)", memory.ShareableObservation(*got), tc.wantShared, got)
+			}
+			author := find(ctxA, svc, token, false)
+			_, authorFound := author[got.ID]
+			if authorFound != tc.wantAuthorSearch {
+				t.Fatalf("author default search found=%v want %v", authorFound, tc.wantAuthorSearch)
+			}
+			if !authorFound {
+				authorRaw := find(ctxA, svc, token, true)
+				if _, ok := authorRaw[got.ID]; !ok {
+					t.Fatalf("author could not read own raw record with include_raw")
+				}
+			}
+			shared := find(ctxB, svc, token, false)
+			_, sharedFound := shared[got.ID]
+			if sharedFound != tc.wantShared {
+				t.Fatalf("cross-bot shared search found=%v want %v", sharedFound, tc.wantShared)
+			}
+		})
+	}
+}

@@ -97,20 +97,34 @@ var calibrationQueries = []calibrationQuery{
 }
 
 type calibrationModeResult struct {
-	name     string
-	floor    memory.SweepReport
-	positive int
-	negative int
-	posMin   float64
-	posMax   float64
-	posAvg   float64
-	negMin   float64
-	negMax   float64
-	negAvg   float64
-	top1Neg  int
-	queries  int
-	classAgg map[string]memory.SweepReport
-	misses   []string
+	name           string
+	alpha          float64
+	floor          memory.SweepReport
+	positive       int
+	negative       int
+	posMin         float64
+	posMax         float64
+	posAvg         float64
+	negMin         float64
+	negMax         float64
+	negAvg         float64
+	top1Neg        int
+	queries        int
+	positiveTotal  int
+	noAnswerTotal  int
+	positiveBefore int
+	positiveAfter  int
+	noAnswerBefore int
+	noAnswerAfter  int
+	classAgg       map[string]memory.SweepReport
+	misses         []string
+}
+
+func newCalibrationService(db *storage.DB, embedder memory.Embedder, clock func() time.Time, alpha, threshold float64) *memory.Service {
+	return memory.NewService(memory.Config{
+		Store: db.Observations(), Embedder: embedder, Clock: clock,
+		Hybrid: memory.HybridParamsWithAlpha(alpha), LowConfidenceThreshold: threshold,
+	})
 }
 
 func TestLowConfidenceCalibrationFixtureSweepGateReport(t *testing.T) {
@@ -140,17 +154,22 @@ func TestLowConfidenceCalibrationFixtureSweepGateReport(t *testing.T) {
 	}
 
 	modes := []struct {
-		name string
-		svc  *memory.Service
+		name     string
+		alpha    float64
+		useEmbed bool
+		svc      *memory.Service
 	}{
-		{"hybrid", memory.NewService(memory.Config{Store: db.Observations(), Embedder: embedder, Clock: clock, Hybrid: memory.HybridParams{Alpha: 0.5}})},
-		{"keyword-only", memory.NewService(memory.Config{Store: db.Observations(), Clock: clock, Hybrid: memory.HybridParams{Alpha: 1}})},
-		{"vector-only", memory.NewService(memory.Config{Store: db.Observations(), Embedder: embedder, Clock: clock, Hybrid: memory.HybridParams{Alpha: 0}})},
+		{"hybrid", 0.5, true, newCalibrationService(db, embedder, clock, 0.5, 0)},
+		{"keyword-only", 1.0, false, newCalibrationService(db, nil, clock, 1.0, 0)},
+		{"vector-only", 0.0, true, newCalibrationService(db, embedder, clock, 0.0, 0)},
 	}
 
 	results := make([]calibrationModeResult, 0, len(modes))
 	for _, mode := range modes {
-		res := calibrationModeResult{name: mode.name, classAgg: map[string]memory.SweepReport{}}
+		if got := mode.svc.HybridAlpha(); got != mode.alpha {
+			t.Fatalf("%s effective alpha=%v, want %v", mode.name, got, mode.alpha)
+		}
+		res := calibrationModeResult{name: mode.name, alpha: mode.alpha, classAgg: map[string]memory.SweepReport{}}
 		var samples []memory.GateSample
 		classSamples := map[string][]memory.GateSample{}
 		var pos, neg []float64
@@ -161,12 +180,18 @@ func TestLowConfidenceCalibrationFixtureSweepGateReport(t *testing.T) {
 				t.Fatalf("search %s %q: %v", mode.name, cq.query, err)
 			}
 			class := cq.class
-			top1Hit := false
+			if cq.relevantID == "" {
+				res.noAnswerTotal++
+				if len(out) > 0 {
+					res.noAnswerBefore++
+				}
+			} else {
+				res.positiveTotal++
+			}
 			for i, hit := range out {
 				onTopic := cq.relevantID != "" && hit.Observation.ID == cq.relevantID
 				if i == 0 && cq.relevantID == "" {
 					res.top1Neg++
-					top1Hit = true
 				}
 				sample := memory.GateSample{Score: hit.Score, OnTopic: onTopic}
 				samples = append(samples, sample)
@@ -184,11 +209,12 @@ func TestLowConfidenceCalibrationFixtureSweepGateReport(t *testing.T) {
 						found = true
 					}
 				}
-				if !found {
+				if found {
+					res.positiveBefore++
+				} else {
 					res.misses = append(res.misses, cq.class+":"+cq.query)
 				}
 			}
-			_ = top1Hit
 		}
 		res.floor = memory.SweepGate(samples)
 		for class, cs := range classSamples {
@@ -197,6 +223,34 @@ func TestLowConfidenceCalibrationFixtureSweepGateReport(t *testing.T) {
 		res.positive, res.negative = len(pos), len(neg)
 		res.posMin, res.posMax, res.posAvg = scoreStats(pos)
 		res.negMin, res.negMax, res.negAvg = scoreStats(neg)
+
+		// Reference-threshold comparison on the same fixture: before = default
+		// threshold 0 (legacy), after = SweepGate floor. Query-level no-answer
+		// false recall counts any returned hit; positive retention counts the
+		// expected relevant record still present in Top 5.
+		var modeEmbed memory.Embedder
+		if mode.useEmbed {
+			modeEmbed = embedder
+		}
+		gated := newCalibrationService(db, modeEmbed, clock, mode.alpha, res.floor.Floor)
+		for _, cq := range calibrationQueries {
+			out, err := gated.SearchOutcome(ctx, memory.SearchInput{Query: cq.query, Project: "calibration", Limit: 5})
+			if err != nil {
+				t.Fatalf("gated search %s %q: %v", mode.name, cq.query, err)
+			}
+			if cq.relevantID == "" {
+				if len(out.Results) > 0 {
+					res.noAnswerAfter++
+				}
+				continue
+			}
+			for _, hit := range out.Results {
+				if hit.Observation.ID == cq.relevantID {
+					res.positiveAfter++
+					break
+				}
+			}
+		}
 		results = append(results, res)
 	}
 
@@ -264,18 +318,28 @@ func formatCalibrationReport(results []calibrationModeResult) string {
 	var b strings.Builder
 	b.WriteString("# 低置信度检索离线校准报告（确定性夹具）\n\n")
 	b.WriteString("- 夹具规模：中文项目知识 3 题、精确编号/标识符 3 题、无答案问题 3 题；每条查询取 Top 5。\n")
-	b.WriteString("- 方法：确定性 32 维字符 n-gram 哈希向量 + 固定时钟；`SweepGate` 仅作分布与门槛参考，**默认门槛保持 0（关闭）**。\n")
+	b.WriteString("- 方法：确定性 32 维字符 n-gram 哈希向量 + 固定时钟；三路参数由 `HybridParamsWithAlpha` 显式构造并断言生效 Alpha：hybrid=0.5、keyword-only=1.0、vector-only=0.0；`SweepGate` 仅作分布与门槛参考，**默认门槛保持 0（关闭）**。\n")
 	b.WriteString("- 评分口径：composite score contract（上限 1.2）；相关命中为正例，其余命中为负例。\n\n")
-	b.WriteString("| 模式 | 查询数 | 正例/负例 | 正例分数 min/avg/max | 负例分数 min/avg/max | SweepGate floor | penalty | balanced_acc | 未命中 |\n")
-	b.WriteString("|---|---:|---:|---|---|---:|---:|---:|---|\n")
+	b.WriteString("| 模式 | 生效 Alpha | 查询数 | 正例/负例 | 正例分数 min/avg/max | 负例分数 min/avg/max | SweepGate floor | penalty | balanced_acc | 未命中 |\n")
+	b.WriteString("|---|---:|---:|---:|---|---|---:|---:|---:|---|\n")
 	for _, r := range results {
 		misses := "0"
 		if len(r.misses) > 0 {
 			misses = strings.Join(r.misses, "; ")
 		}
-		fmt.Fprintf(&b, "| %s | %d | %d/%d | %.4f / %.4f / %.4f | %.4f / %.4f / %.4f | %.4f | %.2f | %.3f | %s |\n",
-			r.name, r.queries, r.positive, r.negative, r.posMin, r.posAvg, r.posMax,
+		fmt.Fprintf(&b, "| %s | %.4f | %d | %d/%d | %.4f / %.4f / %.4f | %.4f / %.4f / %.4f | %.4f | %.2f | %.3f | %s |\n",
+			r.name, r.alpha, r.queries, r.positive, r.negative, r.posMin, r.posAvg, r.posMax,
 			r.negMin, r.negAvg, r.negMax, r.floor.Floor, r.floor.Penalty, r.floor.BalancedAcc, misses)
+	}
+	b.WriteString("\n## 参考门槛前后对比（阈值 = 各模式 SweepGate floor）\n\n")
+	b.WriteString("口径：无答案误召回率=3 条无答案查询中返回任一结果的查询占比；正例保留率=6 条有答案查询中目标记录仍出现在 Top 5 的查询占比。前=默认门槛 0，后=参考门槛启用后（含图邻居与矛盾降分后的最终过滤）。\n\n")
+	b.WriteString("| 模式 | 生效 Alpha | 参考门槛 | 无答案误召回率(前 → 后) | 正例保留率(前 → 后) |\n")
+	b.WriteString("|---|---:|---:|---|---|\n")
+	for _, r := range results {
+		fmt.Fprintf(&b, "| %s | %.4f | %.4f | %s → %s | %s → %s |\n",
+			r.name, r.alpha, r.floor.Floor,
+			formatRatio(r.noAnswerBefore, r.noAnswerTotal), formatRatio(r.noAnswerAfter, r.noAnswerTotal),
+			formatRatio(r.positiveBefore, r.positiveTotal), formatRatio(r.positiveAfter, r.positiveTotal))
 	}
 	b.WriteString("\n## 分类 SweepGate 分布\n\n")
 	b.WriteString("| 模式 | 类别 | samples | on_topic | floor | penalty | balanced_acc |\n")
@@ -290,10 +354,19 @@ func formatCalibrationReport(results []calibrationModeResult) string {
 	}
 	b.WriteString("\n## 结论与限制\n\n")
 	for _, r := range results {
-		fmt.Fprintf(&b, "- **%s**：Top 1 无答案命中 %d 次；建议阈值参考 floor=%.4f（仅作后续灰度参考，未改默认配置）。\n",
-			r.name, r.top1Neg, r.floor.Floor)
+		fmt.Fprintf(&b, "- **%s**（Alpha=%.4f）：Top 1 无答案命中 %d 次；建议阈值参考 floor=%.4f；参考门槛前后无答案误召回 %s → %s，正例保留 %s → %s（仅作后续灰度参考，未改默认配置）。\n",
+			r.name, r.alpha, r.top1Neg, r.floor.Floor,
+			formatRatio(r.noAnswerBefore, r.noAnswerTotal), formatRatio(r.noAnswerAfter, r.noAnswerTotal),
+			formatRatio(r.positiveBefore, r.positiveTotal), formatRatio(r.positiveAfter, r.positiveTotal))
 	}
 	b.WriteString("- 哈希向量仅用于离线可复现对比，不代表现网 `bge-small-zh-v1.5` 的绝对分数；正式灰度前应在真实语料重跑。\n")
-	b.WriteString("- 图扩展种子门槛 0.45 保持独立，不作为拒答阈值；启用拒答后低于门槛的种子不会挂载图邻居。\n")
+	b.WriteString("- 图扩展种子门槛 0.45 保持独立，不作为拒答阈值；启用拒答后低于门槛的种子不会挂载图邻居，最终评分后的低分邻居/被矛盾降分结果也会再次按拒答门槛过滤。\n")
 	return b.String()
+}
+
+func formatRatio(n, total int) string {
+	if total == 0 {
+		return "0/0 (0.0%)"
+	}
+	return fmt.Sprintf("%d/%d (%.1f%%)", n, total, 100*float64(n)/float64(total))
 }

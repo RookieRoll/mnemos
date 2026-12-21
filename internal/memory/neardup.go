@@ -160,14 +160,34 @@ func resolveNearDupWindow(configured *time.Duration) time.Duration {
 // conclusions.
 func PolarityConflict(a, b string) bool {
 	na, nb := normalizePolarityText(a), normalizePolarityText(b)
-	if na == nb {
+	if na == nb || NormalizeContentForHash(a) == NormalizeContentForHash(b) {
 		return false
+	}
+	// Weak matches (same session + title) may compare bodies that differ
+	// substantially. Once either body contains a negation or an antonym term,
+	// a substantive change is ambiguous and must be preserved for review
+	// rather than folded. This catches equal-count negations, swapped objects
+	// ("启用缓存 禁用日志" vs "禁用缓存 启用日志") and double negations.
+	if hasPolarityLexeme(na) && hasPolarityLexeme(nb) {
+		return true
 	}
 	if negationCount(na) != negationCount(nb) {
 		return true
 	}
 	for _, pair := range polarityPairs {
 		if pairState(na, pair)*pairState(nb, pair) < 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func hasPolarityLexeme(text string) bool {
+	if negationCount(text) > 0 {
+		return true
+	}
+	for _, pair := range polarityPairs {
+		if polarityTermPresent(text, pair.pos) || polarityTermPresent(text, pair.neg) {
 			return true
 		}
 	}

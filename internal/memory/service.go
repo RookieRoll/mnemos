@@ -105,6 +105,9 @@ func NewService(cfg Config) *Service {
 	}
 	hybrid := cfg.Hybrid
 	if hybrid == (HybridParams{}) {
+		// An entirely zero struct means "unspecified". For an explicit pure
+		// vector request (Alpha=0), callers must populate the other fields via
+		// HybridParamsWithAlpha(0) or DefaultHybridParams().
 		hybrid = DefaultHybridParams()
 	}
 	hybrid = hybrid.fillDefaults()
@@ -125,6 +128,12 @@ func NewService(cfg Config) *Service {
 // HybridEnabled reports whether vector search is active.
 func (s *Service) HybridEnabled() bool {
 	return s.embedder != nil && s.embedder.Dimension() > 0
+}
+
+// HybridAlpha reports the effective keyword weight used by this service
+// (0.0 pure semantic, 1.0 pure keyword, default 0.5).
+func (s *Service) HybridAlpha() float64 {
+	return s.hybrid.Alpha
 }
 
 // Save creates a new observation from agent-provided input, or bumps the
@@ -208,29 +217,46 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (*SaveResult, error) {
 
 	sourceKind := in.SourceKind
 	sourceExplicit := sourceKind != ""
+	trustExplicit := in.TrustTier != ""
 	if !sourceExplicit {
 		// No explicit trusted provenance: record the honest agent-inference
-		// source. It remains author-private (not shareable, because cross-Bot
-		// sharing requires SourceUser) while staying in the curated working
-		// tier so the author's normal read/search paths keep working.
+		// source. It remains author-private while staying readable by its
+		// author.
 		sourceKind = SourceAgentInference
 	}
 	if !sourceKind.Valid() {
 		return nil, fmt.Errorf("save: invalid source_kind %q", sourceKind)
 	}
 	trustTier := in.TrustTier
-	if trustTier == "" {
+	if !trustExplicit {
 		trustTier = TrustCurated
 	}
 	if !trustTier.Valid() {
 		return nil, fmt.Errorf("save: invalid trust_tier %q", trustTier)
 	}
-	// Quarantine clamp: an explicitly supplied non-user source is forced to
-	// the raw tier regardless of what the caller asked for. Omitted source
-	// kind is already agent-inference and can never satisfy the shared-read
-	// allowlist.
-	if sourceExplicit {
+	// Cross-Bot sharing requires BOTH provenance fields to be explicitly
+	// supplied with the exact shareable tuple (user, curated). Keep every
+	// partial/omitted combination author-visible where possible, but make it
+	// fail the shared-read predicate (and never allow a non-user/omitted
+	// source to self-promote to skill).
+	switch {
+	case sourceExplicit && trustExplicit:
 		trustTier = clampTrustTier(sourceKind, trustTier)
+	case !sourceExplicit && trustExplicit:
+		// Omitted source_kind is the non-user default. An explicit raw tier
+		// stays raw, curated remains author-visible (source_kind already
+		// prevents sharing), and skill is rejected by the non-user clamp.
+		if trustTier == TrustSkill {
+			trustTier = TrustRaw
+		}
+	case sourceExplicit && !trustExplicit:
+		if sourceKind == SourceUser {
+			// Author-visible (not raw) but deliberately outside the curated
+			// sharing tier because trust_tier was not explicitly provided.
+			trustTier = TrustSkill
+		} else {
+			trustTier = clampTrustTier(sourceKind, TrustCurated)
+		}
 	}
 
 	topic, err := NormalizeTopic(in.TopicKey)
@@ -891,6 +917,27 @@ func (s *Service) SearchOutcome(ctx context.Context, in SearchInput) (SearchOutc
 	}
 
 	sort.SliceStable(kept, func(i, j int) bool { return kept[i].Score > kept[j].Score })
+
+	// Re-apply the confidence gate AFTER graph expansion and contradiction
+	// scoring: a high-scoring seed must not leak a low-scoring graph neighbour,
+	// and a primary hit downgraded below the threshold by a contradiction must
+	// also abstain instead of escaping through the seed-only prefilter.
+	if s.lowConfidenceThreshold > 0 {
+		filtered := kept[:0]
+		for i := range kept {
+			if kept[i].Score >= s.lowConfidenceThreshold {
+				filtered = append(filtered, kept[i])
+			}
+		}
+		if len(filtered) == 0 {
+			reason := "no_results"
+			if len(kept) > 0 {
+				reason = "below_threshold"
+			}
+			return SearchOutcome{Results: []SearchResult{}, Mode: mode, LowConfidence: true, LowConfidenceReason: reason}, nil
+		}
+		kept = filtered
+	}
 
 	if len(kept) > limit {
 		kept = kept[:limit]

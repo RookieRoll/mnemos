@@ -28,7 +28,13 @@ func listConflictHintsTx(ctx context.Context, tx *sql.Tx, d *dbHandle, o *memory
 	}
 	shared := sharedReadEnabled(ctx, o.Project, o.AgentID, false, false, time.Time{})
 	var sb strings.Builder
-	sb.WriteString(d.selectObsSQL() + ` WHERE project = ? AND `)
+	if byTitle {
+		// Same-title fallback is only an advisory index; avoid loading full
+		// bodies, embeddings or evidence when no topic_key was supplied.
+		sb.WriteString(`SELECT id, agent_id, title FROM observations WHERE project = ? AND `)
+	} else {
+		sb.WriteString(`SELECT id, agent_id, title, content FROM observations WHERE project = ? AND `)
+	}
 	args := []any{o.Project}
 	if byTitle {
 		sb.WriteString(`title = ?`)
@@ -56,17 +62,33 @@ func listConflictHintsTx(ctx context.Context, tx *sql.Tx, d *dbHandle, o *memory
 	if err != nil {
 		return nil, fmt.Errorf("storage: list conflict hints: %w", err)
 	}
-	candidates, err := scanObsList(rows)
+	type hintRow struct{ id, agentID, title, content string }
+	candidates := make([]hintRow, 0, conflictHintLimit)
+	for rows.Next() {
+		var c hintRow
+		var err error
+		if byTitle {
+			err = rows.Scan(&c.id, &c.agentID, &c.title)
+		} else {
+			err = rows.Scan(&c.id, &c.agentID, &c.title, &c.content)
+		}
+		if err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("storage: scan conflict hints: %w", err)
+		}
+		candidates = append(candidates, c)
+	}
+	scanErr := rows.Err()
 	closeErr := rows.Close()
-	if err != nil {
-		return nil, fmt.Errorf("storage: scan conflict hints: %w", err)
+	if scanErr != nil {
+		return nil, fmt.Errorf("storage: scan conflict hints: %w", scanErr)
 	}
 	if closeErr != nil {
 		return nil, fmt.Errorf("storage: close conflict hints: %w", closeErr)
 	}
 	hints := make([]memory.ConflictHint, 0, len(candidates))
 	for _, c := range candidates {
-		if c.ID == o.ID {
+		if c.id == o.ID {
 			continue
 		}
 		scope := "same_topic"
@@ -74,13 +96,13 @@ func listConflictHintsTx(ctx context.Context, tx *sql.Tx, d *dbHandle, o *memory
 			scope = "same_title"
 		}
 		reason := "same_author_" + scope
-		if c.AgentID != o.AgentID {
+		if c.agentID != o.AgentID {
 			reason = "cross_author_" + scope
 		}
-		if memory.PolarityConflict(c.Content, o.Content) {
+		if !byTitle && memory.PolarityConflict(c.content, o.Content) {
 			reason += "_opposite_polarity"
 		}
-		hints = append(hints, memory.ConflictHint{ID: c.ID, AgentID: c.AgentID, Title: c.Title, Reason: reason})
+		hints = append(hints, memory.ConflictHint{ID: c.id, AgentID: c.agentID, Title: c.title, Reason: reason})
 	}
 	return hints, nil
 }
