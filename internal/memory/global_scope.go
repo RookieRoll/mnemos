@@ -214,8 +214,30 @@ func (s *Service) ApproveGlobalPublication(ctx context.Context, in GlobalApprova
 	if !s.verification.ReviewerAllowed(g.SourceProject, approver) {
 		return nil, false, fmt.Errorf("memory: approver is not configured for project %q: %w", g.SourceProject, access.ErrDenied)
 	}
-	payloadHash := globalPayloadHash(struct{ ID, Basis, EventKey string }{id, basis, key})
 	now := s.clock().UTC()
+	if g.Status == "pending" {
+		reader, ok := s.store.(UntrackedGetter)
+		if !ok {
+			return nil, false, fmt.Errorf("memory: store does not support untracked observation reads")
+		}
+		o, err := reader.GetUntracked(ctx, g.ObservationID)
+		if err != nil {
+			return nil, false, fmt.Errorf("memory: global publication source unavailable: %w", ErrInvalidEvolutionInput)
+		}
+		if o.Scope == ScopePersonal || o.Project == "" || o.Project == "*" || o.Project != g.SourceProject || o.AgentID != g.AuthorID || o.ContentHash != g.ContentHash {
+			return nil, false, fmt.Errorf("memory: global publication source binding changed: %w", ErrInvalidEvolutionInput)
+		}
+		if !SharedKnowledgeType(o.Type) || o.TrustTier != TrustCurated || !o.Live(now) || o.ValidFrom.After(now) {
+			return nil, false, fmt.Errorf("memory: global publication source is no longer eligible: %w", ErrInvalidEvolutionInput)
+		}
+		if o.VerificationStatus != VerificationStatusApproved || o.VerifiedBy == "" {
+			return nil, false, fmt.Errorf("memory: global publication source verification no longer valid: %w", ErrInvalidEvolutionInput)
+		}
+		if !g.ValidUntil.After(now) {
+			return nil, false, fmt.Errorf("memory: global publication grant expiry has passed: %w", ErrInvalidEvolutionInput)
+		}
+	}
+	payloadHash := globalPayloadHash(struct{ ID, Basis, EventKey string }{id, basis, key})
 	return store.ApproveGlobalPublication(ctx, id, approver, basis, key, payloadHash, now)
 }
 
