@@ -155,8 +155,9 @@ BM25 + importance + recency + access-frequency ranked search.
 | `as_of` |   | ISO-8601, historical query |
 | `topic_key` |   | optional exact case-sensitive topic filter, no ranking boost |
 | `native_cross_project` |   | explicitly include configured-root native notes from other projects |
+| `action_context` |   | optional `{command?, paths?}` for immediate action-cue matching; only a real non-empty command or project-relative paths trigger matching; raw values are never persisted or logged |
 
-Returns `{results: [{id, agent_id, title, type, tags, importance, score, relevance, policy_factor, graph_factor, contradiction_factor, expanded_from, contradicted_by, pinned, snippet, created_at, source_kind, trust_tier, derived_from}], retrieval_mode}`. When `[search].low_confidence_threshold > 0`, primary hits below it are filtered before graph expansion and the gate is applied again after graph expansion/contradiction scoring; if no surviving hit reaches it, `results` is `[]` with optional `low_confidence` / `low_confidence_reason` (`below_threshold` or `no_results`); the default `0` disables gating and adds no field. In fixed HTTP identity mode, default live non-raw searches with an explicit `project` also include other Bots' same-project curated formal knowledge read-only, with the original author in `agent_id`; raw, skill-tier, preference, session-derived, internal and stale records remain private.
+Returns `{results: [{id, agent_id, title, type, tags, importance, score, relevance, policy_factor, graph_factor, contradiction_factor, expanded_from, contradicted_by, pinned, snippet, created_at, source_kind, trust_tier, derived_from}], retrieval_mode}`. When `[search].low_confidence_threshold > 0`, primary hits below it are filtered before graph expansion and the gate is applied again after graph expansion/contradiction scoring; if no surviving hit reaches it, `results` is `[]` with optional `low_confidence` / `low_confidence_reason` (`below_threshold` or `no_results`); the default `0` disables gating and adds no field. When `action_context` is supplied, matching cues for the caller's own current-project live non-raw memories are returned separately as `cues` (at most 3, each `{id, title, reason, reminder?}`), deduplicated by ID against main `results`; cues do not alter `low_confidence`/`results: []` semantics, and the raw action text is never persisted or logged. When `[search].utility_enabled=true`, accepted hits additionally carry an experimental bounded `utility_factor` (`0.95–1.05`); it is applied only after the final confidence gate and never promotes a below-threshold record. In fixed HTTP identity mode, default live non-raw searches with an explicit `project` also include other Bots' same-project curated formal knowledge read-only, with the original author in `agent_id`; raw, skill-tier, preference, session-derived, internal and stale records remain private.
 
 When `[native_memory].enabled` is true, `native_results` is a separate array
 with note ID, project, configured root, modification time, safety risk and a
@@ -312,8 +313,9 @@ Returns `{id, title, pinned, expires_at}`.
 | `project` |   | recommended — enables convention injection |
 | `goal` |   | recommended — improves skill and correction matching |
 | `agent_id` |   | for multi-agent setups |
+| `action_context` |   | optional `{command?, paths?}` for immediate action-cue matching; only a real non-empty command or project-relative paths trigger matching; raw values are never persisted or logged |
 
-Returns `{session_id, started_at, prewarm: {text, token_estimate, section_count, safety_risk}}`. Token budget: ~500 (curated; bloat hurts).
+Returns `{session_id, started_at, prewarm: {text, token_estimate, section_count, safety_risk}}`. Token budget: ~500 (curated; bloat hurts). When `action_context` is supplied, the response also carries `cues` (at most 3 own current-project live non-raw matches, each `{id, title, reason, reminder?}`; empty `[]` when none), without changing session or prewarm semantics; the continuity response carries the same optional `cues` field. Raw action text is never persisted or logged.
 
 ### `mnemos_session_end`
 | Param | Required | Notes |

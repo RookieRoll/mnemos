@@ -58,6 +58,9 @@ type Service struct {
 	// lowConfidenceThreshold abstains when no primary hit reaches it.
 	// Zero disables abstention (default) and preserves legacy search output.
 	lowConfidenceThreshold float64
+	// utilityEnabledFlag gates the experimental bounded utility multiplier.
+	// False (default) keeps legacy ranking untouched.
+	utilityEnabledFlag bool
 }
 
 // Config bundles injected dependencies for the memory service.
@@ -86,6 +89,9 @@ type Config struct {
 	// LowConfidenceThreshold, when > 0, abstains (empty results) if every
 	// primary hit scores below it. Zero keeps legacy behavior.
 	LowConfidenceThreshold float64
+	// UtilityEnabled turns on the experimental bounded utility multiplier.
+	// False (default) preserves legacy ranking and skips utility reads.
+	UtilityEnabled bool
 }
 
 // NewService builds a Service from a Store and ranking params.
@@ -122,6 +128,7 @@ func NewService(cfg Config) *Service {
 		maxContextTokens:       cfg.MaxContextTokens,
 		nearDupWindow:          resolveNearDupWindow(cfg.NearDupWindow),
 		lowConfidenceThreshold: cfg.LowConfidenceThreshold,
+		utilityEnabledFlag:     cfg.UtilityEnabled,
 	}
 }
 
@@ -129,6 +136,10 @@ func NewService(cfg Config) *Service {
 func (s *Service) HybridEnabled() bool {
 	return s.embedder != nil && s.embedder.Dimension() > 0
 }
+
+// UtilityEnabled reports whether the experimental bounded utility multiplier
+// is enabled for this service.
+func (s *Service) UtilityEnabled() bool { return s.utilityEnabled() }
 
 // HybridAlpha reports the effective keyword weight used by this service
 // (0.0 pure semantic, 1.0 pure keyword, default 0.5).
@@ -940,6 +951,11 @@ func (s *Service) SearchOutcome(ctx context.Context, in SearchInput) (SearchOutc
 		kept = filtered
 	}
 
+	// Experimental utility nudge runs only after the final low-confidence
+	// gate and before truncation; threshold decisions above used base scores.
+	if s.utilityEnabled() {
+		kept = s.applyUtility(ctx, kept)
+	}
 	if len(kept) > limit {
 		kept = kept[:limit]
 	}

@@ -27,6 +27,9 @@ func TestDefaultReturnsSaneValues(t *testing.T) {
 	if d.Search.HybridAlpha != 0.5 {
 		t.Errorf("HybridAlpha: want 0.5, got %v", d.Search.HybridAlpha)
 	}
+	if d.Search.UtilityEnabled {
+		t.Error("UtilityEnabled must default to false")
+	}
 	if d.Search.PrewarmMaxTokens != 500 || d.Diagnostics.Workspaces.MaxRoots != 1000 || d.Diagnostics.Workspaces.MaxCandidates != 200 || d.Diagnostics.Workspaces.Timeout != "10s" {
 		t.Errorf("unexpected operational defaults: search=%+v diagnostics=%+v", d.Search, d.Diagnostics)
 	}

@@ -41,6 +41,7 @@ func newHTTPTitleIndexEnv(t *testing.T) *httpTestEnv {
 		base: mcp.Config{
 			Flow: flow, Name: "mnemos", Profile: "maintenance", Version: "test-http",
 			Memory: mem, Sessions: sessions, Skills: skl, Touches: db.Touches(), Prewarm: pw,
+			Cues:   memory.NewCueService(memory.CueConfig{Store: db.Cues()}),
 			Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		},
 	}

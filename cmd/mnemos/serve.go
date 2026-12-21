@@ -270,6 +270,7 @@ func runServeWithHost(ctx context.Context, args []string, hostSession func(*http
 			Skills:     skl,
 			Touches:    db.Touches(),
 			Prewarm:    pw,
+			Cues:       memory.NewCueService(memory.CueConfig{Store: db.Cues()}),
 			Rumination: rum,
 			Logger:     logger,
 		}
@@ -336,6 +337,7 @@ func runServeWithHost(ctx context.Context, args []string, hostSession func(*http
 		Skills:         skl,
 		Touches:        db.Touches(),
 		Prewarm:        pw,
+		Cues:           memory.NewCueService(memory.CueConfig{Store: db.Cues()}),
 		Rumination:     rum,
 		Logger:         logger,
 		DefaultProject: serverProject(),

@@ -64,6 +64,9 @@ type SearchConfig struct {
 	// retrieval score falls below this composite-score floor. Zero disables
 	// abstention and preserves legacy behavior.
 	LowConfidenceThreshold float64 `toml:"low_confidence_threshold"`
+	// UtilityEnabled opts into the experimental bounded utility multiplier
+	// on same-relevance search hits. False keeps legacy ranking untouched.
+	UtilityEnabled bool `toml:"utility_enabled"`
 }
 
 // RetrievalConfig selects the automatic memory delivery mode.

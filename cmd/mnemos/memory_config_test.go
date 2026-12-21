@@ -84,6 +84,28 @@ func TestLoadDepsUsesConfiguredRanking(t *testing.T) {
 	}
 }
 
+func TestUtilityConfigDefaultOffAndWired(t *testing.T) {
+	search := config.Default().Search
+	if search.UtilityEnabled {
+		t.Fatal("default search.utility_enabled must be false")
+	}
+	search.UtilityEnabled = true
+	if got := memoryServiceConfig(search, nil, nil, nil); !got.UtilityEnabled {
+		t.Fatal("utility_enabled was not wired into memory.Config")
+	}
+	path := filepath.Join(t.TempDir(), "utility.toml")
+	if err := os.WriteFile(path, []byte("[search]\nutility_enabled = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Search.UtilityEnabled {
+		t.Fatal("utility_enabled override was not loaded")
+	}
+}
+
 func TestMemoryServiceConfigLowConfidenceThresholdDefaultOffAndWired(t *testing.T) {
 	search := config.Default().Search
 	if search.LowConfidenceThreshold != 0 {

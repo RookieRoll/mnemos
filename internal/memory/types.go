@@ -381,6 +381,10 @@ type SearchResult struct {
 	ContradictedBy []string
 	BM25           float64
 	Snippet        string
+	// UtilityFactor is the bounded experimental utility multiplier in
+	// [0.95,1.05], set only when utility_enabled is on; zero/omitted means
+	// legacy scoring did not apply a utility adjustment.
+	UtilityFactor float64 `json:"utility_factor,omitempty"`
 }
 
 // RetrievalMode reports which retrieval path actually decided a query's

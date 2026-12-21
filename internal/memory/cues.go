@@ -104,7 +104,18 @@ type CueMatchInput struct {
 	Project string
 	Command string
 	Path    string
-	Now     time.Time
+	// Paths lists additional project-relative paths to check in one lookup.
+	Paths []string
+	Now   time.Time
+}
+
+func matchAnyPath(c cue.Cue, paths []string) bool {
+	for _, p := range paths {
+		if c.MatchPath(p) {
+			return true
+		}
+	}
+	return false
 }
 
 // CueMatch is one observation with all cues that matched this action.
@@ -142,7 +153,7 @@ func (s *CueService) Match(ctx context.Context, in CueMatchInput) ([]CueMatch, e
 			if err != nil {
 				return nil, fmt.Errorf("cue: persisted cue %q on %s: %w", raw, o.ID, err)
 			}
-			if c.MatchCommand(in.Command) || c.MatchPath(in.Path) {
+			if c.MatchCommand(in.Command) || c.MatchPath(in.Path) || matchAnyPath(c, in.Paths) {
 				matched = append(matched, c.String())
 			}
 		}

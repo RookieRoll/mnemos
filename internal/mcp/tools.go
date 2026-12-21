@@ -367,21 +367,29 @@ func (s *Server) handleSave(ctx context.Context, req *mcpsdk.CallToolRequest, a 
 // ---- mnemos_search -----------------------------------------------------
 
 type searchArgs struct {
-	NativeCrossProject bool     `json:"native_cross_project,omitempty" jsonschema:"explicitly include native notes from other projects; configured root still applies"`
-	TopicKey           string   `json:"topic_key,omitempty" jsonschema:"optional exact topic filter; does not change ranking"`
-	Query              string   `json:"query"`
-	Type               string   `json:"type,omitempty"`
-	Tags               []string `json:"tags,omitempty"`
-	MinImportance      int      `json:"min_importance,omitempty"`
-	Limit              int      `json:"limit,omitempty"`
-	AgentID            string   `json:"agent_id,omitempty"`
-	Project            string   `json:"project,omitempty"`
-	IncludeStale       bool     `json:"include_stale,omitempty"`
-	IncludeRaw         bool     `json:"include_raw,omitempty" jsonschema:"true to include quarantined raw-tier observations (tool output, agent inference)"`
-	AsOf               string   `json:"as_of,omitempty"`
+	ActionContext      *actionContextArgs `json:"action_context,omitempty" jsonschema:"optional immediate command or project-relative paths for action-cue matching; never persisted or logged"`
+	NativeCrossProject bool               `json:"native_cross_project,omitempty" jsonschema:"explicitly include native notes from other projects; configured root still applies"`
+	TopicKey           string             `json:"topic_key,omitempty" jsonschema:"optional exact topic filter; does not change ranking"`
+	Query              string             `json:"query"`
+	Type               string             `json:"type,omitempty"`
+	Tags               []string           `json:"tags,omitempty"`
+	MinImportance      int                `json:"min_importance,omitempty"`
+	Limit              int                `json:"limit,omitempty"`
+	AgentID            string             `json:"agent_id,omitempty"`
+	Project            string             `json:"project,omitempty"`
+	IncludeStale       bool               `json:"include_stale,omitempty"`
+	IncludeRaw         bool               `json:"include_raw,omitempty" jsonschema:"true to include quarantined raw-tier observations (tool output, agent inference)"`
+	AsOf               string             `json:"as_of,omitempty"`
 }
 
 func (s *Server) handleSearch(ctx context.Context, req *mcpsdk.CallToolRequest, a searchArgs) (*mcpsdk.CallToolResult, any, error) {
+	action, err := normalizeActionContext(a.ActionContext)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !action.empty() && s.cfg.Cues == nil {
+		return nil, nil, fmt.Errorf("mcp: cue matching unavailable")
+	}
 	if err := s.applyFixedAgent(&a.AgentID); err != nil {
 		return nil, nil, err
 	}
@@ -420,7 +428,7 @@ func (s *Server) handleSearch(ctx context.Context, req *mcpsdk.CallToolRequest, 
 	}
 	hits := make([]map[string]any, 0, len(results.Results))
 	for _, r := range results.Results {
-		hits = append(hits, map[string]any{
+		hit := map[string]any{
 			"id":                   r.Observation.ID,
 			"agent_id":             r.Observation.AgentID,
 			"title":                r.Observation.Title,
@@ -442,12 +450,27 @@ func (s *Server) handleSearch(ctx context.Context, req *mcpsdk.CallToolRequest, 
 			"source_kind":          string(r.Observation.SourceKind),
 			"trust_tier":           string(r.Observation.TrustTier),
 			"derived_from":         r.Observation.DerivedFrom,
-		})
+		}
+		if r.UtilityFactor > 0 {
+			hit["utility_factor"] = r.UtilityFactor
+		}
+		hits = append(hits, hit)
 	}
 	response := map[string]any{"results": hits, "retrieval_mode": string(results.Mode)}
 	if results.LowConfidenceReason != "" {
 		response["low_confidence"] = results.LowConfidence
 		response["low_confidence_reason"] = results.LowConfidenceReason
+	}
+	if !action.empty() {
+		exclude := make(map[string]bool, len(results.Results))
+		for _, r := range results.Results {
+			exclude[r.Observation.ID] = true
+		}
+		cues, err := s.actionCues(ctx, a.AgentID, project, action, exclude)
+		if err != nil {
+			return nil, nil, err
+		}
+		response["cues"] = cues
 	}
 	if s.cfg.Native != nil {
 		nativeHits, err := s.cfg.Native.Search(ctx, native.SearchInput{Query: a.Query, Project: project, CrossProject: a.NativeCrossProject, Limit: a.Limit})
@@ -532,10 +555,11 @@ func (s *Server) handleLink(ctx context.Context, req *mcpsdk.CallToolRequest, a 
 // ---- sessions ----------------------------------------------------------
 
 type sessionStartArgs struct {
-	AgentID    string                `json:"agent_id,omitempty"`
-	Project    string                `json:"project,omitempty" jsonschema:"enables convention auto-injection; defaults to the project the server runs in"`
-	Goal       string                `json:"goal,omitempty" jsonschema:"improves skill and correction matching"`
-	Continuity *continuity.OpenInput `json:"continuity,omitempty" jsonschema:"optional explicit v1 workspace/start-key protocol; agent/project/goal are resolved from the outer fields when supplied"`
+	AgentID       string                `json:"agent_id,omitempty"`
+	Project       string                `json:"project,omitempty" jsonschema:"enables convention auto-injection; defaults to the project the server runs in"`
+	Goal          string                `json:"goal,omitempty" jsonschema:"improves skill and correction matching"`
+	Continuity    *continuity.OpenInput `json:"continuity,omitempty" jsonschema:"optional explicit v1 workspace/start-key protocol; agent/project/goal are resolved from the outer fields when supplied"`
+	ActionContext *actionContextArgs    `json:"action_context,omitempty" jsonschema:"optional immediate command or project-relative paths for action-cue matching; never persisted or logged"`
 }
 
 func (s *Server) handleSessionStart(ctx context.Context, req *mcpsdk.CallToolRequest, a sessionStartArgs) (*mcpsdk.CallToolResult, any, error) {
@@ -547,6 +571,13 @@ func (s *Server) handleSessionStart(ctx context.Context, req *mcpsdk.CallToolReq
 			if err := continuity.DecodeJSON(req.Params.Arguments, &a); err != nil {
 				return continuityError(err)
 			}
+		}
+		action, err := normalizeActionContext(a.ActionContext)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !action.empty() && s.cfg.Cues == nil {
+			return nil, nil, fmt.Errorf("mcp: cue matching unavailable")
 		}
 		if err := s.applyFixedAgent(&a.AgentID, &a.Continuity.AgentID); err != nil {
 			return continuityFixedConflict()
@@ -587,7 +618,7 @@ func (s *Server) handleSessionStart(ctx context.Context, req *mcpsdk.CallToolReq
 			if req == nil || req.Session == nil || s.cfg.HostPolicy == nil || !s.cfg.Flow.BindsHostPolicy() {
 				return continuityError(access.ErrDenied)
 			}
-			return s.startManagedContinuity(ctx, req, a, in)
+			return s.startManagedContinuity(ctx, req, a, in, action)
 		}
 		out, err := s.cfg.Flow.Start(ctx, continuityflow.TaskSessionInput{
 			AgentID: a.AgentID, Project: a.Project, Goal: a.Goal, Continuity: &in,
@@ -606,10 +637,22 @@ func (s *Server) handleSessionStart(ctx context.Context, req *mcpsdk.CallToolReq
 				return continuityError(err)
 			}
 		}
-		return continuityResult(&continuityflow.OpenResult{
-			OpenResult: *out.Receipt.Continuity, ContextStatus: out.ContextStatus,
+		receipt := out.Receipt.Continuity
+		cues, err := s.actionCues(ctx, receipt.AgentID, receipt.Project, action, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		return continuityResult(openResultWithActionCues(&continuityflow.OpenResult{
+			OpenResult: *receipt, ContextStatus: out.ContextStatus,
 			Prewarm: out.Prewarm, ContinuityRefs: out.ContinuityRefs,
-		})
+		}, action, cues))
+	}
+	action, err := normalizeActionContext(a.ActionContext)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !action.empty() && s.cfg.Cues == nil {
+		return nil, nil, fmt.Errorf("mcp: cue matching unavailable")
 	}
 	if err := s.applyFixedAgent(&a.AgentID); err != nil {
 		return nil, nil, err
@@ -635,7 +678,7 @@ func (s *Server) handleSessionStart(ctx context.Context, req *mcpsdk.CallToolReq
 		if req == nil || req.Session == nil || s.cfg.Sessions == nil || s.cfg.HostPolicy == nil || !flow.BindsHostPolicy() {
 			return nil, nil, fmt.Errorf("mcp: managed session start requires a trusted host binding")
 		}
-		return s.startManagedLegacy(ctx, req, a, project, flow)
+		return s.startManagedLegacy(ctx, req, a, project, flow, action)
 	}
 	out, err := flow.Start(ctx, continuityflow.TaskSessionInput{
 		AgentID: a.AgentID, Project: project, Goal: a.Goal,
@@ -662,10 +705,25 @@ func (s *Server) handleSessionStart(ctx context.Context, req *mcpsdk.CallToolReq
 			"section_count": len(block.Sections), "safety_risk": block.SafetyReport.MaxRisk.String(),
 		}
 	}
+	if !action.empty() {
+		agent := sess.AgentID
+		if agent == "" {
+			agent = a.AgentID
+		}
+		proj := sess.Project
+		if proj == "" {
+			proj = project
+		}
+		cues, err := s.actionCues(ctx, agent, proj, action, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		legacyResponse["cues"] = cues
+	}
 	return jsonResult(legacyResponse)
 }
 
-func (s *Server) startManagedContinuity(ctx context.Context, req *mcpsdk.CallToolRequest, a sessionStartArgs, in continuity.OpenInput) (*mcpsdk.CallToolResult, any, error) {
+func (s *Server) startManagedContinuity(ctx context.Context, req *mcpsdk.CallToolRequest, a sessionStartArgs, in continuity.OpenInput, action actionContext) (*mcpsdk.CallToolResult, any, error) {
 	input := continuityflow.TaskSessionInput{AgentID: a.AgentID, Project: a.Project, Goal: a.Goal, Continuity: &in, DeferPrewarm: true}
 	lock := s.startLock(req.Session)
 	lock.Lock()
@@ -702,13 +760,17 @@ func (s *Server) startManagedContinuity(ctx context.Context, req *mcpsdk.CallToo
 	if _, found, loadErr := access.LoadEffective(ctx, s.cfg.Access, receipt.SessionID, receipt.AgentID, receipt.Project); loadErr != nil || !found {
 		return continuityError(access.ErrDenied)
 	}
-	return continuityResult(&continuityflow.OpenResult{
+	cues, err := s.actionCues(ctx, receipt.AgentID, receipt.Project, action, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	return continuityResult(openResultWithActionCues(&continuityflow.OpenResult{
 		OpenResult: *receipt, ContextStatus: out.ContextStatus,
 		Prewarm: out.Prewarm, ContinuityRefs: out.ContinuityRefs,
-	})
+	}, action, cues))
 }
 
-func (s *Server) startManagedLegacy(ctx context.Context, req *mcpsdk.CallToolRequest, a sessionStartArgs, project string, flow *continuityflow.Service) (*mcpsdk.CallToolResult, any, error) {
+func (s *Server) startManagedLegacy(ctx context.Context, req *mcpsdk.CallToolRequest, a sessionStartArgs, project string, flow *continuityflow.Service, action actionContext) (*mcpsdk.CallToolResult, any, error) {
 	input := continuityflow.TaskSessionInput{AgentID: a.AgentID, Project: project, Goal: a.Goal, DeferPrewarm: true}
 	lock := s.startLock(req.Session)
 	lock.Lock()
@@ -748,6 +810,13 @@ func (s *Server) startManagedLegacy(ctx context.Context, req *mcpsdk.CallToolReq
 	legacyResponse := map[string]any{"session_id": sess.ID, "started_at": sess.StartedAt, "context_status": out.ContextStatus}
 	if block := out.LegacyBlock; block != nil && block.Text != "" {
 		legacyResponse["prewarm"] = map[string]any{"text": block.Text, "token_estimate": block.TokenEstimate, "section_count": len(block.Sections), "safety_risk": block.SafetyReport.MaxRisk.String()}
+	}
+	if !action.empty() {
+		cues, err := s.actionCues(ctx, sess.AgentID, sess.Project, action, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		legacyResponse["cues"] = cues
 	}
 	return jsonResult(legacyResponse)
 }
