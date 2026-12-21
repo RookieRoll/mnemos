@@ -54,7 +54,7 @@ func loadDeps(ctx context.Context) (*deps, error) {
 	return &deps{
 		db:       db,
 		embedder: embedder,
-		mem:      memory.NewService(memoryServiceConfig(cfg.Search, db.Observations(), embedder, injection.NewLogger(db.Injections(), nil))),
+		mem:      memory.NewService(memoryServiceConfigWithVerification(cfg.Search, cfg.Verification, db.Observations(), embedder, injection.NewLogger(db.Injections(), nil))),
 		sess:     session.NewService(session.Config{Store: db.Sessions()}),
 		skl:      skl,
 		rum:      newRumination(cfg, db, skl),

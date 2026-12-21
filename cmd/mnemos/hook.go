@@ -1410,6 +1410,7 @@ func compactionRecoveryBlock(ctx context.Context, in hookInput, event string, ne
 		Injections:   injection.NewLogger(d.db.Injections(), nil),
 		Decisions:    delivery.NewRecorder(d.db.Deliveries(), nil),
 		MaxTokens:    d.cfg.Search.PrewarmMaxTokens,
+		Verification: memoryVerificationConfig(d.cfg.Verification),
 	})
 	block, err := continuityflow.New(continuityflow.Config{LegacySessions: d.sess, Composer: pw}).Compose(ctx, prewarm.Request{
 		Mode:      prewarm.ModeCompactionRecovery,

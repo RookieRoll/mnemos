@@ -18,10 +18,11 @@ import (
 //	mnemos verify behavior  [fixture]   — expensive, claude A/B (read side)
 //	mnemos verify capture   [fixture]   — expensive, single-arm capture rate (write side)
 //	mnemos verify calibrate [fixture]   — cheap, sweeps gate params (score contract)
+//	mnemos verify observation [flags]   — restricted append-only observation verification
 //	mnemos verify all                   — retrieval + behavior + capture
 func runVerify(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return usageErrorf("usage: mnemos verify <retrieval|behavior|capture|calibrate|all> [fixture]")
+		return usageErrorf("usage: mnemos verify <retrieval|behavior|capture|calibrate|observation|all> [fixture]")
 	}
 	sub := args[0]
 	rest := args[1:]
@@ -30,6 +31,8 @@ func runVerify(ctx context.Context, args []string) error {
 		return runVerifyRetrieval(ctx, rest)
 	case "calibrate":
 		return runVerifyCalibrate(ctx, rest)
+	case "observation":
+		return runVerifyObservation(ctx, rest)
 	case "behavior":
 		return runVerifyBehavior(ctx, rest)
 	case "capture":

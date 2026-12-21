@@ -233,7 +233,7 @@ func runServeWithHost(ctx context.Context, args []string, hostSession func(*http
 	logger.Info("embedding", "provider", embedder.Model(), "dim", embedder.Dimension())
 
 	injLog := injection.NewLogger(db.Injections(), nil)
-	mem := memory.NewService(memoryServiceConfig(cfg.Search, db.Observations(), embedder, injLog))
+	mem := memory.NewService(memoryServiceConfigWithVerification(cfg.Search, cfg.Verification, db.Observations(), embedder, injLog))
 	sess := session.NewService(session.Config{Store: db.Sessions()})
 	skl := skills.NewService(skills.Config{Store: db.Skills()})
 	rum := newRumination(cfg, db, skl)
@@ -250,6 +250,7 @@ func runServeWithHost(ctx context.Context, args []string, hostSession func(*http
 		Injections:   injLog,
 		Decisions:    delivery.NewRecorder(db.Deliveries(), nil),
 		MaxTokens:    cfg.Search.PrewarmMaxTokens,
+		Verification: memoryVerificationConfig(cfg.Verification),
 	})
 	maintenance, err := newMaintenanceRuntime(cfg, db, mem, skl, rum, db.Sessions(), db.Injections(), logger)
 	if err != nil {

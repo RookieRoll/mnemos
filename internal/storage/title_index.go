@@ -11,9 +11,10 @@ import (
 
 // ListTitleIndex returns live, non-raw titles in the current agent's project
 // and global scope, with pinned entries before ordinary entries. In a fixed
-// shared-read context it also includes other agents' same-project curated user
-// knowledge from the eight shareable formal types, keeping full ID, agent ID
-// and title intact.
+// shared-read context it also includes other agents' same-project curated
+// formal knowledge selected by appendSharedKnowledgePredicate (legacy
+// user+curated or latest matching-hash approve, never revoked/rejected). Full
+// ID, author agent ID and title stay intact.
 func (s *obsStore) ListTitleIndex(ctx context.Context, agentID, project string, limit int) ([]memory.Observation, error) {
 	if agentID == "" {
 		agentID = "default"
@@ -32,7 +33,7 @@ func (s *obsStore) ListTitleIndex(ctx context.Context, agentID, project string, 
 	if sharedReadEnabled(ctx, project, agentID, false, false, time.Time{}) {
 		sb.WriteString(` OR (project = ? AND `)
 		args = append(args, project)
-		args = appendSharedKnowledgePredicate(&sb, args, "", agentID, now)
+		args = appendSharedKnowledgePredicate(ctx, &sb, args, "", agentID, now)
 		sb.WriteString(`))`)
 	} else {
 		sb.WriteString(`)`)

@@ -260,6 +260,7 @@ var commands = map[string]handler{
 	"update":      runUpdate,
 	"doctor":      runDoctor,
 	"verify":      runVerify,
+	"verify-obs":  runVerifyObservation,
 	"-v":          runVersion,
 	"--version":   runVersion,
 	"-h":          runHelp,
@@ -351,7 +352,11 @@ Commands:
   verify behavior        A/B replay scenarios with mnemos on vs off (lift)
   verify capture         Single-arm: do agents record corrections handed to them?
   verify calibrate       Sweep gate parameters on the score contract scale
+  verify observation [flags]
+                         Record an independent observation verification decision
+                         (approve|reject|revoke) via configured project reviewers
   verify all             Run all three
+  verify-obs [flags]     Alias for "verify observation"
   config [--client pi]   Print configuration, or a nonsecret adapter projection
   version                Print the binary version
 

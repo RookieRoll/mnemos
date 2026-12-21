@@ -211,6 +211,11 @@ type Observation struct {
 	SourceKind  SourceKind
 	TrustTier   TrustTier
 	DerivedFrom []string
+	// Verification status is derived from the latest append-only verification
+	// event, never a stored mutation of the observation's provenance.
+	VerificationStatus   string `json:"verification_status,omitempty"`
+	VerifiedBy           string `json:"verified_by,omitempty"`
+	VerificationRevision int    `json:"verification_revision,omitempty"`
 }
 
 // Live reports whether the observation is currently valid at t.
@@ -270,9 +275,11 @@ type SaveInput struct {
 	Rationale string
 
 	// Provenance fields (Bet 2 phase 1). An omitted SourceKind is recorded
-	// as SourceAgentInference and stays author-private (curated tier, never
-	// shareable because cross-Bot sharing requires SourceUser). Explicit
-	// non-user sources keep the existing raw-quarantine clamp.
+	// as SourceAgentInference and stays author-private (curated tier); explicit
+	// non-user sources keep the existing raw-quarantine clamp. Legacy sharing
+	// still requires explicit user+curated, while an independent matching
+	// approve verification event can promote curated formal knowledge without
+	// rewriting the stored source kind.
 	SourceKind  SourceKind
 	TrustTier   TrustTier
 	DerivedFrom []string

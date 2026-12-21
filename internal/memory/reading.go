@@ -48,9 +48,12 @@ type ReadResult struct {
 	AgentID string     `json:"agent_id,omitempty"`
 	// SourceKind and TrustTier stay visible on every detail result so shared
 	// reads expose provenance without changing the observation's own fields.
-	SourceKind  SourceKind   `json:"source_kind,omitempty"`
-	TrustTier   TrustTier    `json:"trust_tier,omitempty"`
-	Observation *Observation `json:"observation,omitempty"`
+	SourceKind           SourceKind   `json:"source_kind,omitempty"`
+	TrustTier            TrustTier    `json:"trust_tier,omitempty"`
+	VerificationStatus   string       `json:"verification_status,omitempty"`
+	VerifiedBy           string       `json:"verified_by,omitempty"`
+	VerificationRevision int          `json:"verification_revision,omitempty"`
+	Observation          *Observation `json:"observation,omitempty"`
 }
 
 // GetManyResult reports ordered detail outcomes and request-local byte usage.
@@ -77,24 +80,27 @@ type NeighborhoodInput struct {
 // ObservationSummary retains visibility metadata without a full detail body.
 type ObservationSummary struct {
 	// TopicKey and Evidence are bounded by the complete encoded-summary budget.
-	TopicKey         string              `json:"topic_key,omitempty"`
-	Evidence         []EvidenceReference `json:"evidence,omitempty"`
-	ID               string              `json:"id"`
-	SessionID        string              `json:"session_id,omitempty"`
-	AgentID          string              `json:"agent_id"`
-	Project          string              `json:"project"`
-	Title            string              `json:"title"`
-	Type             ObsType             `json:"type"`
-	Snippet          string              `json:"snippet"`
-	TitleTruncated   bool                `json:"title_truncated"`
-	SnippetTruncated bool                `json:"snippet_truncated"`
-	CreatedAt        time.Time           `json:"created_at"`
-	ValidFrom        time.Time           `json:"valid_from"`
-	ValidUntil       *time.Time          `json:"valid_until,omitempty"`
-	InvalidatedAt    *time.Time          `json:"invalidated_at,omitempty"`
-	ExpiresAt        *time.Time          `json:"expires_at,omitempty"`
-	SourceKind       SourceKind          `json:"source_kind"`
-	TrustTier        TrustTier           `json:"trust_tier"`
+	TopicKey             string              `json:"topic_key,omitempty"`
+	Evidence             []EvidenceReference `json:"evidence,omitempty"`
+	ID                   string              `json:"id"`
+	SessionID            string              `json:"session_id,omitempty"`
+	AgentID              string              `json:"agent_id"`
+	Project              string              `json:"project"`
+	Title                string              `json:"title"`
+	Type                 ObsType             `json:"type"`
+	Snippet              string              `json:"snippet"`
+	TitleTruncated       bool                `json:"title_truncated"`
+	SnippetTruncated     bool                `json:"snippet_truncated"`
+	CreatedAt            time.Time           `json:"created_at"`
+	ValidFrom            time.Time           `json:"valid_from"`
+	ValidUntil           *time.Time          `json:"valid_until,omitempty"`
+	InvalidatedAt        *time.Time          `json:"invalidated_at,omitempty"`
+	ExpiresAt            *time.Time          `json:"expires_at,omitempty"`
+	SourceKind           SourceKind          `json:"source_kind"`
+	TrustTier            TrustTier           `json:"trust_tier"`
+	VerificationStatus   string              `json:"verification_status,omitempty"`
+	VerifiedBy           string              `json:"verified_by,omitempty"`
+	VerificationRevision int                 `json:"verification_revision,omitempty"`
 }
 
 // SummaryResult describes one visible timeline entry or unavailable anchor.
@@ -200,6 +206,7 @@ func readID(id string) error {
 // GetMany returns bounded complete details in first-requested ID order. Only
 // successful returned bodies increment access, in one atomic update after reads.
 func (s *Service) GetMany(ctx context.Context, in GetManyInput) (*GetManyResult, error) {
+	ctx = WithVerificationPolicy(ctx, s.verification)
 	var err error
 	in.AgentID, in.Project, err = access.Scope(ctx, in.AgentID, in.Project, access.Recall)
 	if err != nil {
@@ -282,6 +289,9 @@ func (s *Service) GetMany(ctx context.Context, in GetManyInput) (*GetManyResult,
 				item.AgentID = o.AgentID
 				item.SourceKind = o.SourceKind
 				item.TrustTier = o.TrustTier
+				item.VerificationStatus = o.VerificationStatus
+				item.VerifiedBy = o.VerifiedBy
+				item.VerificationRevision = o.VerificationRevision
 				item.Observation = &o
 				out.BytesReturned += len(encoded)
 				if own {
@@ -312,6 +322,7 @@ func neighborhoodLimit(n *int) (int, error) {
 // Neighborhood lists bounded visible same-session summaries from one snapshot.
 // It neither increments detail access nor records injection events.
 func (s *Service) Neighborhood(ctx context.Context, in NeighborhoodInput) (*NeighborhoodResult, error) {
+	ctx = WithVerificationPolicy(ctx, s.verification)
 	var err error
 	in.AgentID, in.Project, err = access.Scope(ctx, in.AgentID, in.Project, access.Recall)
 	if err != nil {
@@ -360,7 +371,7 @@ func (s *Service) Neighborhood(ctx context.Context, in NeighborhoodInput) (*Neig
 		}
 		title, titleCut := boundedSummary(o.Title, 256)
 		snippet, snippetCut := boundedSummary(o.Content, 512)
-		summary := &ObservationSummary{TopicKey: o.TopicKey, Evidence: o.Evidence, ID: o.ID, SessionID: o.SessionID, AgentID: o.AgentID, Project: o.Project, Title: title, Type: o.Type, Snippet: snippet, TitleTruncated: titleCut, SnippetTruncated: snippetCut, CreatedAt: o.CreatedAt, ValidFrom: o.ValidFrom, ValidUntil: o.ValidUntil, InvalidatedAt: o.InvalidatedAt, ExpiresAt: o.ExpiresAt, SourceKind: o.SourceKind, TrustTier: o.TrustTier}
+		summary := &ObservationSummary{TopicKey: o.TopicKey, Evidence: o.Evidence, ID: o.ID, SessionID: o.SessionID, AgentID: o.AgentID, Project: o.Project, Title: title, Type: o.Type, Snippet: snippet, TitleTruncated: titleCut, SnippetTruncated: snippetCut, CreatedAt: o.CreatedAt, ValidFrom: o.ValidFrom, ValidUntil: o.ValidUntil, InvalidatedAt: o.InvalidatedAt, ExpiresAt: o.ExpiresAt, SourceKind: o.SourceKind, TrustTier: o.TrustTier, VerificationStatus: o.VerificationStatus, VerifiedBy: o.VerifiedBy, VerificationRevision: o.VerificationRevision}
 		encoded, err := json.Marshal(summary)
 		if err != nil {
 			return nil, fmt.Errorf("memory: encode summary size: %w", err)

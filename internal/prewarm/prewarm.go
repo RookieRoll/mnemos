@@ -50,16 +50,17 @@ type RuminationReader interface {
 // Writes are not needed here, so we accept memory.Reader — narrower is
 // easier to mock and harder to misuse.
 type Service struct {
-	obs        memory.Reader
-	sessions   session.Store
-	skills     skills.Store
-	touches    memory.TouchStore
-	scanner    *safety.Scanner
-	rumination RuminationReader
-	injections InjectionRecorder
-	decisions  *delivery.Recorder
-	maxTokens  int
-	clock      func() time.Time
+	obs          memory.Reader
+	sessions     session.Store
+	skills       skills.Store
+	touches      memory.TouchStore
+	scanner      *safety.Scanner
+	rumination   RuminationReader
+	injections   InjectionRecorder
+	decisions    *delivery.Recorder
+	maxTokens    int
+	clock        func() time.Time
+	verification memory.VerificationConfig
 }
 
 // Config bundles dependencies. Rumination is optional; when nil the
@@ -79,6 +80,9 @@ type Config struct {
 	// Decisions is optional; failure does not affect the returned block.
 	Decisions *delivery.Recorder
 	MaxTokens int
+	// Verification carries the project reviewer/strict sharing policy into
+	// direct observation store reads performed by prewarm.
+	Verification memory.VerificationConfig
 	// Clock is optional and defaults to time.Now.
 	Clock func() time.Time
 }
@@ -97,16 +101,17 @@ func NewService(cfg Config) *Service {
 		cfg.Clock = time.Now
 	}
 	return &Service{
-		obs:        cfg.Observations,
-		sessions:   cfg.Sessions,
-		skills:     cfg.Skills,
-		touches:    cfg.Touches,
-		scanner:    cfg.Scanner,
-		rumination: cfg.Rumination,
-		injections: cfg.Injections,
-		decisions:  cfg.Decisions,
-		maxTokens:  cfg.MaxTokens,
-		clock:      cfg.Clock,
+		obs:          cfg.Observations,
+		sessions:     cfg.Sessions,
+		skills:       cfg.Skills,
+		touches:      cfg.Touches,
+		scanner:      cfg.Scanner,
+		rumination:   cfg.Rumination,
+		injections:   cfg.Injections,
+		decisions:    cfg.Decisions,
+		maxTokens:    cfg.MaxTokens,
+		clock:        cfg.Clock,
+		verification: cfg.Verification,
 	}
 }
 
@@ -174,6 +179,7 @@ type Section struct {
 // sanitised before inclusion — memory stores are an attack surface and
 // we never inject raw content blindly.
 func (s *Service) Build(ctx context.Context, req Request) (*Block, error) {
+	ctx = memory.WithVerificationPolicy(ctx, s.verification)
 	if access.Bound(ctx) || access.HasFixedScope(ctx) {
 		var err error
 		req.AgentID, req.Project, err = access.Scope(ctx, req.AgentID, req.Project, access.Inject)

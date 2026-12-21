@@ -141,9 +141,28 @@ func (d *dbHandle) evidenceProjection(alias string) string {
 }
 
 func (d *dbHandle) selectObsSQL() string {
-	return "SELECT " + obsColumns + ", " + d.evidenceProjection("observations") + " FROM observations"
+	return "SELECT " + obsColumns + ", " + d.evidenceProjection("observations") + ", " + verificationProjection("observations") + " FROM observations"
 }
 
 func (d *dbHandle) observationProjection(alias string) string {
-	return prefixed(alias, obsColumns) + ", " + d.evidenceProjection(alias)
+	return prefixed(alias, obsColumns) + ", " + d.evidenceProjection(alias) + ", " + verificationProjection(alias)
+}
+
+// verificationProjection reads the latest append-only verification event for
+// an observation without adding stored columns to observations. The revision
+// unique index makes each scalar lookup an index seek on both backends.
+func verificationProjection(alias string) string {
+	prefix := ""
+	if alias != "" {
+		prefix = alias + "."
+	}
+	id := prefix + "id"
+	return strings.Join([]string{
+		"COALESCE((SELECT v.decision FROM observation_verifications v WHERE v.observation_id = " + id + " ORDER BY v.revision DESC LIMIT 1), '')",
+		"COALESCE((SELECT v.reviewer_id FROM observation_verifications v WHERE v.observation_id = " + id + " ORDER BY v.revision DESC LIMIT 1), '')",
+		"COALESCE((SELECT v.content_hash FROM observation_verifications v WHERE v.observation_id = " + id + " ORDER BY v.revision DESC LIMIT 1), '')",
+		"COALESCE((SELECT v.revision FROM observation_verifications v WHERE v.observation_id = " + id + " ORDER BY v.revision DESC LIMIT 1), 0)",
+		"COALESCE((SELECT v.project FROM observation_verifications v WHERE v.observation_id = " + id + " ORDER BY v.revision DESC LIMIT 1), '')",
+		"COALESCE((SELECT v.author_id FROM observation_verifications v WHERE v.observation_id = " + id + " ORDER BY v.revision DESC LIMIT 1), '')",
+	}, ", ")
 }

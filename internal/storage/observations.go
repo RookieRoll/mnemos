@@ -369,7 +369,7 @@ func (s *obsStore) Search(ctx context.Context, in memory.SearchInput) ([]memory.
 	if sharedReadEnabled(ctx, in.Project, in.AgentID, in.IncludeRaw, in.IncludeStale, in.AsOf) {
 		sb.WriteString(` AND o.project = ? AND (o.agent_id = ? OR `)
 		args = append(args, in.Project, in.AgentID)
-		args = appendSharedKnowledgePredicate(&sb, args, "o", in.AgentID, asOf)
+		args = appendSharedKnowledgePredicate(ctx, &sb, args, "o", in.AgentID, asOf)
 		sb.WriteString(`)`)
 	} else {
 		if in.AgentID != "" {
@@ -773,7 +773,7 @@ func (s *obsStore) ListEmbeddings(ctx context.Context, in memory.SearchInput) ([
 	if sharedReadEnabled(ctx, in.Project, in.AgentID, in.IncludeRaw, in.IncludeStale, in.AsOf) {
 		sb.WriteString(` AND project = ? AND (agent_id = ? OR `)
 		args = append(args, in.Project, in.AgentID)
-		args = appendSharedKnowledgePredicate(&sb, args, "", in.AgentID, asOf)
+		args = appendSharedKnowledgePredicate(ctx, &sb, args, "", in.AgentID, asOf)
 		sb.WriteString(`)`)
 	} else {
 		if in.AgentID != "" {
@@ -1013,31 +1013,43 @@ type obsScanDest struct {
 	topicKey                  *sql.NullString
 	normalizedHash            *sql.NullString
 	evidenceJSON              *string
+	verificationDecision      *string
+	verificationReviewer      *string
+	verificationContentHash   *string
+	verificationRevision      *int64
+	verificationProject       *string
+	verificationAuthor        *string
 }
 
 func newObsScanDest(o *memory.Observation) obsScanDest {
 	return obsScanDest{
-		o:               o,
-		sessID:          &sql.NullString{},
-		project:         &sql.NullString{},
-		contentHash:     &sql.NullString{},
-		structured:      &sql.NullString{},
-		rationale:       &sql.NullString{},
-		embeddingModel:  &sql.NullString{},
-		lastAcc:         &sql.NullTime{},
-		validUntil:      &sql.NullTime{},
-		invalidatedAt:   &sql.NullTime{},
-		expiresAt:       &sql.NullTime{},
-		lastExportedAt:  &sql.NullTime{},
-		tagsJSON:        new(string),
-		embedding:       new([]byte),
-		sourceKind:      new(string),
-		trustTier:       new(string),
-		derivedFromJSON: new(string),
-		pinned:          new(int64),
-		topicKey:        &sql.NullString{},
-		normalizedHash:  &sql.NullString{},
-		evidenceJSON:    new(string),
+		o:                       o,
+		sessID:                  &sql.NullString{},
+		project:                 &sql.NullString{},
+		contentHash:             &sql.NullString{},
+		structured:              &sql.NullString{},
+		rationale:               &sql.NullString{},
+		embeddingModel:          &sql.NullString{},
+		lastAcc:                 &sql.NullTime{},
+		validUntil:              &sql.NullTime{},
+		invalidatedAt:           &sql.NullTime{},
+		expiresAt:               &sql.NullTime{},
+		lastExportedAt:          &sql.NullTime{},
+		tagsJSON:                new(string),
+		embedding:               new([]byte),
+		sourceKind:              new(string),
+		trustTier:               new(string),
+		derivedFromJSON:         new(string),
+		pinned:                  new(int64),
+		topicKey:                &sql.NullString{},
+		normalizedHash:          &sql.NullString{},
+		evidenceJSON:            new(string),
+		verificationDecision:    new(string),
+		verificationReviewer:    new(string),
+		verificationContentHash: new(string),
+		verificationRevision:    new(int64),
+		verificationProject:     new(string),
+		verificationAuthor:      new(string),
 	}
 }
 
@@ -1052,6 +1064,8 @@ func (d obsScanDest) args() []any {
 		d.embedding, d.embeddingModel, d.lastExportedAt,
 		d.sourceKind, d.trustTier, d.derivedFromJSON,
 		d.pinned, d.topicKey, d.normalizedHash, d.evidenceJSON,
+		d.verificationDecision, d.verificationReviewer, d.verificationContentHash,
+		d.verificationRevision, d.verificationProject, d.verificationAuthor,
 	}
 }
 
@@ -1080,6 +1094,26 @@ func (d obsScanDest) finalise() error {
 	}
 	if len(d.o.Evidence) == 0 {
 		d.o.Evidence = nil
+	}
+	if decision := *d.verificationDecision; decision != "" {
+		d.o.VerificationRevision = int(*d.verificationRevision)
+		switch decision {
+		case "approve":
+			if *d.verificationContentHash == d.o.ContentHash &&
+				*d.verificationProject == d.o.Project &&
+				*d.verificationAuthor == d.o.AgentID {
+				d.o.VerificationStatus = memory.VerificationStatusApproved
+				d.o.VerifiedBy = *d.verificationReviewer
+			} else {
+				d.o.VerificationStatus = memory.VerificationStatusStale
+			}
+		case "reject":
+			d.o.VerificationStatus = memory.VerificationStatusRejected
+		case "revoke":
+			d.o.VerificationStatus = memory.VerificationStatusRevoked
+		default:
+			d.o.VerificationStatus = decision
+		}
 	}
 	return nil
 }

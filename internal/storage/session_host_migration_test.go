@@ -30,7 +30,7 @@ func TestSessionHostMigrationBothLineagesAndFresh(t *testing.T) {
 				func() {
 					defer db.Close()
 					var count, latest int
-					if err := db.SQL().QueryRow("SELECT count(*),max(version) FROM schema_migrations").Scan(&count, &latest); err != nil || count != 18 || latest != 18 {
+					if err := db.SQL().QueryRow("SELECT count(*),max(version) FROM schema_migrations").Scan(&count, &latest); err != nil || count != 19 || latest != 19 {
 						t.Fatalf("migration count=%d latest=%d err=%v", count, latest, err)
 					}
 					if lineage != "fresh" {

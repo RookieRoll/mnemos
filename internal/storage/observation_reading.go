@@ -33,7 +33,7 @@ func scopedReadWhere(ctx context.Context, in memory.ScopedReadInput) (string, []
 			var sb strings.Builder
 			sb.WriteString("project = ? AND (agent_id = ? OR ")
 			args = append(args, in.Project, in.AgentID)
-			args = appendSharedKnowledgePredicate(&sb, args, "", in.AgentID, at)
+			args = appendSharedKnowledgePredicate(ctx, &sb, args, "", in.AgentID, at)
 			sb.WriteString(")")
 			where = sb.String()
 		} else {

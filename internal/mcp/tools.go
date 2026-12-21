@@ -454,6 +454,12 @@ func (s *Server) handleSearch(ctx context.Context, req *mcpsdk.CallToolRequest, 
 		if r.UtilityFactor > 0 {
 			hit["utility_factor"] = r.UtilityFactor
 		}
+		if r.Observation.VerificationStatus != "" {
+			hit["verification_status"] = r.Observation.VerificationStatus
+			if r.Observation.VerifiedBy != "" {
+				hit["verified_by"] = r.Observation.VerifiedBy
+			}
+		}
 		hits = append(hits, hit)
 	}
 	response := map[string]any{"results": hits, "retrieval_mode": string(results.Mode)}

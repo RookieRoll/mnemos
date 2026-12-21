@@ -209,7 +209,7 @@ func (s *obsStore) searchPostgres(ctx context.Context, in memory.SearchInput, li
 	if sharedReadEnabled(ctx, in.Project, in.AgentID, in.IncludeRaw, in.IncludeStale, in.AsOf) {
 		sb.WriteString(` AND o.project = ? AND (o.agent_id = ? OR `)
 		args = append(args, in.Project, in.AgentID)
-		args = appendSharedKnowledgePredicate(&sb, args, "o", in.AgentID, asOf)
+		args = appendSharedKnowledgePredicate(ctx, &sb, args, "o", in.AgentID, asOf)
 		sb.WriteString(`)`)
 	} else {
 		if in.AgentID != "" {

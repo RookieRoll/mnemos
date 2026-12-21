@@ -18,10 +18,28 @@ func SharedKnowledgeType(t ObsType) bool {
 	return false
 }
 
-// ShareableObservation reports whether o is current-owner curated formal
-// knowledge eligible for same-project cross-Bot read-only visibility. Live and
-// time-bound checks stay in the query layer.
+// ShareableObservation reports whether o is curated formal knowledge eligible
+// for same-project cross-Bot read-only visibility under legacy-compatible
+// policy: an explicit current approve verification allows agent_inference (or
+// any other source kind) without rewriting source_kind; reject/revoke/stale
+// statuses block; without verification events only user+curated is legacy
+// shareable. Live/time-bound checks stay in the query layer.
 func ShareableObservation(o Observation) bool {
-	return o.Project != "" && o.TrustTier == TrustCurated &&
-		o.SourceKind == SourceUser && SharedKnowledgeType(o.Type)
+	return shareableForVerification(o, false)
+}
+
+// shareableForVerification applies the strict policy flag consistently in Go
+// predicates after SQL has already applied the same projection.
+func shareableForVerification(o Observation, requireVerification bool) bool {
+	if o.Project == "" || o.TrustTier != TrustCurated || !SharedKnowledgeType(o.Type) {
+		return false
+	}
+	switch o.VerificationStatus {
+	case VerificationStatusApproved:
+		return true
+	case "":
+		return !requireVerification && o.SourceKind == SourceUser
+	default:
+		return false
+	}
 }

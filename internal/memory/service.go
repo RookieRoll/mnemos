@@ -61,6 +61,8 @@ type Service struct {
 	// utilityEnabledFlag gates the experimental bounded utility multiplier.
 	// False (default) keeps legacy ranking untouched.
 	utilityEnabledFlag bool
+	// verification holds the project reviewer allowlist and strict sharing gate.
+	verification VerificationConfig
 }
 
 // Config bundles injected dependencies for the memory service.
@@ -92,6 +94,9 @@ type Config struct {
 	// UtilityEnabled turns on the experimental bounded utility multiplier.
 	// False (default) preserves legacy ranking and skips utility reads.
 	UtilityEnabled bool
+	// Verification configures independent cross-Bot verification and strict
+	// new-sharing gating. Zero value preserves legacy sharing compatibility.
+	Verification VerificationConfig
 }
 
 // NewService builds a Service from a Store and ranking params.
@@ -129,6 +134,7 @@ func NewService(cfg Config) *Service {
 		nearDupWindow:          resolveNearDupWindow(cfg.NearDupWindow),
 		lowConfidenceThreshold: cfg.LowConfidenceThreshold,
 		utilityEnabledFlag:     cfg.UtilityEnabled,
+		verification:           cfg.Verification,
 	}
 }
 
@@ -171,6 +177,7 @@ func (s *Service) HybridAlpha() float64 {
 // and insert). A plain store without that transaction boundary keeps exact-hash
 // dedup only: near-duplicate folding requires the transactional surface.
 func (s *Service) Save(ctx context.Context, in SaveInput) (*SaveResult, error) {
+	ctx = WithVerificationPolicy(ctx, s.verification)
 	var err error
 	in.AgentID, in.Project, err = access.Scope(ctx, in.AgentID, in.Project, access.Capture)
 	if err != nil {
@@ -710,6 +717,7 @@ func (s *Service) SearchWithMode(ctx context.Context, in SearchInput) ([]SearchR
 // to ScoreCeiling; hits with zero relevance are dropped, keeping the bound
 // (0, ScoreCeiling] honest.
 func (s *Service) SearchOutcome(ctx context.Context, in SearchInput) (SearchOutcome, error) {
+	ctx = WithVerificationPolicy(ctx, s.verification)
 	var scopeErr error
 	in.AgentID, in.Project, scopeErr = access.Scope(ctx, in.AgentID, in.Project, access.Recall)
 	if scopeErr != nil {
@@ -822,6 +830,7 @@ func (s *Service) SearchOutcome(ctx context.Context, in SearchInput) (SearchOutc
 		kept = filtered
 	}
 	shareRead := access.SharedProjectReadFromContext(ctx) && in.Project != "" && in.AgentID != "" && !in.IncludeRaw && !in.IncludeStale && in.AsOf.IsZero()
+	requireVerification := s.verification.RequireForNewSharing
 
 	// --- 1-Hop Graph Expansion --------------------------------------
 	// Inspect initial top hits (up to top 3 with Score > 0.45) for live
@@ -852,7 +861,7 @@ func (s *Service) SearchOutcome(ctx context.Context, in SearchInput) (SearchOutc
 				if seenIDs[n.Observation.ID] {
 					continue
 				}
-				if !expansionVisible(in, n.Observation, shareRead) {
+				if !expansionVisible(in, n.Observation, shareRead, requireVerification) {
 					continue
 				}
 				seenIDs[n.Observation.ID] = true
@@ -901,7 +910,7 @@ func (s *Service) SearchOutcome(ctx context.Context, in SearchInput) (SearchOutc
 				refIDs := make([]string, 0, len(refs))
 				var warnParts []string
 				for _, r := range refs {
-					if access.HasFixedScope(ctx) && !visibleContradiction(in, r.Observation, shareRead) {
+					if access.HasFixedScope(ctx) && !visibleContradiction(in, r.Observation, shareRead, requireVerification) {
 						continue
 					}
 					refIDs = append(refIDs, r.Observation.ID)
@@ -1030,7 +1039,7 @@ func observationVisibleAt(o Observation, at time.Time) bool {
 // query's scoping filters or the raw-tier quarantine: prewarm searches
 // constrain type and project, and surfacing quarantined raw content through
 // a link would breach the trust boundary the search filter enforces.
-func expansionVisible(in SearchInput, o Observation, shareRead bool) bool {
+func expansionVisible(in SearchInput, o Observation, shareRead bool, requireVerification bool) bool {
 	if !in.IncludeStale {
 		at := in.AsOf
 		if at.IsZero() {
@@ -1053,7 +1062,7 @@ func expansionVisible(in SearchInput, o Observation, shareRead bool) bool {
 		return false
 	}
 	if in.AgentID != "" && o.AgentID != in.AgentID {
-		if !shareRead || !ShareableObservation(o) {
+		if !shareRead || !shareableForVerification(o, requireVerification) {
 			return false
 		}
 	}
@@ -1077,7 +1086,7 @@ func expansionVisible(in SearchInput, o Observation, shareRead bool) bool {
 
 // visibleContradiction keeps fixed-scope annotation from surfacing another
 // Bot's private or non-shareable records through a contradiction edge.
-func visibleContradiction(in SearchInput, o Observation, shareRead bool) bool {
+func visibleContradiction(in SearchInput, o Observation, shareRead bool, requireVerification bool) bool {
 	if !in.IncludeStale {
 		at := in.AsOf
 		if at.IsZero() {
@@ -1090,7 +1099,7 @@ func visibleContradiction(in SearchInput, o Observation, shareRead bool) bool {
 	if o.AgentID == in.AgentID && o.Project == in.Project {
 		return true
 	}
-	return shareRead && o.Project == in.Project && ShareableObservation(o)
+	return shareRead && o.Project == in.Project && shareableForVerification(o, requireVerification)
 }
 
 // snippetFrom renders a one-line preview for vector-recall hits, which —

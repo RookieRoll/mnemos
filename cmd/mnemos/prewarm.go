@@ -219,6 +219,7 @@ func runPrewarm(ctx context.Context, args []string) error {
 		Rumination:   d.rum,
 		Decisions:    delivery.NewRecorder(d.db.Deliveries(), nil),
 		MaxTokens:    d.cfg.Search.PrewarmMaxTokens,
+		Verification: memoryVerificationConfig(d.cfg.Verification),
 	}
 	if openSession {
 		pwConfig.Injections = injection.NewLogger(d.db.Injections(), nil)

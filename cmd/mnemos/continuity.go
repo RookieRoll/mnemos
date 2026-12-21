@@ -92,7 +92,8 @@ func runContinuity(ctx context.Context, args []string) error {
 	pw := prewarm.NewService(prewarm.Config{
 		Observations: db.Observations(), Sessions: db.Sessions(), Skills: db.Skills(),
 		Touches: db.Touches(), Injections: injections, MaxTokens: cfg.Search.PrewarmMaxTokens,
-		Decisions: delivery.NewRecorder(db.Deliveries(), nil),
+		Decisions:    delivery.NewRecorder(db.Deliveries(), nil),
+		Verification: memoryVerificationConfig(cfg.Verification),
 	})
 	legacySessions := session.NewService(session.Config{Store: db.Sessions()})
 	flowConfig := continuityflow.Config{
@@ -108,7 +109,7 @@ func runContinuity(ctx context.Context, args []string) error {
 	}
 	if args[0] == "open" {
 		skl := skills.NewService(skills.Config{Store: db.Skills()})
-		mem := memory.NewService(memoryServiceConfig(cfg.Search, db.Observations(), embedding.NewNoop(), injections))
+		mem := memory.NewService(memoryServiceConfigWithVerification(cfg.Search, cfg.Verification, db.Observations(), embedding.NewNoop(), injections))
 		rum := newRumination(cfg, db, skl)
 		if maintenance, buildErr := newMaintenanceRuntime(cfg, db, mem, skl, rum, db.Sessions(), db.Injections(), slog.Default()); buildErr == nil {
 			flowConfig.Maintenance = maintenance

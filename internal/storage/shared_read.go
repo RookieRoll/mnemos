@@ -20,19 +20,40 @@ func sharedReadEnabled(ctx context.Context, project, agent string, includeRaw, i
 }
 
 // appendSharedKnowledgePredicate adds the query-layer allowlist predicate for
-// another Bot's shared curated knowledge. The caller supplies the project and
-// own-agent branches so the whole condition stays one SQL WHERE clause.
-func appendSharedKnowledgePredicate(sb *strings.Builder, args []any, alias, ownerAgent string, at time.Time) []any {
-	prefix := ""
-	if alias != "" {
-		prefix = alias + "."
+// another Bot's shared curated knowledge: the latest verification event must
+// be a matching-hash approve, or (when strict sharing is off) no verification
+// event may exist and legacy source_kind=user applies. Reject/revoke/stale
+// approvals block both branches. The caller supplies project/own-agent
+// branches so the whole condition stays one SQL WHERE clause.
+func appendSharedKnowledgePredicate(ctx context.Context, sb *strings.Builder, args []any, alias, ownerAgent string, at time.Time) []any {
+	// Qualify outer columns explicitly: the correlated verification subqueries
+	// also have project/author_id/id columns, so an unqualified name would bind
+	// to the inner table instead of the observation being projected.
+	table := alias
+	if table == "" {
+		table = "observations"
 	}
+	prefix := table + "."
 	types := memory.SharedKnowledgeTypes
-	sb.WriteString("(" + prefix + "agent_id <> ? AND " + prefix + "trust_tier = 'curated' AND " + prefix + "source_kind = 'user' AND " + prefix + "obs_type IN (" + placeholders(len(types)) + ")")
+	sb.WriteString("(" + prefix + "agent_id <> ? AND " + prefix + "trust_tier = 'curated' AND " + prefix + "obs_type IN (" + placeholders(len(types)) + ")")
 	args = append(args, ownerAgent)
 	for _, t := range types {
 		args = append(args, string(t))
 	}
+	id := prefix + "id"
+	// Approved verification applies only while its content hash still matches
+	// the current row and the event is the latest decision for this
+	// observation; project and author bindings are checked too. Any explicit
+	// reject/revoke or stale approval blocks the legacy user+curated fallback
+	// because that fallback is allowed only when no verification event exists.
+	sb.WriteString(" AND (EXISTS (SELECT 1 FROM observation_verifications v WHERE v.observation_id = " + id +
+		" AND v.project = " + prefix + "project AND v.author_id = " + prefix + "agent_id" +
+		" AND v.decision = 'approve' AND v.content_hash = " + prefix + "content_hash" +
+		" AND v.revision = (SELECT MAX(v2.revision) FROM observation_verifications v2 WHERE v2.observation_id = " + id + "))")
+	if !memory.VerificationPolicyFromContext(ctx).RequireForNewSharing {
+		sb.WriteString(" OR (" + prefix + "source_kind = 'user' AND NOT EXISTS (SELECT 1 FROM observation_verifications v3 WHERE v3.observation_id = " + id + "))")
+	}
+	sb.WriteString(")")
 	now := at.UTC()
 	sb.WriteString(" AND " + prefix + "valid_from <= ? AND " + prefix + "invalidated_at IS NULL AND (" + prefix + "valid_until IS NULL OR " + prefix + "valid_until > ?) AND (" + prefix + "expires_at IS NULL OR " + prefix + "expires_at > ?))")
 	return append(args, now, now, now)
@@ -68,7 +89,7 @@ func appendSearchScopePredicate(sb *strings.Builder, args []any, alias string, c
 	if sharedReadEnabled(ctx, in.Project, in.AgentID, in.IncludeRaw, in.IncludeStale, in.AsOf) {
 		sb.WriteString(" AND " + prefix + "project = ? AND (" + prefix + "agent_id = ? OR ")
 		args = append(args, in.Project, in.AgentID)
-		args = appendSharedKnowledgePredicate(sb, args, alias, in.AgentID, at)
+		args = appendSharedKnowledgePredicate(ctx, sb, args, alias, in.AgentID, at)
 		sb.WriteString(")")
 		return args
 	}

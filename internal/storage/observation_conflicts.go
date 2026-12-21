@@ -51,7 +51,7 @@ func listConflictHintsTx(ctx context.Context, tx *sql.Tx, d *dbHandle, o *memory
 	args = append(args, now.UTC(), now.UTC(), now.UTC(), o.AgentID)
 	if shared {
 		sb.WriteString(` OR `)
-		args = appendSharedKnowledgePredicate(&sb, args, "", o.AgentID, now)
+		args = appendSharedKnowledgePredicate(ctx, &sb, args, "", o.AgentID, now)
 		sb.WriteString(`)`)
 	} else {
 		sb.WriteString(`)`)

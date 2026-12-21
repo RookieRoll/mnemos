@@ -37,6 +37,7 @@ type Config struct {
 	Continuity   ContinuityConfig   `toml:"continuity"`
 	Clients      ClientsConfig      `toml:"clients"`
 	Diagnostics  DiagnosticsConfig  `toml:"diagnostics"`
+	Verification VerificationConfig `toml:"verification"`
 }
 
 // StorageConfig controls the storage backend and connection pool. SQLite is
@@ -138,6 +139,20 @@ type MCPHTTPConfig struct {
 	ListenAddr     string   `toml:"listen_addr"`
 	AllowedAgents  []string `toml:"allowed_agents"`
 	SessionTimeout string   `toml:"session_timeout"` // positive Go duration, e.g. "30m"
+}
+
+// VerificationConfig controls independent cross-Bot verification of
+// observation promotions. Disabled by default so existing deployments keep
+// their legacy sharing semantics until explicitly opted in.
+type VerificationConfig struct {
+	Enabled bool `toml:"enabled"`
+	// RequireForNewSharing makes a matching approved verification event the
+	// only basis for sharing a curated formal record; self-declared
+	// user+curated saves no longer enter shared reads while it is on.
+	RequireForNewSharing bool `toml:"require_for_new_sharing"`
+	// Reviewers authorizes reviewer agent IDs per project. Roles are never
+	// read from request payloads.
+	Reviewers map[string][]string `toml:"reviewers"`
 }
 
 // AccessConfig sets independent capabilities for newly host-bound sessions.
@@ -609,6 +624,9 @@ func validate(cfg Config) error {
 	if err := validateMCPHTTP(cfg.MCPHTTP); err != nil {
 		return err
 	}
+	if err := validateVerification(cfg.Verification); err != nil {
+		return err
+	}
 	if cfg.Maintenance.Interval <= 0 || cfg.Maintenance.MaxPassDuration <= 0 || cfg.Maintenance.LeaseDuration <= 0 || cfg.Maintenance.RenewInterval <= 0 {
 		return errors.New("config: maintenance durations must be positive")
 	}
@@ -660,6 +678,25 @@ func validate(cfg Config) error {
 	case RawPromoteAuto, RawPromoteNever:
 	default:
 		return fmt.Errorf("config: rumination.raw_promote must be '%s' or '%s', got %q", RawPromoteNever, RawPromoteAuto, cfg.Rumination.RawPromote)
+	}
+	return nil
+}
+
+func validateVerification(cfg VerificationConfig) error {
+	for project, reviewers := range cfg.Reviewers {
+		if strings.TrimSpace(project) == "" || strings.TrimSpace(project) != project {
+			return fmt.Errorf("config: verification.reviewers has invalid project key %q", project)
+		}
+		seen := make(map[string]struct{}, len(reviewers))
+		for _, reviewer := range reviewers {
+			if strings.TrimSpace(reviewer) == "" || strings.TrimSpace(reviewer) != reviewer || len(reviewer) > 256 {
+				return fmt.Errorf("config: verification.reviewers[%q] has invalid reviewer %q", project, reviewer)
+			}
+			if _, dup := seen[reviewer]; dup {
+				return fmt.Errorf("config: verification.reviewers[%q] contains duplicate reviewer %q", project, reviewer)
+			}
+			seen[reviewer] = struct{}{}
+		}
 	}
 	return nil
 }
