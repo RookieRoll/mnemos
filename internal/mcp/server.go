@@ -274,13 +274,21 @@ func (s *Server) accessPolicyMiddleware(next mcpsdk.MethodHandler) mcpsdk.Method
 				taskSessionID = sessionID
 			}
 		} else if s.cfg.HostTask != nil && (method == "tools/call" || method == "resources/read") {
+			// Fixed transports bind HostTask to the original MCP transport
+			// session id, never the business session id that session_start later
+			// records in currentSessions. A missing transport id fails closed
+			// below. Managed stdio keeps its registered business session id.
 			switch req := request.(type) {
 			case *mcpsdk.CallToolRequest:
 				taskSession = req.Session
-				taskSessionID = s.currentSession(req.Session)
+				if taskSession != nil {
+					taskSessionID = taskSession.ID()
+				}
 			case *mcpsdk.ReadResourceRequest:
 				taskSession = req.Session
-				taskSessionID = s.currentSession(req.Session)
+				if taskSession != nil {
+					taskSessionID = taskSession.ID()
+				}
 			}
 		}
 		if s.cfg.HostTask != nil && (method == "tools/call" || method == "resources/read") && !taskSkip {
