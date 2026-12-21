@@ -2,6 +2,7 @@ package mcp_test
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -48,12 +49,80 @@ func round5ParseSessionID(t *testing.T, text string) string {
 	return out.SessionID
 }
 
+type round5SessionView struct {
+	ID        string `json:"ID"`
+	AgentID   string `json:"AgentID"`
+	Project   string `json:"Project"`
+	Goal      string `json:"Goal"`
+	Status    string `json:"Status"`
+	StartedAt string `json:"StartedAt"`
+	EndedAt   any    `json:"EndedAt"`
+}
+
+func round5AssertTaskOrder(t *testing.T, host *round4TaskHost, want ...string) {
+	t.Helper()
+	got := round5TaskIDs(host)
+	if len(got) != len(want) {
+		t.Fatalf("HostTask task ids=%v want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("HostTask task ids=%v want %v", got, want)
+		}
+	}
+}
+
+func round5ReadCurrentText(t *testing.T, client *mcpsdk.ClientSession) string {
+	t.Helper()
+	res, err := client.ReadResource(context.Background(), &mcpsdk.ReadResourceParams{URI: "mnemos://session/current"})
+	if err != nil {
+		t.Fatalf("read current session resource failed: %v", err)
+	}
+	if len(res.Contents) == 0 {
+		t.Fatalf("current session resource had no contents: %+v", res)
+	}
+	return res.Contents[0].Text
+}
+
+func round5AssertNullSession(t *testing.T, text, step string) {
+	t.Helper()
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(text), &raw); err != nil {
+		t.Fatalf("%s: decode current session %q: %v", step, text, err)
+	}
+	v, ok := raw["session"]
+	if len(raw) != 1 || !ok || strings.TrimSpace(string(v)) != "null" {
+		t.Fatalf("%s: current session=%s want exact null session", step, text)
+	}
+}
+
+func round5AssertActiveSession(t *testing.T, text, sessionID, agentID, project, goal, step string) {
+	t.Helper()
+	var view round5SessionView
+	if err := json.Unmarshal([]byte(text), &view); err != nil {
+		t.Fatalf("%s: decode current session %q: %v", step, text, err)
+	}
+	if view.ID != sessionID || view.AgentID != agentID || view.Project != project || view.Goal != goal || view.Status != "ok" || view.StartedAt == "" || view.EndedAt != nil {
+		t.Fatalf("%s: current session=%s want id=%q agent_id=%q project=%q goal=%q status=ok started_at set ended_at null",
+			step, text, sessionID, agentID, project, goal)
+	}
+}
+
+func round5AssertClientTask(t *testing.T, client *mcpsdk.ClientSession, taskID string) {
+	t.Helper()
+	if taskID == "" || client.ID() != taskID {
+		t.Fatalf("transport session id=%q want HostTask task id %q", client.ID(), taskID)
+	}
+}
+
 func TestMCPFixedHTTPHostTaskKeepsTransportTaskAcrossPersonalSessionLifecycle(t *testing.T) {
 	db, backend := openReliabilityDB(t)
 	t.Logf("backend=%s", backend)
 	ctx := context.Background()
 	host := newRound4TaskHost(
 		round4TaskRecord{subject: httpAgentA, task: access.TrustedTask{SubjectID: httpAgentA, Project: access.TaskProjectExplicitNone}},
+		round4TaskRecord{subject: httpAgentA, task: access.TrustedTask{SubjectID: httpAgentA, Project: access.TaskProjectExplicitNone}},
+		round4TaskRecord{subject: httpAgentA, task: access.TrustedTask{SubjectID: httpAgentA, ProjectID: "proj-a", Project: access.TaskProjectExplicitBound}},
 		round4TaskRecord{subject: httpAgentA, task: access.TrustedTask{SubjectID: httpAgentA, Project: access.TaskProjectExplicitNone}},
 	)
 	ts := round4HTTPTaskEnv(t, db, host, []string{httpAgentA})
@@ -67,6 +136,16 @@ func TestMCPFixedHTTPHostTaskKeepsTransportTaskAcrossPersonalSessionLifecycle(t 
 	}
 
 	clientA := round4ConnectHTTP(t, ts.URL, httpAgentA)
+	// Before any session starts on this connection, current must stay null.
+	round5AssertNullSession(t, round5ReadCurrentText(t, clientA), "personal before session_start")
+	ids := round5TaskIDs(host)
+	if len(ids) != 1 || ids[0] == "" {
+		t.Fatalf("session_start HostTask task ids=%v", ids)
+	}
+	transportTask := ids[0]
+	round5AssertClientTask(t, clientA, transportTask)
+	round5AssertTaskOrder(t, host, transportTask)
+
 	start, text := round4Call(t, clientA, "mnemos_session_start", map[string]any{
 		"scope": "personal", "goal": "round5 personal task",
 	})
@@ -74,11 +153,9 @@ func TestMCPFixedHTTPHostTaskKeepsTransportTaskAcrossPersonalSessionLifecycle(t 
 		t.Fatalf("personal session start denied: %s", text)
 	}
 	personalSession := round5ParseSessionID(t, text)
-	ids := round5TaskIDs(host)
-	if len(ids) != 1 || ids[0] == "" {
-		t.Fatalf("session_start HostTask task ids=%v", ids)
+	if personalSession == transportTask {
+		t.Fatal("personal business session id conflated with transport task id")
 	}
-	transportTask := ids[0]
 	round5AssertSingleTaskID(t, host, transportTask, "after personal session_start")
 
 	// Consecutive personal writes/reads after session_start must keep the
@@ -120,24 +197,82 @@ func TestMCPFixedHTTPHostTaskKeepsTransportTaskAcrossPersonalSessionLifecycle(t 
 	}
 	round5AssertSingleTaskID(t, host, transportTask, "after personal get")
 
-	resource, err := clientA.ReadResource(ctx, &mcpsdk.ReadResourceParams{URI: "mnemos://session/current"})
-	if err != nil || len(resource.Contents) == 0 {
-		t.Fatalf("personal resource read after session_start failed: %+v err=%v", resource, err)
-	}
-	_ = personalSession
-	round5AssertSingleTaskID(t, host, transportTask, "after personal resource read")
+	// Active current session must carry the startup id and session fields,
+	// attributed to the fixed trusted subject and with no project.
+	round5AssertActiveSession(t, round5ReadCurrentText(t, clientA),
+		personalSession, httpAgentA, "", "round5 personal task", "active personal current")
+	round5AssertSingleTaskID(t, host, transportTask, "after personal current resource read")
 
+	// Another connection starts a newer personal session; a project connection
+	// also opens a newer project session. Both must stay invisible to clientA.
+	clientB := round4ConnectHTTP(t, ts.URL, httpAgentA)
+	startB, text := round4Call(t, clientB, "mnemos_session_start", map[string]any{
+		"scope": "personal", "goal": "round5 other personal task B",
+	})
+	if startB.IsError {
+		t.Fatalf("other personal session B start denied: %s", text)
+	}
+	sessionB := round5ParseSessionID(t, text)
+	ids = round5TaskIDs(host)
+	if len(ids) != 2 || ids[1] == "" || ids[1] == transportTask {
+		t.Fatalf("other personal connection task ids=%v", ids)
+	}
+	transportB := ids[1]
+	round5AssertClientTask(t, clientB, transportB)
+	round5AssertActiveSession(t, round5ReadCurrentText(t, clientB),
+		sessionB, httpAgentA, "", "round5 other personal task B", "other personal current")
+	round5AssertTaskOrder(t, host, transportTask, transportB)
+
+	clientP := round4ConnectHTTP(t, ts.URL, httpAgentA)
+	startP, text := round4Call(t, clientP, "mnemos_session_start", map[string]any{
+		"scope": "project", "project": "proj-a", "goal": "round5 other project task P",
+	})
+	if startP.IsError {
+		t.Fatalf("other project session P start denied: %s", text)
+	}
+	projectOther := round5ParseSessionID(t, text)
+	ids = round5TaskIDs(host)
+	if len(ids) != 3 || ids[2] == "" || ids[2] == transportTask || ids[2] == transportB {
+		t.Fatalf("other project connection task ids=%v", ids)
+	}
+	transportP := ids[2]
+	round5AssertClientTask(t, clientP, transportP)
+	round5AssertActiveSession(t, round5ReadCurrentText(t, clientP),
+		projectOther, httpAgentA, "proj-a", "round5 other project task P", "other project current")
+	round5AssertTaskOrder(t, host, transportTask, transportB, transportP)
+
+	round5AssertActiveSession(t, round5ReadCurrentText(t, clientA),
+		personalSession, httpAgentA, "", "round5 personal task", "personal current isolated from newer connections")
+	round5AssertTaskOrder(t, host, transportTask, transportB, transportP)
+
+	// Ending clientA's session must return null even while the newer personal
+	// and project sessions remain open (never fall back to another connection).
 	end, text := round4Call(t, clientA, "mnemos_session_end", map[string]any{
 		"scope": "personal", "session_id": personalSession, "summary": "round5 personal done",
 	})
 	if end.IsError {
 		t.Fatalf("personal session end denied: %s", text)
 	}
-	round5AssertSingleTaskID(t, host, transportTask, "after personal session end")
-	if _, err := clientA.ReadResource(ctx, &mcpsdk.ReadResourceParams{URI: "mnemos://session/current"}); err != nil {
-		t.Fatalf("personal resource read after session end failed: %v", err)
+	round5AssertTaskOrder(t, host, transportTask, transportB, transportP)
+	round5AssertNullSession(t, round5ReadCurrentText(t, clientA), "personal current after end with other sessions open")
+	round5AssertTaskOrder(t, host, transportTask, transportB, transportP)
+
+	endB, text := round4Call(t, clientB, "mnemos_session_end", map[string]any{
+		"scope": "personal", "session_id": sessionB, "summary": "round5 other personal done",
+	})
+	if endB.IsError {
+		t.Fatalf("other personal session end denied: %s", text)
 	}
-	round5AssertSingleTaskID(t, host, transportTask, "after personal session end resource read")
+	round5AssertNullSession(t, round5ReadCurrentText(t, clientB), "other personal current after end")
+	round5AssertTaskOrder(t, host, transportTask, transportB, transportP)
+	endP, text := round4Call(t, clientP, "mnemos_session_end", map[string]any{
+		"scope": "project", "project": "proj-a", "session_id": projectOther, "summary": "round5 other project done",
+	})
+	if endP.IsError {
+		t.Fatalf("other project session end denied: %s", text)
+	}
+	round5AssertNullSession(t, round5ReadCurrentText(t, clientP), "other project current after end")
+	round5AssertTaskOrder(t, host, transportTask, transportB, transportP)
 
 	// Revoking the original task rejects further calls with no side effect.
 	beforeRevoke := count("personal_observations")
@@ -156,39 +291,40 @@ func TestMCPFixedHTTPHostTaskKeepsTransportTaskAcrossPersonalSessionLifecycle(t 
 	if _, err := clientA.ReadResource(ctx, &mcpsdk.ReadResourceParams{URI: "mnemos://session/current"}); err == nil {
 		t.Fatal("revoked personal task resource read succeeded")
 	}
-	round5AssertSingleTaskID(t, host, transportTask, "after personal revocation")
+	round5AssertTaskOrder(t, host, transportTask, transportB, transportP)
 	if count("personal_observations") != beforeRevoke {
 		t.Fatalf("revoked personal task denial had side effect: %d want %d", count("personal_observations"), beforeRevoke)
 	}
 
-	// A new connection gets a new transport task and does not inherit the old
-	// (revoked) task.
-	clientB := round4ConnectHTTP(t, ts.URL, httpAgentA)
-	startB, text := round4Call(t, clientB, "mnemos_session_start", map[string]any{
-		"scope": "personal", "goal": "round5 personal task B",
+	// A new connection gets a new transport task, serves only its own session,
+	// and does not inherit the old (revoked) task.
+	clientC := round4ConnectHTTP(t, ts.URL, httpAgentA)
+	startC, text := round4Call(t, clientC, "mnemos_session_start", map[string]any{
+		"scope": "personal", "goal": "round5 personal task C",
 	})
-	if startB.IsError {
-		t.Fatalf("personal session B start denied: %s", text)
+	if startC.IsError {
+		t.Fatalf("personal session C start denied: %s", text)
 	}
+	sessionC := round5ParseSessionID(t, text)
 	ids = round5TaskIDs(host)
-	if len(ids) != 2 || ids[1] == transportTask || ids[1] == "" {
-		t.Fatalf("new connection inherited task id: %v", ids)
+	if len(ids) != 4 || ids[3] == "" || ids[3] == transportTask || ids[3] == transportB || ids[3] == transportP {
+		t.Fatalf("new connection C inherited task id: %v", ids)
 	}
-	transportTaskB := ids[1]
-	if got := host.lastTask(); got != transportTaskB {
-		t.Fatalf("new personal connection B task=%q want %q", got, transportTaskB)
-	}
-	round5AssertSecondTaskID(t, host, transportTask, transportTaskB, "new personal connection B session_start")
-	saveB, text := round4Call(t, clientB, "mnemos_save", map[string]any{
-		"title": "round5 personal B", "content": "round5 personal B body", "type": "pattern",
+	transportC := ids[3]
+	round5AssertClientTask(t, clientC, transportC)
+	round5AssertTaskOrder(t, host, transportTask, transportB, transportP, transportC)
+	round5AssertActiveSession(t, round5ReadCurrentText(t, clientC),
+		sessionC, httpAgentA, "", "round5 personal task C", "new personal connection C current")
+	saveC, text := round4Call(t, clientC, "mnemos_save", map[string]any{
+		"title": "round5 personal C", "content": "round5 personal C body", "type": "pattern",
 		"scope": "personal", "source_kind": "user", "trust_tier": "curated", "event_key": "round5-p4",
 	})
-	if saveB.IsError {
+	if saveC.IsError {
 		t.Fatalf("new connection personal write denied: %s", text)
 	}
-	round5AssertSecondTaskID(t, host, transportTask, transportTaskB, "new personal connection B write")
+	round5AssertTaskOrder(t, host, transportTask, transportB, transportP, transportC)
 	if count("personal_observations") != beforeRevoke+1 {
-		t.Fatalf("new connection B write count=%d want %d", count("personal_observations"), beforeRevoke+1)
+		t.Fatalf("new connection C write count=%d want %d", count("personal_observations"), beforeRevoke+1)
 	}
 }
 
@@ -264,13 +400,8 @@ func TestMCPFixedHTTPHostTaskKeepsTransportTaskAcrossProjectSessionLifecycle(t *
 	}
 	round5AssertSingleTaskID(t, host, transportTask, "after project get")
 
-	resource, err := clientA.ReadResource(ctx, &mcpsdk.ReadResourceParams{URI: "mnemos://session/current"})
-	if err != nil {
-		t.Fatalf("project resource read after session_start failed: %v", err)
-	}
-	if len(resource.Contents) == 0 || !strings.Contains(resource.Contents[0].Text, projectSession) {
-		t.Fatalf("project resource read did not resolve startup session: %+v", resource)
-	}
+	round5AssertActiveSession(t, round5ReadCurrentText(t, clientA),
+		projectSession, httpAgentA, "proj-a", "round5 project task", "active project current")
 	round5AssertSingleTaskID(t, host, transportTask, "after project resource read")
 
 	// Cross-project writes on this task are rejected without side effects.
@@ -291,9 +422,7 @@ func TestMCPFixedHTTPHostTaskKeepsTransportTaskAcrossProjectSessionLifecycle(t *
 		t.Fatalf("project session end denied: %s", text)
 	}
 	round5AssertSingleTaskID(t, host, transportTask, "after project session end")
-	if _, err := clientA.ReadResource(ctx, &mcpsdk.ReadResourceParams{URI: "mnemos://session/current"}); err != nil {
-		t.Fatalf("project resource read after session end failed: %v", err)
-	}
+	round5AssertNullSession(t, round5ReadCurrentText(t, clientA), "project current after end")
 	round5AssertSingleTaskID(t, host, transportTask, "after project session end resource read")
 
 	beforeRevoke := count("observations")

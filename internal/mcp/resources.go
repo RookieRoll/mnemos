@@ -2,12 +2,14 @@ package mcp
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/polyxmedia/mnemos/internal/access"
+	"github.com/polyxmedia/mnemos/internal/memory"
 	"github.com/polyxmedia/mnemos/internal/session"
 )
 
@@ -62,6 +64,37 @@ func (s *Server) readCurrentSession(ctx context.Context, req *mcpsdk.ReadResourc
 			return nil, access.ErrDenied
 		}
 	} else if s.fixedAgentEnabled() {
+		subject := s.cfg.FixedAgentID
+		if task, ok := access.TrustedTaskFromContext(ctx); ok && task.Project == access.TaskProjectExplicitNone {
+			// A trusted no-project task is personal-only: serve only the active
+			// session opened on this connection, never fall back to a project
+			// or another connection, and return null when inactive or ended.
+			if err := requireNoProjectTask(ctx, subject); err != nil {
+				return resourceJSON(req.Params.URI, map[string]any{"session": nil})
+			}
+			id := s.currentSession(req.Session)
+			if id == "" || s.cfg.Memory == nil {
+				return resourceJSON(req.Params.URI, map[string]any{"session": nil})
+			}
+			personalCtx := access.WithTrustedSubject(ctx, subject)
+			personalCtx = access.WithPersonalScope(personalCtx, subject)
+			ps, perr := s.cfg.Memory.GetPersonalSession(personalCtx, subject, id)
+			if perr != nil {
+				if errors.Is(perr, sql.ErrNoRows) || errors.Is(perr, memory.ErrNotFound) {
+					return resourceJSON(req.Params.URI, map[string]any{"session": nil})
+				}
+				return nil, fmt.Errorf("current personal session: %w", perr)
+			}
+			if ps == nil || ps.ID != id || ps.OwnerID != subject || ps.EndedAt != nil {
+				return resourceJSON(req.Params.URI, map[string]any{"session": nil})
+			}
+			return resourceJSON(req.Params.URI, &session.Session{
+				ID: ps.ID, AgentID: ps.OwnerID, Goal: ps.Goal,
+				Summary: ps.Summary, Reflection: ps.Reflection,
+				Status: session.Status(ps.Status), OutcomeTags: ps.OutcomeTags,
+				StartedAt: ps.StartedAt, EndedAt: ps.EndedAt,
+			})
+		}
 		project, lookupErr := s.fixedLookupProject(ctx, req.Session)
 		if lookupErr != nil {
 			return resourceJSON(req.Params.URI, map[string]any{"session": nil})
