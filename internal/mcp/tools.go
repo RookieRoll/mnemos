@@ -323,7 +323,7 @@ func (s *Server) handleSave(ctx context.Context, req *mcpsdk.CallToolRequest, a 
 		return s.rejectWrite(start, err)
 	}
 	if scope == memory.ScopeGlobal {
-		return s.toolGlobalPublication(ctx, start, a.Project, a.AgentID, a.ObservationID, a.AudienceSubject, a.ApplicableProject, a.ValidUntil, a.EventKey, a.Rationale)
+		return s.toolGlobalPublication(ctx, start, a.Project, a.AgentID, a.ObservationID, a.AudienceSubject, a.ApplicableProject, a.ValidUntil, a.EventKey, a.Rationale, a.SessionID)
 	}
 	if scope == "" && a.Project == GlobalProject {
 		return s.rejectWrite(start, fmt.Errorf("%w: project \"*\" cannot create a global memory directly; scope=global only applies to publish an existing verified project record", access.ErrDenied))
@@ -1423,7 +1423,7 @@ func (s *Server) handleCorrect(ctx context.Context, req *mcpsdk.CallToolRequest,
 		return s.rejectWrite(start, err)
 	}
 	if scope == memory.ScopeGlobal {
-		return s.toolGlobalPublication(ctx, start, a.Project, a.AgentID, a.ObservationID, a.AudienceSubject, a.ApplicableProject, a.ValidUntil, a.EventKey, a.TriggerContext)
+		return s.toolGlobalPublication(ctx, start, a.Project, a.AgentID, a.ObservationID, a.AudienceSubject, a.ApplicableProject, a.ValidUntil, a.EventKey, a.TriggerContext, a.SessionID)
 	}
 	if scope == "" && a.Project == GlobalProject {
 		return s.rejectWrite(start, fmt.Errorf("%w: project \"*\" cannot create a global memory directly; scope=global only applies to publish an existing verified project record", access.ErrDenied))
@@ -1482,6 +1482,7 @@ type conventionArgs struct {
 	Project           string   `json:"project,omitempty" jsonschema:"defaults to the project the server runs in; wildcard \"*\" is rejected for direct writes and scope=global applies publication for an existing verified record"`
 	Tags              []string `json:"tags,omitempty"`
 	AgentID           string   `json:"agent_id,omitempty"`
+	SessionID         string   `json:"session_id,omitempty" jsonschema:"for direct writes only; global publication rejects session_id as not applicable"`
 	EventKey          string   `json:"event_key,omitempty" jsonschema:"stable retry key; retries of the same source event store once"`
 	Scope             string   `json:"scope,omitempty" jsonschema:"optional explicit scope: project (requires project) or personal (requires trusted subject and explicit per-task no-project state; no project); global only applies to publish an existing eligible project record; omitted keeps legacy project behavior"`
 	ObservationID     string   `json:"observation_id,omitempty" jsonschema:"for scope=global only: existing verified formal project observation to publish (never creates a new record)"`
@@ -1506,7 +1507,7 @@ func (s *Server) handleConvention(ctx context.Context, req *mcpsdk.CallToolReque
 		return s.rejectWrite(start, err)
 	}
 	if scope == memory.ScopeGlobal {
-		return s.toolGlobalPublication(ctx, start, a.Project, a.AgentID, a.ObservationID, a.AudienceSubject, a.ApplicableProject, a.ValidUntil, a.EventKey, a.Rationale)
+		return s.toolGlobalPublication(ctx, start, a.Project, a.AgentID, a.ObservationID, a.AudienceSubject, a.ApplicableProject, a.ValidUntil, a.EventKey, a.Rationale, a.SessionID)
 	}
 	if scope == "" && a.Project == GlobalProject {
 		return s.rejectWrite(start, fmt.Errorf("%w: project \"*\" cannot create a global memory directly; scope=global only applies to publish an existing verified project record", access.ErrDenied))

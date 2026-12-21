@@ -838,6 +838,7 @@ func (s *Service) SearchWithMode(ctx context.Context, in SearchInput) ([]SearchR
 // (0, ScoreCeiling] honest.
 func (s *Service) SearchOutcome(ctx context.Context, in SearchInput) (SearchOutcome, error) {
 	ctx = WithVerificationPolicy(ctx, s.verification)
+	ctx = s.ReadContext(ctx)
 	scope, err := ParseScope(string(in.Scope))
 	if err != nil {
 		return SearchOutcome{Mode: RetrievalFTS}, err
@@ -1104,7 +1105,11 @@ func (s *Service) SearchOutcome(ctx context.Context, in SearchInput) (SearchOutc
 		for i := range kept {
 			ids[i] = kept[i].Observation.ID
 		}
-		visible, rerr := s.recheckVisible(ctx, ids, in.Scope, in.AgentID, in.Project, in.IncludeStale, s.clock().UTC())
+		at := in.AsOf
+		if at.IsZero() {
+			at = s.clock().UTC()
+		}
+		visible, rerr := s.recheckVisible(ctx, ids, in.Scope, in.AgentID, in.Project, in.IncludeRaw, in.IncludeStale, at)
 		if rerr != nil {
 			return SearchOutcome{Mode: mode}, rerr
 		}
@@ -1291,6 +1296,8 @@ func snippetFrom(content string) string {
 // per token), and items are included in descending rank until the budget is
 // spent.
 func (s *Service) Context(ctx context.Context, in ContextInput) (*ContextBlock, error) {
+	ctx = WithVerificationPolicy(ctx, s.verification)
+	ctx = s.ReadContext(ctx)
 	scope, err := ParseScope(string(in.Scope))
 	if err != nil {
 		return nil, err
@@ -1339,7 +1346,7 @@ func (s *Service) Context(ctx context.Context, in ContextInput) (*ContextBlock, 
 		for i := range results {
 			ids[i] = results[i].Observation.ID
 		}
-		visible, rerr := s.recheckVisible(ctx, ids, in.Scope, in.AgentID, in.Project, false, s.clock().UTC())
+		visible, rerr := s.recheckVisible(ctx, ids, in.Scope, in.AgentID, in.Project, false, false, s.clock().UTC())
 		if rerr != nil {
 			return nil, rerr
 		}
@@ -1449,6 +1456,27 @@ func (s *Service) RecordSurfaced(ctx context.Context, ids []string) error {
 }
 
 // Stats proxies to the store and tags live/total counts.
+// GlobalReadEnabled reports whether this service currently exposes approved
+// global publication grants to reads. Disabling global publication or clearing
+// its independent approvers removes existing grants from every entrypoint while
+// leaving stored history untouched; combined reads keep personal+project.
+func (s *Service) GlobalReadEnabled() bool {
+	if s == nil {
+		return false
+	}
+	if _, ok := s.store.(GlobalPublicationStore); !ok {
+		return false
+	}
+	return s.publication.Enabled && s.publication.HasApprovers()
+}
+
+// ReadContext attaches this service's current global-grant projection state to
+// ctx. Transports call it before helper readers (prewarm, cues, title index) so
+// their SQL predicates and pre-return rechecks observe the same policy.
+func (s *Service) ReadContext(ctx context.Context) context.Context {
+	return WithGlobalReadEnabled(ctx, s.GlobalReadEnabled())
+}
+
 // RecordWriteResponse is retained for source compatibility with older callers;
 // it now records only serialization outcome and never claims send or host
 // success.
@@ -1485,6 +1513,15 @@ func (s *Service) RecordWriteHostConfirmation(confirmed bool) {
 func (s *Service) RecordWriteRejected(d time.Duration, err error) {
 	if s.writeStats != nil {
 		s.writeStats.reject(d, err)
+	}
+}
+
+// RecordPublicationRejected counts a publication application rejected before
+// reaching Service.ApplyGlobalPublication (for example an inapplicable MCP
+// argument or permission preflight).
+func (s *Service) RecordPublicationRejected() {
+	if s.writeStats != nil {
+		s.writeStats.publicationRejected()
 	}
 }
 

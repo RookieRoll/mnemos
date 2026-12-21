@@ -316,7 +316,7 @@ func TestDualScopesPersonalProjectGlobalCombinedAndRevocation(t *testing.T) {
 		}
 		replayGrant, replayed, err := svc.ApplyGlobalPublication(ctxA, memory.GlobalPublicationInput{
 			ObservationID: projA.Observation.ID, Project: "proj-a", AudienceSubject: "bot-b",
-			ApplicableProject: "proj-b", ValidUntil: future, EventKey: "pub-b-proj-b",
+			ApplicableProject: "proj-b", ValidUntil: future, EventKey: "pub-b-proj-b", Reason: "team convention",
 		})
 		if err != nil || !replayed || replayGrant.Status != "revoked" || replayGrant.RevocationVersion != 1 {
 			t.Fatalf("application replay after revoke restored wrong state: %+v replay=%v err=%v", replayGrant, replayed, err)

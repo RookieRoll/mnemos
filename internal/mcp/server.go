@@ -223,6 +223,9 @@ func (s *Server) clearCurrentSession(connection *mcpsdk.ServerSession, id string
 
 func (s *Server) accessPolicyMiddleware(next mcpsdk.MethodHandler) mcpsdk.MethodHandler {
 	return func(ctx context.Context, method string, request mcpsdk.Request) (mcpsdk.Result, error) {
+		if s.cfg.Memory != nil {
+			ctx = s.cfg.Memory.ReadContext(ctx)
+		}
 		if s.cfg.Access != nil && (method == "tools/call" || method == "resources/read") {
 			switch req := request.(type) {
 			case *mcpsdk.CallToolRequest:

@@ -12,11 +12,11 @@ import (
 	"github.com/polyxmedia/mnemos/internal/memory"
 )
 
-const globalGrantColumns = `id,observation_id,source_project,author_id,content_hash,audience_subject,applicable_project,status,approval_basis,approval_payload_hash,requested_by,approved_by,valid_until,revocation_version,event_key,payload_hash,approval_event_key,revoked_by,revocation_basis,revocation_event_key,revocation_payload_hash,created_at,updated_at`
+const globalGrantColumns = `id,observation_id,source_project,author_id,content_hash,audience_subject,applicable_project,application_basis,status,approval_basis,approval_payload_hash,requested_by,approved_by,valid_until,revocation_version,event_key,payload_hash,approval_event_key,revoked_by,revocation_basis,revocation_event_key,revocation_payload_hash,created_at,updated_at`
 
 func scanGlobalGrant(row scanner) (*memory.GlobalGrant, error) {
 	var g memory.GlobalGrant
-	err := row.Scan(&g.ID, &g.ObservationID, &g.SourceProject, &g.AuthorID, &g.ContentHash, &g.AudienceSubject, &g.ApplicableProject, &g.Status, &g.ApprovalBasis, &g.ApprovalPayloadHash, &g.RequestedBy, &g.ApprovedBy, &g.ValidUntil, &g.RevocationVersion, &g.EventKey, &g.PayloadHash, &g.ApprovalEventKey, &g.RevokedBy, &g.RevocationBasis, &g.RevocationEventKey, &g.RevocationPayloadHash, &g.CreatedAt, &g.UpdatedAt)
+	err := row.Scan(&g.ID, &g.ObservationID, &g.SourceProject, &g.AuthorID, &g.ContentHash, &g.AudienceSubject, &g.ApplicableProject, &g.ApplicationBasis, &g.Status, &g.ApprovalBasis, &g.ApprovalPayloadHash, &g.RequestedBy, &g.ApprovedBy, &g.ValidUntil, &g.RevocationVersion, &g.EventKey, &g.PayloadHash, &g.ApprovalEventKey, &g.RevokedBy, &g.RevocationBasis, &g.RevocationEventKey, &g.RevocationPayloadHash, &g.CreatedAt, &g.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, memory.ErrNotFound
 	}
@@ -53,7 +53,7 @@ func sameGlobalGrantApply(a, b *memory.GlobalGrant) bool {
 	}
 	return a.ObservationID == b.ObservationID && a.SourceProject == b.SourceProject &&
 		a.AuthorID == b.AuthorID && a.ContentHash == b.ContentHash && a.AudienceSubject == b.AudienceSubject &&
-		a.ApplicableProject == b.ApplicableProject && a.RequestedBy == b.RequestedBy &&
+		a.ApplicableProject == b.ApplicableProject && a.ApplicationBasis == b.ApplicationBasis && a.RequestedBy == b.RequestedBy &&
 		a.EventKey == b.EventKey && a.PayloadHash == b.PayloadHash &&
 		a.ValidUntil.UTC().Truncate(time.Microsecond).Equal(b.ValidUntil.UTC().Truncate(time.Microsecond))
 }
@@ -97,7 +97,7 @@ func (s *obsStore) ApplyGlobalPublication(ctx context.Context, grant memory.Glob
 		len(grant.EventKey) > 256 {
 		return nil, false, fmt.Errorf("storage: incomplete global grant: %w", memory.ErrInvalidEvolutionInput)
 	}
-	expectedHash := memory.GlobalPublicationPayloadHash(grant.ObservationID, grant.SourceProject, grant.AuthorID, grant.ContentHash, grant.AudienceSubject, grant.ApplicableProject, grant.RequestedBy, grant.ValidUntil)
+	expectedHash := memory.GlobalPublicationPayloadHash(grant.ObservationID, grant.SourceProject, grant.AuthorID, grant.ContentHash, grant.AudienceSubject, grant.ApplicableProject, grant.RequestedBy, grant.ValidUntil, grant.ApplicationBasis)
 	if grant.PayloadHash != expectedHash {
 		return nil, false, fmt.Errorf("global grant payload mismatch: %w", memory.ErrConflict)
 	}
@@ -120,7 +120,7 @@ func (s *obsStore) ApplyGlobalPublication(ctx context.Context, grant memory.Glob
 			return nil, false, fmt.Errorf("global grant event conflict: %w", memory.ErrConflict)
 		}
 		if err := tx.Commit(); err != nil {
-			return nil, false, fmt.Errorf("storage: commit global grant replay: %w", err)
+			return nil, false, fmt.Errorf("%w: storage: commit global grant replay: %v", memory.ErrCommitOutcomeUnknown, err)
 		}
 		return existing, true, nil
 	}
@@ -170,15 +170,15 @@ func (s *obsStore) ApplyGlobalPublication(ctx context.Context, grant memory.Glob
 	} else if !errors.Is(err, memory.ErrNotFound) {
 		return nil, false, err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO observation_global_grants(`+globalGrantColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		grant.ID, grant.ObservationID, grant.SourceProject, grant.AuthorID, grant.ContentHash, grant.AudienceSubject, grant.ApplicableProject, grant.Status, grant.ApprovalBasis, grant.ApprovalPayloadHash, grant.RequestedBy, grant.ApprovedBy, grant.ValidUntil.UTC(), grant.RevocationVersion, grant.EventKey, grant.PayloadHash, grant.ApprovalEventKey, grant.RevokedBy, grant.RevocationBasis, grant.RevocationEventKey, grant.RevocationPayloadHash, grant.CreatedAt.UTC(), grant.UpdatedAt.UTC()); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO observation_global_grants(`+globalGrantColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		grant.ID, grant.ObservationID, grant.SourceProject, grant.AuthorID, grant.ContentHash, grant.AudienceSubject, grant.ApplicableProject, grant.ApplicationBasis, grant.Status, grant.ApprovalBasis, grant.ApprovalPayloadHash, grant.RequestedBy, grant.ApprovedBy, grant.ValidUntil.UTC(), grant.RevocationVersion, grant.EventKey, grant.PayloadHash, grant.ApprovalEventKey, grant.RevokedBy, grant.RevocationBasis, grant.RevocationEventKey, grant.RevocationPayloadHash, grant.CreatedAt.UTC(), grant.UpdatedAt.UTC()); err != nil {
 		if isUniqueViolation(err) {
 			return nil, false, fmt.Errorf("global grant already exists or event key reused: %w", memory.ErrConflict)
 		}
 		return nil, false, fmt.Errorf("storage: insert global grant: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
-		return nil, false, fmt.Errorf("storage: commit global grant: %w", err)
+		return nil, false, fmt.Errorf("%w: storage: commit global grant: %v", memory.ErrCommitOutcomeUnknown, err)
 	}
 	out := grant
 	return &out, false, nil

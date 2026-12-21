@@ -277,6 +277,8 @@ func TestHTTPWriteReliabilityThreeEntriesReceiptsReplayConflictAndStats(t *testi
 		"response_send_ok": 0, "response_send_failed": 0, "response_send_unknown": 9,
 		"response_host_confirmed": 0, "response_host_unknown": 9,
 		"response_ok": 0, "response_failed": 0,
+		"publication_requests": 0, "publication_submitted": 0, "publication_rejected": 0,
+		"publication_replayed": 0, "publication_unknown": 0,
 	}
 	for k, w := range want {
 		if nums[k] != w {

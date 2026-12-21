@@ -144,11 +144,21 @@ func TestCapabilitiesScopesRequireTransportProof(t *testing.T) {
 	if c := personalSvc.Capabilities(); !c.PersonalScope || c.GlobalPublication || len(c.Scopes) != 2 || c.Scopes[1] != "personal" {
 		t.Fatalf("fixed personal capabilities wrong: %+v", c)
 	}
-	// In-project combined proof keeps direct personal closed but declares
-	// combined when global publication is also available.
+	// In-project combined proof keeps direct personal closed and declares
+	// combined whenever the transport proves it, independent of global config.
 	combinedSvc := memory.NewService(memory.Config{Store: db.Observations(), GlobalPublication: publication, ScopeCapabilities: memory.ScopeCapabilities{Combined: true, GlobalPublication: true}})
 	if c := combinedSvc.Capabilities(); c.PersonalScope || !c.GlobalPublication || len(c.Scopes) != 3 || c.Scopes[2] != "combined" {
 		t.Fatalf("in-project combined capabilities wrong: %+v", c)
+	}
+	for name, cfg := range map[string]memory.GlobalPublicationConfig{
+		"disabled":          {Enabled: false, Approvers: map[string][]string{"proj": {"publisher"}}},
+		"approvers-cleared": {Enabled: true, Approvers: map[string][]string{}},
+	} {
+		svc := memory.NewService(memory.Config{Store: db.Observations(), GlobalPublication: cfg, ScopeCapabilities: memory.ScopeCapabilities{Combined: true, GlobalPublication: true}})
+		c := svc.Capabilities()
+		if c.PersonalScope || c.GlobalPublication || len(c.Scopes) != 2 || c.Scopes[0] != "project" || c.Scopes[1] != "combined" {
+			t.Fatalf("%s combined capability must stay independent of global: %+v", name, c)
+		}
 	}
 	// Global publication requires independent approver config plus proof, and
 	// combined appears only when both domains are actually open.
@@ -156,7 +166,7 @@ func TestCapabilitiesScopesRequireTransportProof(t *testing.T) {
 	if c := globalSvc.Capabilities(); c.GlobalPublication || c.PersonalScope || len(c.Scopes) != 1 || c.Scopes[0] != "project" {
 		t.Fatalf("global capability advertised without approvers: %+v", c)
 	}
-	bothSvc := memory.NewService(memory.Config{Store: db.Observations(), GlobalPublication: publication, ScopeCapabilities: memory.ScopeCapabilities{Personal: true, GlobalPublication: true}})
+	bothSvc := memory.NewService(memory.Config{Store: db.Observations(), GlobalPublication: publication, ScopeCapabilities: memory.ScopeCapabilities{Personal: true, Combined: true, GlobalPublication: true}})
 	c := bothSvc.Capabilities()
 	if !c.PersonalScope || !c.GlobalPublication || len(c.Scopes) != 4 || c.Scopes[3] != "combined" {
 		t.Fatalf("proven scope capabilities wrong: %+v", c)

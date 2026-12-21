@@ -141,16 +141,19 @@ func (s *Service) Capabilities() Capabilities {
 		c.PersonalScope = true
 		c.Scopes = append(c.Scopes, "personal")
 	}
-	global := false
 	if _, ok := s.store.(GlobalPublicationStore); ok && s.scopeCaps.GlobalPublication && s.publication.Enabled && s.publication.HasApprovers() {
-		global = true
 		c.GlobalPublication = true
 		c.Scopes = append(c.Scopes, "global")
 	}
-	if personalStore && (s.scopeCaps.Personal || s.scopeCaps.Combined) && global {
+	// Combined is independent of global publication: in-project combined reads
+	// the caller's own personal rows plus current project visibility, and adds
+	// authorized global grants only while global publication is enabled with
+	// independent approvers. Closing global or clearing approvers must not remove
+	// personal+project combined retrieval.
+	if personalStore && s.scopeCaps.Combined {
 		c.Scopes = append(c.Scopes, "combined")
 	}
-	c.ScopeSemantics = "empty scope keeps legacy project behavior; project requires explicit project; personal requires a server-side trusted subject plus an explicit per-task no-project state from a trusted transport (missing fields, FixedAgentID, or request scope never infer it); global is publication-only through independent approvers and never a direct observation write or session; combined reads the caller's personal plus current project visibility plus explicitly authorized global grants; unproven capabilities stay closed"
+	c.ScopeSemantics = "empty scope keeps legacy project behavior; project requires explicit project; personal requires a server-side trusted subject plus an explicit per-task no-project state from a trusted transport (missing fields, FixedAgentID, or request scope never infer it); global is publication-only through independent approvers and never a direct observation write or session; combined reads the caller's personal plus current project visibility, and includes explicitly authorized global grants only while global publication is enabled with independent approvers; unproven capabilities stay closed"
 	return c
 }
 

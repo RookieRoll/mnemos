@@ -494,7 +494,7 @@ func (s *obsStore) Search(ctx context.Context, in memory.SearchInput) ([]memory.
 		args = append(args, filterArgs...)
 	}
 
-	sb.WriteString(` ORDER BY score LIMIT ?`)
+	sb.WriteString(` ORDER BY score, o.created_at DESC, o.id LIMIT ?`)
 	args = append(args, limit)
 
 	rows, err := s.db.QueryContext(ctx, sb.String(), args...)
@@ -527,7 +527,7 @@ func (s *obsStore) Search(ctx context.Context, in memory.SearchInput) ([]memory.
 		if err != nil {
 			return nil, err
 		}
-		results = mergeScopedSearchResults(results, extra, limit)
+		results = mergeScopedSearchResults(results, extra, limit, in.Query)
 	}
 	return results, nil
 }

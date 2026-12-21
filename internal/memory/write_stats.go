@@ -38,6 +38,14 @@ type WriteStats struct {
 	ResponseHostUnknown     int64 `json:"response_host_unknown"`
 	ResponseOK              int64 `json:"response_ok"`
 	ResponseFailed          int64 `json:"response_failed"`
+	// Global publication application counters (requests/submitted/new,
+	// rejected, replayed, unknown commit outcome). They carry no content,
+	// project, agent, session, or reason dimensions.
+	PublicationRequests  int64 `json:"publication_requests"`
+	PublicationSubmitted int64 `json:"publication_submitted"`
+	PublicationRejected  int64 `json:"publication_rejected"`
+	PublicationReplayed  int64 `json:"publication_replayed"`
+	PublicationUnknown   int64 `json:"publication_unknown"`
 }
 
 const (
@@ -154,6 +162,34 @@ func (r *writeStatsRecorder) hostConfirmation(confirmed bool) {
 		return
 	}
 	r.st.ResponseHostUnknown++
+}
+
+func (r *writeStatsRecorder) publicationRequest() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.st.PublicationRequests++
+}
+
+func (r *writeStatsRecorder) publicationRejected() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.st.PublicationRequests++
+	r.st.PublicationRejected++
+}
+
+func (r *writeStatsRecorder) publicationOutcome(replayed bool, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch {
+	case err == nil && replayed:
+		r.st.PublicationReplayed++
+	case err == nil:
+		r.st.PublicationSubmitted++
+	case errors.Is(err, ErrCommitOutcomeUnknown):
+		r.st.PublicationUnknown++
+	default:
+		r.st.PublicationRejected++
+	}
 }
 
 func (r *writeStatsRecorder) snapshot() WriteStats {

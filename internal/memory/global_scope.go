@@ -73,6 +73,7 @@ type GlobalGrant struct {
 	ContentHash           string    `json:"content_hash"`
 	AudienceSubject       string    `json:"audience_subject"`
 	ApplicableProject     string    `json:"applicable_project"`
+	ApplicationBasis      string    `json:"application_basis,omitempty"`
 	Status                string    `json:"status"`
 	ApprovalBasis         string    `json:"approval_basis,omitempty"`
 	ApprovalPayloadHash   string    `json:"approval_payload_hash,omitempty"`
@@ -128,13 +129,15 @@ func globalPayloadHash(v any) string {
 }
 
 // GlobalPublicationPayloadHash is the canonical application payload digest
-// persisted and re-validated by storage for actor/action/object/key binding.
-func GlobalPublicationPayloadHash(observationID, sourceProject, authorID, contentHash, audienceSubject, applicableProject, requestedBy string, validUntil time.Time) string {
+// persisted and re-validated by storage for actor/action/object/key binding,
+// including the application basis so same-key reason edits conflict.
+func GlobalPublicationPayloadHash(observationID, sourceProject, authorID, contentHash, audienceSubject, applicableProject, requestedBy string, validUntil time.Time, applicationBasis string) string {
 	return globalPayloadHash(struct {
 		Action, ObservationID, SourceProject, AuthorID, ContentHash string
 		AudienceSubject, ApplicableProject, RequestedBy             string
 		ValidUntil                                                  time.Time
-	}{"global.publication.apply", observationID, sourceProject, authorID, contentHash, audienceSubject, applicableProject, requestedBy, validUntil.UTC()})
+		ApplicationBasis                                            string
+	}{"global.publication.apply", observationID, sourceProject, authorID, contentHash, audienceSubject, applicableProject, requestedBy, validUntil.UTC(), applicationBasis})
 }
 
 // GlobalApprovalPayloadHash is the canonical approval/revocation payload digest.
@@ -190,7 +193,13 @@ func actorBoundProject(ctx context.Context) (string, error) {
 // caller's own eligible project observation. It never self-approves and never
 // exposes personal records. Same-key/same-payload replay returns the current
 // row unchanged, so a revoked grant is never restored by replay.
-func (s *Service) ApplyGlobalPublication(ctx context.Context, in GlobalPublicationInput) (*GlobalGrant, bool, error) {
+func (s *Service) ApplyGlobalPublication(ctx context.Context, in GlobalPublicationInput) (grantResult *GlobalGrant, replayedResult bool, applyErr error) {
+	if s.writeStats != nil {
+		s.writeStats.publicationRequest()
+		defer func() {
+			s.writeStats.publicationOutcome(replayedResult, applyErr)
+		}()
+	}
 	ctx = WithVerificationPolicy(ctx, s.verification)
 	actor, err := trustedActor(ctx)
 	if err != nil {
@@ -214,6 +223,17 @@ func (s *Service) ApplyGlobalPublication(ctx context.Context, in GlobalPublicati
 	if fixed, fixedProject, ok := access.FixedScopeFromContext(ctx); ok && fixedProject != "" && (fixed != actor || in.Project != fixedProject) {
 		return nil, false, fmt.Errorf("memory: global publication project mismatch: %w", access.ErrDenied)
 	}
+	// Publication applications inherit the same Capture + Write capability and
+	// subject/project permission envelope as ordinary writes. Managed read-only
+	// or write-disabled sessions cannot gain a new path through a write tool.
+	if boundActor, boundProject, scopeErr := access.Scope(ctx, actor, in.Project, access.Capture); scopeErr != nil {
+		return nil, false, fmt.Errorf("memory: global publication capture scope denied: %w", scopeErr)
+	} else if boundActor != actor || boundProject != in.Project {
+		return nil, false, fmt.Errorf("memory: global publication scope mismatch: %w", access.ErrDenied)
+	}
+	if _, _, scopeErr := access.Scope(ctx, actor, in.Project, access.Write); scopeErr != nil {
+		return nil, false, fmt.Errorf("memory: global publication write scope denied: %w", scopeErr)
+	}
 	key, err := validateEventKey(in.EventKey)
 	if err != nil {
 		return nil, false, err
@@ -222,6 +242,10 @@ func (s *Service) ApplyGlobalPublication(ctx context.Context, in GlobalPublicati
 	in.ApplicableProject = strings.TrimSpace(in.ApplicableProject)
 	if in.AudienceSubject == "" || in.AudienceSubject == "*" {
 		return nil, false, fmt.Errorf("memory: global publication requires an explicit audience_subject: %w", ErrInvalidEvolutionInput)
+	}
+	in.Reason = strings.TrimSpace(in.Reason)
+	if len(in.Reason) > 4096 {
+		return nil, false, fmt.Errorf("memory: global publication application reason exceeds 4096 bytes: %w", ErrInvalidEvolutionInput)
 	}
 	if in.ApplicableProject == "*" {
 		return nil, false, fmt.Errorf("memory: wildcard applicable_project is not allowed: %w", ErrInvalidEvolutionInput)
@@ -260,13 +284,15 @@ func (s *Service) ApplyGlobalPublication(ctx context.Context, in GlobalPublicati
 	grant := GlobalGrant{
 		ObservationID: o.ID, SourceProject: o.Project, AuthorID: o.AgentID,
 		ContentHash: o.ContentHash, AudienceSubject: in.AudienceSubject,
-		ApplicableProject: in.ApplicableProject, Status: "pending",
+		ApplicableProject: in.ApplicableProject, ApplicationBasis: in.Reason, Status: "pending",
 		RequestedBy: actor, ValidUntil: in.ValidUntil.UTC(), EventKey: key,
 		CreatedAt: now, UpdatedAt: now,
 	}
-	grant.PayloadHash = GlobalPublicationPayloadHash(grant.ObservationID, grant.SourceProject, grant.AuthorID, grant.ContentHash, grant.AudienceSubject, grant.ApplicableProject, grant.RequestedBy, grant.ValidUntil)
+	grant.PayloadHash = GlobalPublicationPayloadHash(grant.ObservationID, grant.SourceProject, grant.AuthorID, grant.ContentHash, grant.AudienceSubject, grant.ApplicableProject, grant.RequestedBy, grant.ValidUntil, grant.ApplicationBasis)
 	grant.ID = newGlobalGrantID()
-	return store.ApplyGlobalPublication(ctx, grant)
+	g, replayed, err := store.ApplyGlobalPublication(ctx, grant)
+	grantResult, replayedResult, applyErr = g, replayed, err
+	return grantResult, replayedResult, applyErr
 }
 
 // ApproveGlobalPublication independently approves a pending grant. Approval

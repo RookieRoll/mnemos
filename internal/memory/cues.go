@@ -110,7 +110,7 @@ func (s *CueService) List(ctx context.Context, agentID, project string) ([]CueCa
 	}
 	out := candidates[:0]
 	for _, c := range candidates {
-		vis, err := checker.RecheckReadVisible(ctx, c.Observation.ID, scope, subject, scopedProject, false, now)
+		vis, err := checker.RecheckReadVisible(ctx, c.Observation.ID, scope, subject, scopedProject, false, false, now)
 		if err != nil {
 			return nil, fmt.Errorf("cue: recheck visibility: %w", err)
 		}
@@ -184,14 +184,16 @@ func (s *CueService) Match(ctx context.Context, in CueMatchInput) ([]CueMatch, e
 			continue
 		}
 		if in.Scope != "" {
-			if checker, ok := s.store.(ReadVisibilityRechecker); ok {
-				vis, verr := checker.RecheckReadVisible(ctx, o.ID, in.Scope, in.AgentID, in.Project, false, in.Now)
-				if verr != nil {
-					return nil, fmt.Errorf("cue: recheck visibility: %w", verr)
-				}
-				if !vis {
-					continue
-				}
+			checker, ok := s.store.(ReadVisibilityRechecker)
+			if !ok {
+				return nil, fmt.Errorf("cue: visibility recheck unavailable")
+			}
+			vis, verr := checker.RecheckReadVisible(ctx, o.ID, in.Scope, in.AgentID, in.Project, false, false, in.Now)
+			if verr != nil {
+				return nil, fmt.Errorf("cue: recheck visibility: %w", verr)
+			}
+			if !vis {
+				continue
 			}
 		}
 		var matched []string

@@ -214,6 +214,7 @@ func readID(id string) error {
 // successful returned bodies increment access, in one atomic update after reads.
 func (s *Service) GetMany(ctx context.Context, in GetManyInput) (*GetManyResult, error) {
 	ctx = WithVerificationPolicy(ctx, s.verification)
+	ctx = s.ReadContext(ctx)
 	readScopeKind, err := ParseScope(string(in.Scope))
 	if err != nil {
 		return nil, err
@@ -288,7 +289,11 @@ func (s *Service) GetMany(ctx context.Context, in GetManyInput) (*GetManyResult,
 		for id := range byID {
 			ids = append(ids, id)
 		}
-		visible, err = s.recheckVisible(ctx, ids, in.Scope, in.AgentID, in.Project, in.IncludeStale, s.clock().UTC())
+		at := in.AsOf
+		if at.IsZero() {
+			at = s.clock().UTC()
+		}
+		visible, err = s.recheckVisible(ctx, ids, in.Scope, in.AgentID, in.Project, in.IncludeRaw, in.IncludeStale, at)
 		if err != nil {
 			return nil, err
 		}
@@ -357,6 +362,7 @@ func neighborhoodLimit(n *int) (int, error) {
 // It neither increments detail access nor records injection events.
 func (s *Service) Neighborhood(ctx context.Context, in NeighborhoodInput) (*NeighborhoodResult, error) {
 	ctx = WithVerificationPolicy(ctx, s.verification)
+	ctx = s.ReadContext(ctx)
 	readScopeKind, err := ParseScope(string(in.Scope))
 	if err != nil {
 		return nil, err
@@ -419,7 +425,11 @@ func (s *Service) Neighborhood(ctx context.Context, in NeighborhoodInput) (*Neig
 		for i := range rows {
 			ids[i] = rows[i].ID
 		}
-		visible, rerr := s.recheckVisible(ctx, ids, in.Scope, in.AgentID, in.Project, in.IncludeStale, s.clock().UTC())
+		at := in.AsOf
+		if at.IsZero() {
+			at = s.clock().UTC()
+		}
+		visible, rerr := s.recheckVisible(ctx, ids, in.Scope, in.AgentID, in.Project, in.IncludeRaw, in.IncludeStale, at)
 		if rerr != nil {
 			return nil, rerr
 		}

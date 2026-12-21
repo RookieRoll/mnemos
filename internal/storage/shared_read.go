@@ -128,13 +128,13 @@ func appendPersonalVisibility(sb *strings.Builder, args []any, alias, subject st
 // expiry, and a current trusted matching-hash approve verification event.
 // Revoked/rejected/stale/untrusted/expired grants never match. applicable
 // project is matched exactly (” is the explicit no-project audience).
-func appendGlobalGrantPredicate(sb *strings.Builder, args []any, alias, subject, applicableProject string, at time.Time) []any {
+func appendGlobalGrantPredicate(ctx context.Context, sb *strings.Builder, args []any, alias, subject, applicableProject string, at time.Time) []any {
 	table := alias
 	if table == "" {
 		table = "observations"
 	}
 	prefix := table + "."
-	if subject == "" {
+	if subject == "" || !memory.GlobalReadEnabled(ctx) {
 		sb.WriteString(" 1=0")
 		return args
 	}
@@ -177,7 +177,7 @@ func appendSearchScopePredicate(sb *strings.Builder, args []any, alias string, c
 		return args
 	case memory.ScopeGlobal:
 		sb.WriteString(" AND (")
-		args = appendGlobalGrantPredicate(sb, args, alias, in.AgentID, in.Project, at)
+		args = appendGlobalGrantPredicate(ctx, sb, args, alias, in.AgentID, in.Project, at)
 		sb.WriteString(")")
 		return args
 	case memory.ScopeCombined:
@@ -188,12 +188,12 @@ func appendSearchScopePredicate(sb *strings.Builder, args []any, alias string, c
 			sb.WriteString(" AND ((1=1")
 			args = appendProjectVisibility(sb, args, alias, ctx, in, at)
 			sb.WriteString(") OR (")
-			args = appendGlobalGrantPredicate(sb, args, alias, in.AgentID, in.Project, at)
+			args = appendGlobalGrantPredicate(ctx, sb, args, alias, in.AgentID, in.Project, at)
 			sb.WriteString("))")
 			return args
 		}
 		sb.WriteString(" AND (")
-		args = appendGlobalGrantPredicate(sb, args, alias, in.AgentID, in.Project, at)
+		args = appendGlobalGrantPredicate(ctx, sb, args, alias, in.AgentID, in.Project, at)
 		sb.WriteString(")")
 		return args
 	default:

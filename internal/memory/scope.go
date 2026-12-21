@@ -81,6 +81,27 @@ func ReadScopeFromContext(ctx context.Context) (Scope, string, string, bool) {
 	return v.Scope, v.Subject, v.Project, ok
 }
 
+type globalReadContextKey struct{}
+
+// WithGlobalReadEnabled records whether the current service instance currently
+// permits projection of approved global grants. Storage queries consult this
+// marker so disabling global publication or clearing its independent approvers
+// removes existing grants from every read entrypoint without deleting history.
+// Absent markers keep legacy direct-store behavior for callers outside a
+// Service; production transports always attach the Service-bound value.
+func WithGlobalReadEnabled(ctx context.Context, enabled bool) context.Context {
+	return context.WithValue(ctx, globalReadContextKey{}, enabled)
+}
+
+// GlobalReadEnabled reports whether global grant projection is enabled on ctx.
+func GlobalReadEnabled(ctx context.Context) bool {
+	v, ok := ctx.Value(globalReadContextKey{}).(bool)
+	if !ok {
+		return true
+	}
+	return v
+}
+
 // resolveScopeActor validates the optional scope and resolves the trusted
 // subject/project for writes. Empty scope keeps legacy project behavior.
 // personal requires no project and a trusted subject; global is not a write
@@ -205,12 +226,14 @@ func trustedSubject(ctx context.Context) (string, bool) {
 // ReadVisibilityRechecker re-verifies candidate rows against current persisted
 // scope/grant/verification state immediately before returning them.
 type ReadVisibilityRechecker interface {
-	RecheckReadVisible(ctx context.Context, id string, scope Scope, agentID, project string, includeStale bool, at time.Time) (bool, error)
+	RecheckReadVisible(ctx context.Context, id string, scope Scope, agentID, project string, includeRaw, includeStale bool, at time.Time) (bool, error)
 }
 
 // recheckVisible returns the set of visible IDs for an explicit scope. Legacy
-// empty scope returns nil and leaves the historical path untouched.
-func (s *Service) recheckVisible(ctx context.Context, ids []string, scope Scope, agentID, project string, includeStale bool, at time.Time) (map[string]bool, error) {
+// empty scope returns nil and leaves the historical path untouched. IncludeRaw
+// and the query instant are forwarded unchanged so initial screening and the
+// pre-return recheck apply identical filters.
+func (s *Service) recheckVisible(ctx context.Context, ids []string, scope Scope, agentID, project string, includeRaw, includeStale bool, at time.Time) (map[string]bool, error) {
 	if scope == "" {
 		return nil, nil
 	}
@@ -223,7 +246,7 @@ func (s *Service) recheckVisible(ctx context.Context, ids []string, scope Scope,
 		if visible[id] {
 			continue
 		}
-		ok, err := checker.RecheckReadVisible(ctx, id, scope, agentID, project, includeStale, at)
+		ok, err := checker.RecheckReadVisible(ctx, id, scope, agentID, project, includeRaw, includeStale, at)
 		if err != nil {
 			return nil, err
 		}
@@ -256,6 +279,7 @@ func (s *Service) GetScoped(ctx context.Context, id string, in ScopedGetInput) (
 		return s.Get(ctx, id)
 	}
 	ctx = WithVerificationPolicy(ctx, s.verification)
+	ctx = s.ReadContext(ctx)
 	ctx, scope, subject, project, err := resolveScopeActor(ctx, scope, in.AgentID, in.Project, access.Recall)
 	if err != nil {
 		return nil, fmt.Errorf("memory: read scope denied: %w", err)
@@ -276,7 +300,7 @@ func (s *Service) GetScoped(ctx context.Context, id string, in ScopedGetInput) (
 	if err != nil {
 		return nil, err
 	}
-	visible, err := s.recheckVisible(ctx, []string{id}, scope, subject, project, false, s.clock().UTC())
+	visible, err := s.recheckVisible(ctx, []string{id}, scope, subject, project, false, false, s.clock().UTC())
 	if err != nil {
 		return nil, err
 	}

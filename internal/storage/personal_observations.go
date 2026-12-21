@@ -122,11 +122,42 @@ func getPersonalObservation(ctx context.Context, q interface {
 
 func scanPersonalList(rows *sql.Rows) ([]memory.Observation, error) { return scanObsList(rows) }
 
+func personalSearchTokens(query string) ([]string, string) {
+	exact := strings.ToLower(strings.TrimSpace(query))
+	return strings.Fields(exact), exact
+}
+
+// personalLexicalScore is the shared SQLite/PostgreSQL lexical relevance scale
+// (title 6, body 2, tags 1 per query token, plus an exact-title bonus). It is
+// used for personal ranking and for cross-domain combined ranking so personal
+// rows and shared project/global rows are ordered on a comparable scale.
+func personalLexicalScore(o memory.Observation, tokens []string, exact string) float64 {
+	score := 0.0
+	lowerTitle := strings.ToLower(o.Title)
+	lowerContent := strings.ToLower(o.Content)
+	lowerTags := strings.ToLower(strings.Join(o.Tags, " "))
+	for _, tok := range tokens {
+		if strings.Contains(lowerTitle, tok) {
+			score += 6.0
+		}
+		if strings.Contains(lowerContent, tok) {
+			score += 2.0
+		}
+		if strings.Contains(lowerTags, tok) {
+			score += 1.0
+		}
+	}
+	if exact != "" && strings.ToLower(strings.TrimSpace(o.Title)) == exact {
+		score += 8.0
+	}
+	return score
+}
+
 func personalSearch(ctx context.Context, db *dbHandle, in memory.SearchInput, limit int, asOf time.Time) ([]memory.SearchResult, error) {
 	if strings.TrimSpace(in.AgentID) == "" {
 		return nil, nil
 	}
-	tokens := strings.Fields(strings.ToLower(strings.TrimSpace(in.Query)))
+	tokens, exact := personalSearchTokens(in.Query)
 	if len(tokens) == 0 {
 		return nil, nil
 	}
@@ -165,7 +196,22 @@ func personalSearch(ctx context.Context, db *dbHandle, in memory.SearchInput, li
 		sb.WriteString(` AND ` + db.tagExistsPredicate("po"))
 		args = append(args, tag)
 	}
-	sb.WriteString(` ORDER BY po.created_at DESC, po.id LIMIT ?`)
+	// Rank by relevance BEFORE applying LIMIT; otherwise newer weak matches can
+	// evict an older exact-title row before scoring. The tie-breakers make
+	// repeated calls/limits produce stable prefixes.
+	var scoreParts []string
+	for _, tok := range tokens {
+		pat := "%" + escapeLike(tok) + "%"
+		scoreParts = append(scoreParts, `(CASE WHEN LOWER(po.title) LIKE ? ESCAPE '\' THEN 6.0 ELSE 0 END + CASE WHEN LOWER(po.content) LIKE ? ESCAPE '\' THEN 2.0 ELSE 0 END + CASE WHEN LOWER(CAST(po.tags AS TEXT)) LIKE ? ESCAPE '\' THEN 1.0 ELSE 0 END)`)
+		args = append(args, pat, pat, pat)
+	}
+	scoreExpr := strings.Join(scoreParts, " + ")
+	if scoreExpr == "" {
+		scoreExpr = "0.0"
+	}
+	scoreExpr += ` + CASE WHEN LOWER(TRIM(po.title)) = ? THEN 8.0 ELSE 0 END`
+	args = append(args, exact)
+	sb.WriteString(` ORDER BY (` + scoreExpr + `) DESC, po.created_at DESC, po.id ASC LIMIT ?`)
 	args = append(args, limit)
 	rows, err := db.QueryContext(ctx, sb.String(), args...)
 	if err != nil {
@@ -179,13 +225,7 @@ func personalSearch(ctx context.Context, db *dbHandle, in memory.SearchInput, li
 	out := make([]memory.SearchResult, 0, len(list))
 	for i := range list {
 		o := list[i]
-		score := 1.0
-		lowerTitle := strings.ToLower(o.Title)
-		for _, tok := range tokens {
-			if strings.Contains(lowerTitle, tok) {
-				score += 2.0
-			}
-		}
+		score := personalLexicalScore(o, tokens, exact)
 		out = append(out, memory.SearchResult{
 			Observation: o, Score: score, BM25: score,
 			Snippet: personalSnippet(o.Content, tokens, 160),
@@ -228,31 +268,31 @@ func personalSnippet(content string, tokens []string, maxRunes int) string {
 	return s
 }
 
-func mergeScopedSearchResults(base, extra []memory.SearchResult, limit int) []memory.SearchResult {
+func mergeScopedSearchResults(base, extra []memory.SearchResult, limit int, query string) []memory.SearchResult {
 	if len(extra) == 0 {
 		return base
 	}
+	tokens, exact := personalSearchTokens(query)
 	byID := make(map[string]int, len(base))
 	merged := make([]memory.SearchResult, 0, len(base)+len(extra))
-	for _, r := range base {
+	add := func(r memory.SearchResult) {
+		score := personalLexicalScore(r.Observation, tokens, exact)
+		r.BM25 = score
+		r.Score = score
 		if idx, ok := byID[r.Observation.ID]; ok {
-			if r.BM25 > merged[idx].BM25 {
+			if score > personalLexicalScore(merged[idx].Observation, tokens, exact) {
 				merged[idx] = r
 			}
-			continue
+			return
 		}
 		byID[r.Observation.ID] = len(merged)
 		merged = append(merged, r)
 	}
+	for _, r := range base {
+		add(r)
+	}
 	for _, r := range extra {
-		if idx, ok := byID[r.Observation.ID]; ok {
-			if r.BM25 > merged[idx].BM25 {
-				merged[idx] = r
-			}
-			continue
-		}
-		byID[r.Observation.ID] = len(merged)
-		merged = append(merged, r)
+		add(r)
 	}
 	sort.SliceStable(merged, func(i, j int) bool {
 		if merged[i].BM25 != merged[j].BM25 {

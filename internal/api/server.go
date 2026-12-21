@@ -343,6 +343,9 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) withAccess(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.mem != nil {
+			r = r.WithContext(s.mem.ReadContext(r.Context()))
+		}
 		if r.URL.Path == "/healthz" || r.URL.Path == "/v1/capabilities" || r.URL.Path == "/v1/continuity/capabilities" {
 			next.ServeHTTP(w, r)
 			return

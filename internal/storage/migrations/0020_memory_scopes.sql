@@ -103,6 +103,7 @@ CREATE TABLE observation_global_grants (
     content_hash TEXT NOT NULL,
     audience_subject TEXT NOT NULL,
     applicable_project TEXT NOT NULL DEFAULT '',
+    application_basis TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL CHECK (status IN ('pending','approved','rejected','revoked')),
     approval_basis TEXT NOT NULL DEFAULT '',
     approval_payload_hash TEXT NOT NULL DEFAULT '',

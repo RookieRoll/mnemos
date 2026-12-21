@@ -171,6 +171,9 @@ func (s *Server) prepareWriteScope(ctx context.Context, scope memory.Scope, agen
 // prepareReadScope validates an explicit read scope. Empty keeps the legacy
 // handler path untouched (so old clients retain their original restrictions).
 func (s *Server) prepareReadScope(ctx context.Context, scope memory.Scope, agentID, project string) (context.Context, memory.Scope, string, string, error) {
+	if s.cfg.Memory != nil {
+		ctx = s.cfg.Memory.ReadContext(ctx)
+	}
 	if scope == "" {
 		return ctx, "", agentID, project, nil
 	}
@@ -264,45 +267,66 @@ func (s *Server) resolveReadScopeForTool(ctx context.Context, rawScope, agentID,
 // toolGlobalPublication applies to publish one existing eligible project
 // observation through the three write tools' scope="global" branch. It never
 // inserts a new observation and never approves its own request.
-func (s *Server) toolGlobalPublication(ctx context.Context, start time.Time, project, agentID, observationID, audience string, applicable *string, validUntil, eventKey, reason string) (*mcpsdk.CallToolResult, any, error) {
+func (s *Server) rejectGlobalPublication(start time.Time, err error) (*mcpsdk.CallToolResult, any, error) {
+	if s.cfg.Memory != nil {
+		s.cfg.Memory.RecordPublicationRejected()
+	}
+	return s.rejectWrite(start, err)
+}
+
+func (s *Server) toolGlobalPublication(ctx context.Context, start time.Time, project, agentID, observationID, audience string, applicable *string, validUntil, eventKey, reason, sessionID string) (*mcpsdk.CallToolResult, any, error) {
 	if s.cfg.Memory == nil {
-		return s.rejectWrite(start, fmt.Errorf("memory service not wired"))
+		return s.rejectGlobalPublication(start, fmt.Errorf("memory service not wired"))
+	}
+	if strings.TrimSpace(sessionID) != "" {
+		return s.rejectGlobalPublication(start, fmt.Errorf("%w: session_id is not applicable to a global publication application", memory.ErrInvalidEvolutionInput))
 	}
 	if strings.TrimSpace(project) == "" || project == "*" || project == GlobalProject {
-		return s.rejectWrite(start, fmt.Errorf("%w: global publication requires an explicit source project", access.ErrDenied))
+		return s.rejectGlobalPublication(start, fmt.Errorf("%w: global publication requires an explicit source project", access.ErrDenied))
 	}
 	resolved, err := s.fixedResolvedProject(project, true)
 	if err != nil {
-		return s.rejectWrite(start, err)
+		return s.rejectGlobalPublication(start, err)
 	}
 	if strings.TrimSpace(resolved) == "" || resolved == "*" || resolved == GlobalProject {
-		return s.rejectWrite(start, fmt.Errorf("%w: global publication requires an explicit source project", access.ErrDenied))
+		return s.rejectGlobalPublication(start, fmt.Errorf("%w: global publication requires an explicit source project", access.ErrDenied))
 	}
 	subject, err := s.scopeSubject(ctx, agentID)
 	if err != nil {
-		return s.rejectWrite(start, err)
+		return s.rejectGlobalPublication(start, err)
 	}
 	if err := s.validateTaskForProject(ctx, agentID, resolved); err != nil {
-		return s.rejectWrite(start, err)
+		return s.rejectGlobalPublication(start, err)
+	}
+	// Inherit the same capability/project checks as ordinary project writes even
+	// before the service validates the source record. Managed transports without
+	// Capture+Write or bound to another project fail here with no storage writes.
+	if access.Bound(ctx) {
+		if _, _, err := access.Scope(ctx, subject, resolved, access.Capture); err != nil {
+			return s.rejectGlobalPublication(start, fmt.Errorf("global publication capture scope denied: %w", err))
+		}
+		if _, _, err := access.Scope(ctx, subject, resolved, access.Write); err != nil {
+			return s.rejectGlobalPublication(start, fmt.Errorf("global publication write scope denied: %w", err))
+		}
 	}
 	if strings.TrimSpace(observationID) == "" {
-		return s.rejectWrite(start, fmt.Errorf("%w: global publication requires observation_id of an existing eligible record", memory.ErrInvalidEvolutionInput))
+		return s.rejectGlobalPublication(start, fmt.Errorf("%w: global publication requires observation_id of an existing eligible record", memory.ErrInvalidEvolutionInput))
 	}
 	if strings.TrimSpace(audience) == "" {
-		return s.rejectWrite(start, fmt.Errorf("%w: global publication requires an explicit audience_subject", memory.ErrInvalidEvolutionInput))
+		return s.rejectGlobalPublication(start, fmt.Errorf("%w: global publication requires an explicit audience_subject", memory.ErrInvalidEvolutionInput))
 	}
 	if applicable == nil {
-		return s.rejectWrite(start, fmt.Errorf("%w: applicable_project is required (use empty string explicitly for a no-project audience)", memory.ErrInvalidEvolutionInput))
+		return s.rejectGlobalPublication(start, fmt.Errorf("%w: applicable_project is required (use empty string explicitly for a no-project audience)", memory.ErrInvalidEvolutionInput))
 	}
 	if strings.TrimSpace(validUntil) == "" {
-		return s.rejectWrite(start, fmt.Errorf("%w: global publication requires valid_until", memory.ErrInvalidEvolutionInput))
+		return s.rejectGlobalPublication(start, fmt.Errorf("%w: global publication requires valid_until", memory.ErrInvalidEvolutionInput))
 	}
 	expiry, err := parseTime(validUntil)
 	if err != nil || expiry == nil {
 		if err == nil {
 			err = fmt.Errorf("valid_until is required")
 		}
-		return s.rejectWrite(start, fmt.Errorf("%w: %v", memory.ErrInvalidEvolutionInput, err))
+		return s.rejectGlobalPublication(start, fmt.Errorf("%w: %v", memory.ErrInvalidEvolutionInput, err))
 	}
 	ctx = access.WithTrustedSubject(ctx, subject)
 	if s.fixedAgentEnabled() {
@@ -324,6 +348,7 @@ func (s *Server) toolGlobalPublication(ctx context.Context, start time.Time, pro
 		"grant_id": g.ID, "id": g.ID, "result": resultName, "replayed": replayed, "status": g.Status,
 		"observation_id": g.ObservationID, "source_project": g.SourceProject, "author_id": g.AuthorID,
 		"audience_subject": g.AudienceSubject, "applicable_project": g.ApplicableProject,
-		"valid_until": g.ValidUntil, "event_key": g.EventKey,
+		"application_basis": g.ApplicationBasis,
+		"valid_until":       g.ValidUntil, "event_key": g.EventKey,
 	})
 }

@@ -20,6 +20,12 @@ func (d *DB) Cues() *CueStore { return &CueStore{db: d.sql} }
 // CueStore stores and queries observation action cues.
 type CueStore struct{ db *dbHandle }
 
+// RecheckReadVisible delegates to the observation visibility recheck so cue
+// matching re-validates live grants/ownership immediately before returning.
+func (s *CueStore) RecheckReadVisible(ctx context.Context, id string, scope memory.Scope, agentID, project string, includeRaw, includeStale bool, at time.Time) (bool, error) {
+	return (&obsStore{db: s.db}).RecheckReadVisible(ctx, id, scope, agentID, project, includeRaw, includeStale, at)
+}
+
 // HasBindings reports whether a logical export would omit action cue bindings.
 func (s *CueStore) HasBindings(ctx context.Context) (bool, error) {
 	var found bool

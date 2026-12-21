@@ -269,7 +269,7 @@ func (s *obsStore) searchPostgres(ctx context.Context, in memory.SearchInput, li
 		if err != nil {
 			return nil, err
 		}
-		results = mergeScopedSearchResults(results, extra, limit)
+		results = mergeScopedSearchResults(results, extra, limit, in.Query)
 	}
 	return results, nil
 }

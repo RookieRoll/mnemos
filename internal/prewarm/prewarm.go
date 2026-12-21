@@ -242,6 +242,45 @@ func (s *Service) Build(ctx context.Context, req Request) (*Block, error) {
 		}
 		sections = append(sections, draft)
 	}
+	if scope, subject, project, ok := memory.ReadScopeFromContext(ctx); ok && scope != "" && scope != memory.ScopeProject {
+		checker, ok := s.obs.(interface {
+			RecheckReadVisible(ctx context.Context, id string, scope memory.Scope, agentID, project string, includeRaw, includeStale bool, at time.Time) (bool, error)
+		})
+		if !ok {
+			return nil, fmt.Errorf("prewarm: visibility recheck unavailable for %s scope", scope)
+		}
+		now := s.clock().UTC()
+		visible := make(map[string]bool)
+		filtered := sections[:0]
+		for _, d := range sections {
+			if len(d.items) > 0 {
+				kept := d.items[:0]
+				for _, item := range d.items {
+					if item.ref.Kind == injection.KindObservation && item.ref.ID != "" {
+						vis, cached := visible[item.ref.ID]
+						if !cached {
+							var err error
+							vis, err = checker.RecheckReadVisible(ctx, item.ref.ID, scope, subject, project, false, false, now)
+							if err != nil {
+								return nil, fmt.Errorf("prewarm: recheck visibility: %w", err)
+							}
+							visible[item.ref.ID] = vis
+						}
+						if !vis {
+							continue
+						}
+					}
+					kept = append(kept, item)
+				}
+				d.items = kept
+				if len(d.items) == 0 && d.body == "" {
+					continue
+				}
+			}
+			filtered = append(filtered, d)
+		}
+		sections = filtered
+	}
 
 	// Scan complete candidate material before selection; section scans preserve
 	// detection across item boundaries even when compact forms are selected.

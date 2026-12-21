@@ -293,17 +293,22 @@ func TestGlobalPublicationIndependentAuthorityPersistenceAndConcurrentRevoke(t *
 		future := time.Now().UTC().Add(time.Hour)
 		applyIn := memory.GlobalPublicationInput{
 			ObservationID: obs.Observation.ID, Project: "proj-a", AudienceSubject: "bot-b",
-			ApplicableProject: "proj-b", ValidUntil: future, EventKey: "apply-1",
+			ApplicableProject: "proj-b", ValidUntil: future, EventKey: "apply-1", Reason: "team rollout rationale",
 		}
 		grant, replayed, err := svc.ApplyGlobalPublication(ctxAuthor, applyIn)
-		if err != nil || replayed || grant.Status != "pending" {
+		if err != nil || replayed || grant.Status != "pending" || grant.ApplicationBasis != "team rollout rationale" {
 			t.Fatalf("apply grant: %+v replay=%v err=%v", grant, replayed, err)
 		}
-		// Same event key with a different payload is rejected.
+		// Same event key with a different payload is rejected, including a reason edit.
 		changed := applyIn
 		changed.ApplicableProject = "proj-c"
 		if _, _, err := svc.ApplyGlobalPublication(ctxAuthor, changed); !errors.Is(err, memory.ErrConflict) {
 			t.Fatalf("same event key changed payload err=%v want conflict", err)
+		}
+		changed = applyIn
+		changed.Reason = "edited after submission"
+		if _, _, err := svc.ApplyGlobalPublication(ctxAuthor, changed); !errors.Is(err, memory.ErrConflict) {
+			t.Fatalf("same event key changed application reason err=%v want conflict", err)
 		}
 		// Verification authority is not publication approval authority.
 		if _, _, err := svc.ApproveGlobalPublication(ctxVerifier, memory.GlobalApprovalInput{
