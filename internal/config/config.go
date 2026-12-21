@@ -660,8 +660,8 @@ func validateMCPHTTP(cfg MCPHTTPConfig) error {
 		if err != nil {
 			return fmt.Errorf("config: mcp_http.listen_addr must be host:port: %w", err)
 		}
-		if host != "127.0.0.1" {
-			return fmt.Errorf("config: mcp_http.listen_addr must bind loopback 127.0.0.1, got %q", host)
+		if host != "127.0.0.1" && host != "0.0.0.0" {
+			return fmt.Errorf("config: mcp_http.listen_addr must bind 127.0.0.1 or 0.0.0.0, got %q", host)
 		}
 		p, err := strconv.Atoi(port)
 		if err != nil || p < 1 || p > 65535 {

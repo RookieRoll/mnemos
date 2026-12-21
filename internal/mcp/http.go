@@ -131,15 +131,15 @@ func (h *HTTPServer) newHandler(id string) *mcpsdk.StreamableHTTPHandler {
 	)
 }
 
-// ValidateLoopbackAddr accepts only an explicit 127.0.0.1 host with a numeric
-// port in 1..65535. Wildcard, hostname, and IPv6 listeners are rejected.
+// ValidateLoopbackAddr accepts an explicit 127.0.0.1 or 0.0.0.0 host with a
+// numeric port in 1..65535. Empty hosts, hostnames, and IPv6 listeners are rejected.
 func ValidateLoopbackAddr(addr string) error {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return fmt.Errorf("mcp: invalid listen address %q: %w", addr, err)
 	}
-	if host != "127.0.0.1" {
-		return fmt.Errorf("mcp: listen address must bind loopback 127.0.0.1, got %q", host)
+	if host != "127.0.0.1" && host != "0.0.0.0" {
+		return fmt.Errorf("mcp: listen address must bind 127.0.0.1 or 0.0.0.0, got %q", host)
 	}
 	p, err := strconv.Atoi(port)
 	if err != nil || p < 1 || p > 65535 {

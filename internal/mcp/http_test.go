@@ -229,13 +229,15 @@ func TestHTTPServerFailClosedPathsAndHealthz(t *testing.T) {
 }
 
 func TestHTTPServerValidationHelpers(t *testing.T) {
-	for _, bad := range []string{"", "127.0.0.1", "0.0.0.0:18765", ":18765", "localhost:18765", "127.0.0.1:0", "127.0.0.1:99999", "[::1]:18765"} {
+	for _, bad := range []string{"", "127.0.0.1", ":18765", "localhost:18765", "192.168.1.1:18765", "127.0.0.1:0", "127.0.0.1:99999", "[::1]:18765"} {
 		if err := mcp.ValidateLoopbackAddr(bad); err == nil {
 			t.Errorf("ValidateLoopbackAddr(%q) accepted invalid address", bad)
 		}
 	}
-	if err := mcp.ValidateLoopbackAddr("127.0.0.1:18765"); err != nil {
-		t.Errorf("ValidateLoopbackAddr(valid) = %v", err)
+	for _, good := range []string{"127.0.0.1:18765", "0.0.0.0:18765"} {
+		if err := mcp.ValidateLoopbackAddr(good); err != nil {
+			t.Errorf("ValidateLoopbackAddr(%q) = %v", good, err)
+		}
 	}
 	cfg := mcp.Config{Name: "mnemos", Version: "test"}
 	health := func(context.Context) error { return nil }
@@ -247,11 +249,14 @@ func TestHTTPServerValidationHelpers(t *testing.T) {
 	if strings.Join(h.AllowedAgents(), ",") != strings.Join(validIDs, ",") || h.Identities() != len(validIDs) {
 		t.Fatalf("AllowedAgents=%v want %v", h.AllowedAgents(), validIDs)
 	}
+	if _, err := mcp.NewHTTPServer(mcp.HTTPConfig{Base: cfg, AllowedAgents: []string{httpAgentA}, ListenAddr: "0.0.0.0:18765", SessionTimeout: time.Minute, HealthCheck: health}); err != nil {
+		t.Fatalf("NewHTTPServer rejected 0.0.0.0 listen addr: %v", err)
+	}
 	for _, tc := range []struct {
 		name string
 		cfg  mcp.HTTPConfig
 	}{
-		{"non-loopback", mcp.HTTPConfig{Base: cfg, AllowedAgents: []string{httpAgentA}, ListenAddr: "0.0.0.0:18765", SessionTimeout: time.Minute, HealthCheck: health}},
+		{"hostname listen", mcp.HTTPConfig{Base: cfg, AllowedAgents: []string{httpAgentA}, ListenAddr: "localhost:18765", SessionTimeout: time.Minute, HealthCheck: health}},
 		{"zero timeout", mcp.HTTPConfig{Base: cfg, AllowedAgents: []string{httpAgentA}, ListenAddr: "127.0.0.1:18765", HealthCheck: health}},
 		{"empty id", mcp.HTTPConfig{Base: cfg, AllowedAgents: []string{""}, ListenAddr: "127.0.0.1:18765", SessionTimeout: time.Minute, HealthCheck: health}},
 		{"default id", mcp.HTTPConfig{Base: cfg, AllowedAgents: []string{"default"}, ListenAddr: "127.0.0.1:18765", SessionTimeout: time.Minute, HealthCheck: health}},

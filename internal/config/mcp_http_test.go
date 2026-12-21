@@ -93,9 +93,9 @@ func TestMCPHTTPConfigRejectsInvalidValues(t *testing.T) {
 		name string
 		body string
 	}{
-		{"wildcard listen", "[mcp_http]\nlisten_addr = \"0.0.0.0:18765\"\n"},
 		{"empty host listen", "[mcp_http]\nlisten_addr = \":18765\"\n"},
 		{"localhost name", "[mcp_http]\nlisten_addr = \"localhost:18765\"\n"},
+		{"lan ip listen", "[mcp_http]\nlisten_addr = \"192.168.1.1:18765\"\n"},
 		{"bad port", "[mcp_http]\nlisten_addr = \"127.0.0.1:70000\"\n"},
 		{"bad timeout", "[mcp_http]\nsession_timeout = \"0s\"\n"},
 		{"unparseable timeout", "[mcp_http]\nsession_timeout = \"soon\"\n"},
