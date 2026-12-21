@@ -123,3 +123,42 @@ func TestCapabilitiesPinnedMemorySemantics(t *testing.T) {
 		t.Errorf("pinned_memory_semantics in the capability JSON = %v, want %q", doc["pinned_memory_semantics"], c.PinnedMemorySemantics)
 	}
 }
+
+func TestCapabilitiesScopesRequireTransportProof(t *testing.T) {
+	db, err := storage.Open(context.Background(), filepath.Join(t.TempDir(), "scope-caps.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	publication := memory.GlobalPublicationConfig{Enabled: true, Approvers: map[string][]string{"proj": {"publisher"}}}
+
+	// Default startup (no transport proof) advertises only project, even with
+	// a capable store and configured publication approvers.
+	defaultSvc := memory.NewService(memory.Config{Store: db.Observations(), GlobalPublication: publication})
+	if c := defaultSvc.Capabilities(); len(c.Scopes) != 1 || c.Scopes[0] != "project" || c.PersonalScope || c.GlobalPublication {
+		t.Fatalf("default startup capabilities must stay closed: %+v", c)
+	}
+	// Explicit no-project task proof opens direct personal; global stays
+	// closed without publication authorization proof.
+	personalSvc := memory.NewService(memory.Config{Store: db.Observations(), GlobalPublication: publication, ScopeCapabilities: memory.ScopeCapabilities{Personal: true}})
+	if c := personalSvc.Capabilities(); !c.PersonalScope || c.GlobalPublication || len(c.Scopes) != 2 || c.Scopes[1] != "personal" {
+		t.Fatalf("fixed personal capabilities wrong: %+v", c)
+	}
+	// In-project combined proof keeps direct personal closed but declares
+	// combined when global publication is also available.
+	combinedSvc := memory.NewService(memory.Config{Store: db.Observations(), GlobalPublication: publication, ScopeCapabilities: memory.ScopeCapabilities{Combined: true, GlobalPublication: true}})
+	if c := combinedSvc.Capabilities(); c.PersonalScope || !c.GlobalPublication || len(c.Scopes) != 3 || c.Scopes[2] != "combined" {
+		t.Fatalf("in-project combined capabilities wrong: %+v", c)
+	}
+	// Global publication requires independent approver config plus proof, and
+	// combined appears only when both domains are actually open.
+	globalSvc := memory.NewService(memory.Config{Store: db.Observations(), GlobalPublication: memory.GlobalPublicationConfig{Enabled: true}, ScopeCapabilities: memory.ScopeCapabilities{GlobalPublication: true}})
+	if c := globalSvc.Capabilities(); c.GlobalPublication || c.PersonalScope || len(c.Scopes) != 1 || c.Scopes[0] != "project" {
+		t.Fatalf("global capability advertised without approvers: %+v", c)
+	}
+	bothSvc := memory.NewService(memory.Config{Store: db.Observations(), GlobalPublication: publication, ScopeCapabilities: memory.ScopeCapabilities{Personal: true, GlobalPublication: true}})
+	c := bothSvc.Capabilities()
+	if !c.PersonalScope || !c.GlobalPublication || len(c.Scopes) != 4 || c.Scopes[3] != "combined" {
+		t.Fatalf("proven scope capabilities wrong: %+v", c)
+	}
+}

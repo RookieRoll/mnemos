@@ -86,7 +86,7 @@ type checkpointArgs struct {
 	ExpectedRevision *int64             `json:"expected_revision"`
 	RequestID        string             `json:"request_id"`
 	Visibility       string             `json:"visibility,omitempty"`
-	Scope            string             `json:"scope,omitempty" jsonschema:"optional explicit scope: personal (owner-only personal checkpoint, no project) or project (requires project); omitted keeps legacy continuity behavior"`
+	Scope            string             `json:"scope,omitempty" jsonschema:"optional explicit scope: personal (requires trusted subject and explicit per-task no-project state; owner-only checkpoint, no project) or project (requires project); omitted keeps legacy continuity behavior"`
 	Payload          *checkpointPayload `json:"payload,omitempty"`
 }
 

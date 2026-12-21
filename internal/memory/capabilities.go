@@ -13,6 +13,19 @@ const (
 	tierPortable   = "portable"
 )
 
+// ScopeCapabilities declares which optional scope domains the active serving
+// transport has proven it can authenticate. Store support is checked
+// separately; missing proof keeps the capability closed.
+type ScopeCapabilities struct {
+	// Personal proves a trusted transport can supply an explicit per-task
+	// no-project state for direct personal scope.
+	Personal bool
+	// Combined proves a trusted transport can bind subject and project for
+	// in-project retrieval of the caller's own personal rows.
+	Combined          bool
+	GlobalPublication bool
+}
+
 // Capabilities is an honest, behaviour-bound statement of which parts of the
 // mcp-memory-spec this store actually satisfies right now. The Tiers list is
 // DERIVED from the flags below, never hardcoded: a hybrid-capable build that
@@ -75,9 +88,9 @@ type Capabilities struct {
 	// edges and contradiction-aware scoring during memory search.
 	GraphRetrieval bool `json:"graph_retrieval"`
 
-	// Scope support is reported from the live store capabilities. Clients
-	// must check these flags before sending the optional scope field; missing
-	// support keeps legacy project behavior only.
+	// Scope support is reported from the live store capabilities and transport
+	// proof. Clients must check these flags before sending the optional scope
+	// field; missing support keeps legacy project behavior only.
 	Scopes            []string `json:"scopes"`
 	PersonalScope     bool     `json:"personal_scope"`
 	GlobalPublication bool     `json:"global_publication"`
@@ -122,18 +135,22 @@ func (s *Service) Capabilities() Capabilities {
 	c.NearDupWindow, c.DeterministicDedupSemantics = s.dedupSemantics()
 	c.Tiers = c.tiers()
 	c.Scopes = []string{"project"}
-	if _, ok := s.store.(PersonalScopeStore); ok {
+	_, personalStore := s.store.(PersonalScopeStore)
+	personalDirect := personalStore && s.scopeCaps.Personal
+	if personalDirect {
 		c.PersonalScope = true
 		c.Scopes = append(c.Scopes, "personal")
 	}
-	if _, ok := s.store.(GlobalPublicationStore); ok {
+	global := false
+	if _, ok := s.store.(GlobalPublicationStore); ok && s.scopeCaps.GlobalPublication && s.publication.Enabled && s.publication.HasApprovers() {
+		global = true
 		c.GlobalPublication = true
 		c.Scopes = append(c.Scopes, "global")
 	}
-	if c.PersonalScope && c.GlobalPublication {
+	if personalStore && (s.scopeCaps.Personal || s.scopeCaps.Combined) && global {
 		c.Scopes = append(c.Scopes, "combined")
 	}
-	c.ScopeSemantics = "empty scope keeps legacy project behavior; project requires explicit project; personal requires a trusted subject and no project; global is publication-only through independent approval and never a direct write or session; combined reads the caller's personal plus current project visibility plus explicitly authorized global grants"
+	c.ScopeSemantics = "empty scope keeps legacy project behavior; project requires explicit project; personal requires a server-side trusted subject plus an explicit per-task no-project state from a trusted transport (missing fields, FixedAgentID, or request scope never infer it); global is publication-only through independent approvers and never a direct observation write or session; combined reads the caller's personal plus current project visibility plus explicitly authorized global grants; unproven capabilities stay closed"
 	return c
 }
 

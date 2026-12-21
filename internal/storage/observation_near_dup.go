@@ -77,6 +77,11 @@ func nearDupEligible(o *memory.Observation) bool {
 // inclusive at the cutoff: a candidate touched exactly one window ago still
 // merges.
 func resolveNearDupTx(ctx context.Context, tx *sql.Tx, d *dbHandle, o *memory.Observation, window time.Duration, now time.Time) (*nearDupHit, error) {
+	// Near-duplicate folding is intentionally disabled for personal rows: the
+	// merged-away body would otherwise be copied into the shared near-dup ledger.
+	if o.Scope == memory.ScopePersonal {
+		return nil, nil
+	}
 	if window <= 0 || !nearDupEligible(o) || !o.ValidFrom.Equal(o.CreatedAt) || o.ValidUntil != nil {
 		return nil, nil
 	}
@@ -232,6 +237,9 @@ func numericTokens(content string) []string {
 // on the miss path, so the cost is one index lookup on a save that already
 // looked twice.
 func nearDupOutsideWindowTx(ctx context.Context, tx *sql.Tx, d *dbHandle, o *memory.Observation, window time.Duration, now time.Time) (*memory.Observation, error) {
+	if o.Scope == memory.ScopePersonal {
+		return nil, nil
+	}
 	if window <= 0 || o.ContentHashNormalized == "" || !nearDupEligible(o) {
 		return nil, nil
 	}

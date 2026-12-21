@@ -170,7 +170,7 @@ func (d *DB) memoryEfficacy(ctx context.Context, since time.Time, limit int) ([]
 		       COUNT(DISTINCT CASE WHEN s.status = 'ok' THEN s.id END) AS ok_sessions
 		  FROM injections i
 		  JOIN sessions s ON s.id = i.session_id AND s.ended_at IS NOT NULL
-		  LEFT JOIN observations o ON i.kind = 'observation' AND o.id = i.ref_id
+		  LEFT JOIN observations o ON i.kind = 'observation' AND o.id = i.ref_id AND o.scope = 'project'
 		  LEFT JOIN skills      sk ON i.kind = 'skill'       AND sk.id = i.ref_id
 		 WHERE i.created_at >= ?
 		 GROUP BY i.kind, i.ref_id

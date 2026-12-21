@@ -196,7 +196,7 @@ func (s *obsStore) PruneFenced(ctx context.Context, fence maintenance.Fence, now
 		return 0, err
 	}
 	res, err := tx.ExecContext(ctx,
-		`DELETE FROM observations WHERE pinned = 0 AND expires_at IS NOT NULL AND expires_at <= ?`,
+		`DELETE FROM observations WHERE pinned = 0 AND scope = 'project' AND expires_at IS NOT NULL AND expires_at <= ?`,
 		now.UTC())
 	if err != nil {
 		return 0, fmt.Errorf("storage: fenced prune observations: %w", err)
@@ -244,7 +244,7 @@ func (s *obsStore) DecayImportanceFenced(ctx context.Context, fence maintenance.
 		cutoff := time.Now().UTC().AddDate(0, 0, -staleDays)
 		res, err := tx.ExecContext(ctx, `UPDATE observations
 			SET importance = `+s.db.maxScalar("1", "importance - ?")+`
-			WHERE importance > 1 AND pinned = 0
+			WHERE importance > 1 AND pinned = 0 AND scope = 'project'
 			AND COALESCE(last_accessed_at, created_at) < ?`, amount, cutoff)
 		if err != nil {
 			return 0, fmt.Errorf("storage: fenced decay observations: %w", err)
@@ -286,7 +286,7 @@ func (s *obsStore) SaveDreamJournalFenced(ctx context.Context, fence maintenance
 	if err := checkMaintenanceFence(ctx, tx, s.db, fence); err != nil {
 		return nil, err
 	}
-	existing, err := scanObs(tx.QueryRowContext(ctx, s.db.selectObsSQL()+` WHERE id = ?`, fence.CycleID))
+	existing, err := scanObs(tx.QueryRowContext(ctx, s.db.selectObsSQL()+` WHERE id = ? AND scope = 'project'`, fence.CycleID))
 	if err == nil {
 		cycleTag := "dream-cycle:" + fence.CycleID
 		matches := existing.Type == memory.TypeDream

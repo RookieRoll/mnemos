@@ -159,8 +159,8 @@ func TestPGVerificationMigrationUpgradeRollbackAndIndexes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(migrations) != 2 || migrations[0].version != 1 || migrations[1].version != 2 || migrations[1].name != "observation_verifications" {
-		t.Fatalf("PG migrations=%+v want baseline + 0002_observation_verifications", migrations)
+	if len(migrations) != 3 || migrations[0].version != 1 || migrations[1].version != 2 || migrations[1].name != "observation_verifications" || migrations[2].version != 3 || migrations[2].name != "memory_scopes" {
+		t.Fatalf("PG migrations=%+v want baseline + 0002_observation_verifications + 0003_memory_scopes", migrations)
 	}
 	// Failed 0002 transaction rolls back table and ledger row together.
 	bad := pgMigration{version: 2, name: "bad_verification", checksum: "x", sql: "CREATE TABLE rollback_verification(id INTEGER); CREATE TABLE broken("}
@@ -188,7 +188,7 @@ func TestPGVerificationMigrationUpgradeRollbackAndIndexes(t *testing.T) {
 	wantDB := pgCurrentDatabase(t, dsn)
 	_ = wantDB
 	var count, latest int
-	if err := db.sql.QueryRowContext(ctx, `SELECT count(*),MAX(version) FROM pg_schema_migrations`).Scan(&count, &latest); err != nil || count != 2 || latest != 2 {
+	if err := db.sql.QueryRowContext(ctx, `SELECT count(*),MAX(version) FROM pg_schema_migrations`).Scan(&count, &latest); err != nil || count != 3 || latest != 3 {
 		t.Fatalf("PG upgraded ledger count=%d latest=%d err=%v", count, latest, err)
 	}
 	var content string
@@ -244,7 +244,7 @@ func TestPGVerificationMigrationUpgradeRollbackAndIndexes(t *testing.T) {
 	_ = db.Close()
 	for i := 0; i < 2; i++ {
 		again := pgOpenSchemaDB(t, schemaDSN, Options{})
-		if err := again.sql.QueryRowContext(ctx, `SELECT count(*),MAX(version) FROM pg_schema_migrations`).Scan(&count, &latest); err != nil || count != 2 || latest != 2 {
+		if err := again.sql.QueryRowContext(ctx, `SELECT count(*),MAX(version) FROM pg_schema_migrations`).Scan(&count, &latest); err != nil || count != 3 || latest != 3 {
 			t.Fatalf("PG repeat open count=%d latest=%d err=%v", count, latest, err)
 		}
 		_ = again.Close()

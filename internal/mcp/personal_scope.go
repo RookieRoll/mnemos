@@ -41,6 +41,10 @@ func (s *Server) handlePersonalCheckpoint(ctx context.Context, req *mcpsdk.CallT
 	if err != nil {
 		return scopeContinuityError(err)
 	}
+	if err := requireNoProjectTask(ctx, subject); err != nil {
+		return scopeContinuityError(err)
+	}
+	ctx = access.WithTrustedSubject(ctx, subject)
 	ctx = access.WithPersonalScope(ctx, subject)
 	if in.ProtocolVersion != continuity.ProtocolVersion || strings.TrimSpace(in.SessionID) == "" || len(in.SessionID) > 256 || strings.TrimSpace(in.RequestID) == "" || len(in.RequestID) > 128 || in.ExpectedRevision == nil || *in.ExpectedRevision < 0 {
 		return continuityError(&continuity.Error{Code: "validation", Message: "invalid personal checkpoint identity or revision", Cause: continuity.ErrValidation})
@@ -121,6 +125,10 @@ func (s *Server) handlePersonalResumeContext(ctx context.Context, req *mcpsdk.Ca
 	if err != nil {
 		return scopeContinuityError(err)
 	}
+	if err := requireNoProjectTask(ctx, subject); err != nil {
+		return scopeContinuityError(err)
+	}
+	ctx = access.WithTrustedSubject(ctx, subject)
 	ctx = access.WithPersonalScope(ctx, subject)
 	if strings.TrimSpace(in.SessionID) == "" || len(in.SessionID) > 256 {
 		return continuityError(&continuity.Error{Code: "validation", Message: "exact current personal session required", Cause: continuity.ErrValidation})

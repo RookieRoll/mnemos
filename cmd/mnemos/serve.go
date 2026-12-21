@@ -232,7 +232,8 @@ func runServeWithHost(ctx context.Context, args []string, hostSession func(*http
 	logger.Info("embedding", "provider", embedder.Model(), "dim", embedder.Dimension())
 
 	injLog := injection.NewLogger(db.Injections(), nil)
-	mem := memory.NewService(memoryServiceConfigWithVerification(cfg.Search, cfg.Verification, db.Observations(), embedder, injLog))
+	scopeCaps := serveScopeCapabilities(cfg, transport, mcpHTTPMode, hostSession)
+	mem := memory.NewService(memoryServiceConfigWithPolicies(cfg.Search, cfg.Verification, cfg.GlobalPublication, scopeCaps, db.Observations(), embedder, injLog))
 	sess := session.NewService(session.Config{Store: db.Sessions()})
 	skl := skills.NewService(skills.Config{Store: db.Skills()})
 	rum := newRumination(cfg, db, skl)
@@ -343,6 +344,41 @@ func runServeWithHost(ctx context.Context, args []string, hostSession func(*http
 		return fmt.Errorf("serve: %w", err)
 	}
 	return nil
+}
+
+// serveScopeCapabilities derives the scope capabilities each transport can
+// actually authenticate. Unproven modes stay closed instead of advertising
+// store support that the transport cannot enforce.
+func serveScopeCapabilities(cfg config.Config, transport serveTransport, mcpHTTPMode bool, hostSession func(*http.Request) (access.Identity, bool, error)) memory.ScopeCapabilities {
+	caps := memory.ScopeCapabilities{}
+	switch {
+	case mcpHTTPMode:
+		// Fixed HTTP proves a server-side subject from the route and supports
+		// in-project combined reads, but not an explicit per-task no-project
+		// state; direct personal stays closed until a trusted host adapter
+		// supplies that state.
+		caps.Combined = true
+		caps.GlobalPublication = true
+	case transport.RESTHTTP:
+		// REST HTTP only has a trusted identity when a host resolver is wired;
+		// legacy REST (and managed config without a resolver) has no trusted
+		// subject for scoped or global operations.
+		if hostSession != nil {
+			caps.Combined = true
+			caps.GlobalPublication = true
+		}
+	case cfg.Access.Managed:
+		// Managed stdio sessions are host-bound with an explicit project.
+		caps.Combined = true
+		caps.GlobalPublication = true
+	case cfg.MCP.FixedAgentID != "":
+		// FixedAgentID proves a subject only and supports in-project combined
+		// reads; it is not a per-task no-project confirmation, so direct
+		// personal remains closed.
+		caps.Combined = true
+		caps.GlobalPublication = true
+	}
+	return caps
 }
 
 // serveContinuityFlowConfig keeps every serve transport on the same flow

@@ -18,29 +18,77 @@ import (
 // revoked global publication; revocation is terminal for that content version.
 var ErrGlobalPublicationRevoked = errors.New("memory: global publication revoked")
 
+// GlobalPublicationConfig is the independent authorization policy for global
+// publication approval, revocation, and listing. It is never derived from the
+// verification reviewer allowlist.
+type GlobalPublicationConfig struct {
+	Enabled   bool
+	Approvers map[string][]string
+}
+
+// ApproverAllowed reports whether actor is explicitly configured as a global
+// publication approver for project while the feature is enabled.
+func (c GlobalPublicationConfig) ApproverAllowed(project, actor string) bool {
+	if !c.Enabled || strings.TrimSpace(actor) == "" {
+		return false
+	}
+	for _, allowed := range c.Approvers[project] {
+		if allowed == actor {
+			return true
+		}
+	}
+	return false
+}
+
+// HasApprovers reports whether at least one project approver is configured.
+func (c GlobalPublicationConfig) HasApprovers() bool {
+	if !c.Enabled {
+		return false
+	}
+	for _, ids := range c.Approvers {
+		if len(ids) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// ProjectHasApprovers reports whether the source project has at least one
+// independently configured publication approver.
+func (c GlobalPublicationConfig) ProjectHasApprovers(project string) bool {
+	if !c.Enabled || strings.TrimSpace(project) == "" {
+		return false
+	}
+	return len(c.Approvers[project]) > 0
+}
+
 // GlobalGrant is an explicit audience-scoped authorization to read one
 // verified formal project observation across projects. It never changes the
 // original observation or its author/scope.
 type GlobalGrant struct {
-	ID                 string    `json:"id"`
-	ObservationID      string    `json:"observation_id"`
-	SourceProject      string    `json:"source_project"`
-	AuthorID           string    `json:"author_id"`
-	ContentHash        string    `json:"content_hash"`
-	AudienceSubject    string    `json:"audience_subject"`
-	ApplicableProject  string    `json:"applicable_project"`
-	Status             string    `json:"status"`
-	ApprovalBasis      string    `json:"approval_basis,omitempty"`
-	RequestedBy        string    `json:"requested_by"`
-	ApprovedBy         string    `json:"approved_by,omitempty"`
-	ValidUntil         time.Time `json:"valid_until"`
-	RevocationVersion  int       `json:"revocation_version"`
-	EventKey           string    `json:"event_key"`
-	PayloadHash        string    `json:"payload_hash,omitempty"`
-	ApprovalEventKey   string    `json:"approval_event_key,omitempty"`
-	RevocationEventKey string    `json:"revocation_event_key,omitempty"`
-	CreatedAt          time.Time `json:"created_at"`
-	UpdatedAt          time.Time `json:"updated_at"`
+	ID                    string    `json:"id"`
+	ObservationID         string    `json:"observation_id"`
+	SourceProject         string    `json:"source_project"`
+	AuthorID              string    `json:"author_id"`
+	ContentHash           string    `json:"content_hash"`
+	AudienceSubject       string    `json:"audience_subject"`
+	ApplicableProject     string    `json:"applicable_project"`
+	Status                string    `json:"status"`
+	ApprovalBasis         string    `json:"approval_basis,omitempty"`
+	ApprovalPayloadHash   string    `json:"approval_payload_hash,omitempty"`
+	RequestedBy           string    `json:"requested_by"`
+	ApprovedBy            string    `json:"approved_by,omitempty"`
+	ValidUntil            time.Time `json:"valid_until"`
+	RevocationVersion     int       `json:"revocation_version"`
+	EventKey              string    `json:"event_key"`
+	PayloadHash           string    `json:"payload_hash,omitempty"`
+	ApprovalEventKey      string    `json:"approval_event_key,omitempty"`
+	RevokedBy             string    `json:"revoked_by,omitempty"`
+	RevocationBasis       string    `json:"revocation_basis,omitempty"`
+	RevocationEventKey    string    `json:"revocation_event_key,omitempty"`
+	RevocationPayloadHash string    `json:"revocation_payload_hash,omitempty"`
+	CreatedAt             time.Time `json:"created_at"`
+	UpdatedAt             time.Time `json:"updated_at"`
 }
 
 // GlobalPublicationInput applies to publish the caller's own verified formal
@@ -59,6 +107,7 @@ type GlobalPublicationInput struct {
 // GlobalApprovalInput records independent approval/revocation of one grant.
 type GlobalApprovalInput struct {
 	GrantID  string `json:"grant_id"`
+	Project  string `json:"project,omitempty"`
 	Basis    string `json:"basis,omitempty"`
 	EventKey string `json:"event_key"`
 	Reason   string `json:"reason,omitempty"`
@@ -68,7 +117,7 @@ type GlobalPublicationStore interface {
 	ApplyGlobalPublication(ctx context.Context, grant GlobalGrant) (*GlobalGrant, bool, error)
 	GetGlobalGrant(ctx context.Context, id string) (*GlobalGrant, error)
 	ApproveGlobalPublication(ctx context.Context, id, approver, basis, eventKey, payloadHash string, at time.Time) (*GlobalGrant, bool, error)
-	RevokeGlobalPublication(ctx context.Context, id, actor, eventKey, payloadHash string, at time.Time) (*GlobalGrant, bool, error)
+	RevokeGlobalPublication(ctx context.Context, id, actor, basis, eventKey, payloadHash string, at time.Time) (*GlobalGrant, bool, error)
 	ListGlobalGrants(ctx context.Context) ([]GlobalGrant, error)
 }
 
@@ -76,6 +125,23 @@ func globalPayloadHash(v any) string {
 	raw, _ := json.Marshal(v)
 	h := sha256.Sum256(raw)
 	return hex.EncodeToString(h[:])
+}
+
+// GlobalPublicationPayloadHash is the canonical application payload digest
+// persisted and re-validated by storage for actor/action/object/key binding.
+func GlobalPublicationPayloadHash(observationID, sourceProject, authorID, contentHash, audienceSubject, applicableProject, requestedBy string, validUntil time.Time) string {
+	return globalPayloadHash(struct {
+		Action, ObservationID, SourceProject, AuthorID, ContentHash string
+		AudienceSubject, ApplicableProject, RequestedBy             string
+		ValidUntil                                                  time.Time
+	}{"global.publication.apply", observationID, sourceProject, authorID, contentHash, audienceSubject, applicableProject, requestedBy, validUntil.UTC()})
+}
+
+// GlobalApprovalPayloadHash is the canonical approval/revocation payload digest.
+func GlobalApprovalPayloadHash(action, grantID, actor, basis, eventKey string) string {
+	return globalPayloadHash(struct {
+		Action, GrantID, Actor, Basis, EventKey string
+	}{action, grantID, actor, basis, eventKey})
 }
 
 func validateEventKey(key string) (string, error) {
@@ -94,6 +160,32 @@ func trustedActor(ctx context.Context) (string, error) {
 	return subject, nil
 }
 
+// actorBoundProject requires an explicit trusted project binding for approval,
+// revocation, and listing operations.
+func actorBoundProject(ctx context.Context) (string, error) {
+	project := ""
+	bound := false
+	if identity, ok := access.IdentityFromContext(ctx); ok {
+		if strings.TrimSpace(identity.ProjectID) == "" {
+			return "", fmt.Errorf("%w: trusted project binding required", access.ErrDenied)
+		}
+		project, bound = identity.ProjectID, true
+	}
+	if _, fixedProject, ok := access.FixedScopeFromContext(ctx); ok {
+		if strings.TrimSpace(fixedProject) == "" {
+			return "", fmt.Errorf("%w: trusted project binding required", access.ErrDenied)
+		}
+		if bound && fixedProject != project {
+			return "", fmt.Errorf("%w: conflicting trusted project bindings", access.ErrDenied)
+		}
+		project, bound = fixedProject, true
+	}
+	if !bound || strings.TrimSpace(project) == "" {
+		return "", fmt.Errorf("%w: trusted project binding required", access.ErrDenied)
+	}
+	return project, nil
+}
+
 // ApplyGlobalPublication creates a pending publication request for the
 // caller's own eligible project observation. It never self-approves and never
 // exposes personal records. Same-key/same-payload replay returns the current
@@ -107,8 +199,14 @@ func (s *Service) ApplyGlobalPublication(ctx context.Context, in GlobalPublicati
 	if _, personal := access.PersonalScopeFromContext(ctx); personal {
 		return nil, false, fmt.Errorf("memory: personal scope cannot be published to global: %w", access.ErrDenied)
 	}
+	if !s.publication.Enabled || !s.publication.HasApprovers() {
+		return nil, false, fmt.Errorf("memory: global publication is not enabled with independent approvers: %w", access.ErrDenied)
+	}
 	if strings.TrimSpace(in.ObservationID) == "" || strings.TrimSpace(in.Project) == "" || in.Project == "*" {
 		return nil, false, fmt.Errorf("memory: global publication requires observation_id and an explicit project: %w", ErrInvalidEvolutionInput)
+	}
+	if !s.publication.ProjectHasApprovers(in.Project) {
+		return nil, false, fmt.Errorf("memory: no independent global publication approver configured for project %q: %w", in.Project, access.ErrDenied)
 	}
 	if identity, bound := access.IdentityFromContext(ctx); bound && identity.ProjectID != "" && in.Project != identity.ProjectID {
 		return nil, false, fmt.Errorf("memory: global publication project mismatch: %w", access.ErrDenied)
@@ -159,24 +257,22 @@ func (s *Service) ApplyGlobalPublication(ctx context.Context, in GlobalPublicati
 	if !ok {
 		return nil, false, fmt.Errorf("memory: store does not support global publications")
 	}
-	payload := struct {
-		ObservationID, Project, AudienceSubject, ApplicableProject string
-		ValidUntil                                                 time.Time
-	}{in.ObservationID, in.Project, in.AudienceSubject, in.ApplicableProject, in.ValidUntil.UTC()}
 	grant := GlobalGrant{
 		ObservationID: o.ID, SourceProject: o.Project, AuthorID: o.AgentID,
 		ContentHash: o.ContentHash, AudienceSubject: in.AudienceSubject,
 		ApplicableProject: in.ApplicableProject, Status: "pending",
 		RequestedBy: actor, ValidUntil: in.ValidUntil.UTC(), EventKey: key,
-		PayloadHash: globalPayloadHash(payload), CreatedAt: now, UpdatedAt: now,
+		CreatedAt: now, UpdatedAt: now,
 	}
+	grant.PayloadHash = GlobalPublicationPayloadHash(grant.ObservationID, grant.SourceProject, grant.AuthorID, grant.ContentHash, grant.AudienceSubject, grant.ApplicableProject, grant.RequestedBy, grant.ValidUntil)
 	grant.ID = newGlobalGrantID()
 	return store.ApplyGlobalPublication(ctx, grant)
 }
 
-// ApproveGlobalPublication independently approves a pending grant. The
-// approver comes only from a trusted host binding, must be configured for the
-// source project, and cannot be the author/requester (no self-approval).
+// ApproveGlobalPublication independently approves a pending grant. Approval
+// authority comes only from the independent publication approver config, with
+// a trusted subject and matching project binding; verification authority never
+// grants publication authority.
 func (s *Service) ApproveGlobalPublication(ctx context.Context, in GlobalApprovalInput) (*GlobalGrant, bool, error) {
 	approver, err := trustedActor(ctx)
 	if err != nil {
@@ -194,6 +290,14 @@ func (s *Service) ApproveGlobalPublication(ctx context.Context, in GlobalApprova
 	if basis == "" {
 		return nil, false, fmt.Errorf("memory: global approval requires approval basis: %w", ErrInvalidEvolutionInput)
 	}
+	boundProject, err := actorBoundProject(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	in.Project = strings.TrimSpace(in.Project)
+	if in.Project != "" && in.Project != boundProject {
+		return nil, false, fmt.Errorf("memory: approver project argument mismatch: %w", access.ErrDenied)
+	}
 	store, ok := s.store.(GlobalPublicationStore)
 	if !ok {
 		return nil, false, fmt.Errorf("memory: store does not support global publications")
@@ -205,14 +309,11 @@ func (s *Service) ApproveGlobalPublication(ctx context.Context, in GlobalApprova
 	if approver == g.AuthorID || approver == g.RequestedBy {
 		return nil, false, fmt.Errorf("memory: global publication self-approval denied: %w", access.ErrDenied)
 	}
-	if identity, bound := access.IdentityFromContext(ctx); bound && identity.ProjectID != "" && identity.ProjectID != g.SourceProject {
+	if boundProject != g.SourceProject {
 		return nil, false, fmt.Errorf("memory: approver project binding does not match source project: %w", access.ErrDenied)
 	}
-	if _, fixedProject, fixed := access.FixedScopeFromContext(ctx); fixed && fixedProject != "" && fixedProject != g.SourceProject {
-		return nil, false, fmt.Errorf("memory: approver project binding does not match source project: %w", access.ErrDenied)
-	}
-	if !s.verification.ReviewerAllowed(g.SourceProject, approver) {
-		return nil, false, fmt.Errorf("memory: approver is not configured for project %q: %w", g.SourceProject, access.ErrDenied)
+	if !s.publication.ApproverAllowed(g.SourceProject, approver) {
+		return nil, false, fmt.Errorf("memory: approver is not configured for global publication in project %q: %w", g.SourceProject, access.ErrDenied)
 	}
 	now := s.clock().UTC()
 	if g.Status == "pending" {
@@ -237,21 +338,33 @@ func (s *Service) ApproveGlobalPublication(ctx context.Context, in GlobalApprova
 			return nil, false, fmt.Errorf("memory: global publication grant expiry has passed: %w", ErrInvalidEvolutionInput)
 		}
 	}
-	payloadHash := globalPayloadHash(struct{ ID, Basis, EventKey string }{id, basis, key})
+	payloadHash := GlobalApprovalPayloadHash("global.publication.approve", id, approver, basis, key)
 	return store.ApproveGlobalPublication(ctx, id, approver, basis, key, payloadHash, now)
 }
 
-// RevokeGlobalPublication revokes a grant. The author or an authorized
-// reviewer/approver may revoke; revocation increments revocation_version and is
-// terminal, so replaying an old approval/application cannot restore it.
+// RevokeGlobalPublication revokes a grant. The author/requester/approver or an
+// independently configured publication approver for the source project (with a
+// matching trusted project binding) may revoke. Revocation records the revoker
+// and basis and is terminal, so replay cannot restore access.
 func (s *Service) RevokeGlobalPublication(ctx context.Context, in GlobalApprovalInput) (*GlobalGrant, bool, error) {
 	actor, err := trustedActor(ctx)
 	if err != nil {
 		return nil, false, err
 	}
+	if _, personal := access.PersonalScopeFromContext(ctx); personal {
+		return nil, false, fmt.Errorf("memory: personal scope cannot revoke global publication: %w", access.ErrDenied)
+	}
 	key, err := validateEventKey(in.EventKey)
 	if err != nil {
 		return nil, false, err
+	}
+	boundProject, err := actorBoundProject(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	in.Project = strings.TrimSpace(in.Project)
+	if in.Project != "" && in.Project != boundProject {
+		return nil, false, fmt.Errorf("memory: revoker project argument mismatch: %w", access.ErrDenied)
 	}
 	store, ok := s.store.(GlobalPublicationStore)
 	if !ok {
@@ -261,28 +374,37 @@ func (s *Service) RevokeGlobalPublication(ctx context.Context, in GlobalApproval
 	if err != nil {
 		return nil, false, err
 	}
-	if identity, bound := access.IdentityFromContext(ctx); bound && identity.ProjectID != "" && identity.ProjectID != g.SourceProject {
+	if boundProject != g.SourceProject {
 		return nil, false, fmt.Errorf("memory: revoker project binding does not match source project: %w", access.ErrDenied)
 	}
-	if _, fixedProject, fixed := access.FixedScopeFromContext(ctx); fixed && fixedProject != "" && fixedProject != g.SourceProject {
-		return nil, false, fmt.Errorf("memory: revoker project binding does not match source project: %w", access.ErrDenied)
-	}
-	allowed := actor == g.AuthorID || actor == g.RequestedBy || actor == g.ApprovedBy || s.verification.ReviewerAllowed(g.SourceProject, actor)
+	allowed := actor == g.AuthorID || actor == g.RequestedBy || actor == g.ApprovedBy || s.publication.ApproverAllowed(g.SourceProject, actor)
 	if !allowed {
 		return nil, false, fmt.Errorf("memory: global publication revocation denied: %w", access.ErrDenied)
 	}
-	payloadHash := globalPayloadHash(struct{ ID, EventKey string }{g.ID, key})
-	return store.RevokeGlobalPublication(ctx, g.ID, actor, key, payloadHash, s.clock().UTC())
+	basis := strings.TrimSpace(in.Basis)
+	if basis == "" {
+		return nil, false, fmt.Errorf("memory: global revocation requires a basis: %w", ErrInvalidEvolutionInput)
+	}
+	payloadHash := GlobalApprovalPayloadHash("global.publication.revoke", g.ID, actor, basis, key)
+	return store.RevokeGlobalPublication(ctx, g.ID, actor, basis, key, payloadHash, s.clock().UTC())
 }
 
 func newGlobalGrantID() string {
 	return ulid.Make().String()
 }
 
-// ListGlobalPublications lists grants visible to an authorized operator,
-// author, requester, approver, or configured reviewer for the source project.
+// ListGlobalPublications lists grants visible to the caller within the
+// caller's trusted project binding. Verification reviewers gain no listing
+// authority; only independent publication approvers do.
 func (s *Service) ListGlobalPublications(ctx context.Context) ([]GlobalGrant, error) {
 	actor, err := trustedActor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, personal := access.PersonalScopeFromContext(ctx); personal {
+		return nil, fmt.Errorf("memory: personal scope cannot list global publications: %w", access.ErrDenied)
+	}
+	boundProject, err := actorBoundProject(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -296,7 +418,10 @@ func (s *Service) ListGlobalPublications(ctx context.Context) ([]GlobalGrant, er
 	}
 	out := make([]GlobalGrant, 0, len(all))
 	for _, g := range all {
-		if actor == g.AuthorID || actor == g.RequestedBy || actor == g.ApprovedBy || actor == g.AudienceSubject || s.verification.ReviewerAllowed(g.SourceProject, actor) {
+		if g.SourceProject != boundProject {
+			continue
+		}
+		if actor == g.AuthorID || actor == g.RequestedBy || actor == g.ApprovedBy || actor == g.AudienceSubject || s.publication.ApproverAllowed(g.SourceProject, actor) {
 			out = append(out, g)
 		}
 	}

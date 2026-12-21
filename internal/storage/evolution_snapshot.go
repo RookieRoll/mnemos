@@ -11,7 +11,7 @@ import (
 )
 
 func historicalLinksTx(ctx context.Context, tx *sql.Tx) ([]memory.LinkEdge, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT l.source_id,l.target_id,l.link_type,l.created_at,COALESCE(l.replacement_hash,''),s.title,s.agent_id,s.created_at,s.trust_tier,t.title,t.agent_id,t.created_at,t.trust_tier FROM observation_links l JOIN observations s ON s.id=l.source_id JOIN observations t ON t.id=l.target_id WHERE l.link_type='supersedes' ORDER BY l.created_at,l.source_id,l.target_id,l.link_type`)
+	rows, err := tx.QueryContext(ctx, `SELECT l.source_id,l.target_id,l.link_type,l.created_at,COALESCE(l.replacement_hash,''),s.title,s.agent_id,s.created_at,s.trust_tier,t.title,t.agent_id,t.created_at,t.trust_tier FROM observation_links l JOIN observations s ON s.id=l.source_id JOIN observations t ON t.id=l.target_id WHERE l.link_type='supersedes' AND s.scope='project' AND t.scope='project' ORDER BY l.created_at,l.source_id,l.target_id,l.link_type`)
 	if err != nil {
 		return nil, fmt.Errorf("storage: export historical links: %w", err)
 	}
@@ -38,7 +38,7 @@ func (s *obsStore) ExportEvolutionSnapshot(ctx context.Context) ([]memory.Observ
 		return nil, nil, fmt.Errorf("storage: begin fidelity snapshot: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	rows, err := tx.QueryContext(ctx, s.db.selectObsSQL()+" ORDER BY created_at,id")
+	rows, err := tx.QueryContext(ctx, s.db.selectObsSQL()+" WHERE scope='project' ORDER BY created_at,id")
 	if err != nil {
 		return nil, nil, fmt.Errorf("storage: export snapshot owners: %w", err)
 	}
@@ -88,7 +88,7 @@ func validateRestoreTx(ctx context.Context, tx *sql.Tx, d *dbHandle, owners []me
 			return fmt.Errorf("storage: duplicate restore owner %q: %w", o.ID, memory.ErrConflict)
 		}
 		byID[o.ID] = o
-		existing, err := scanObs(tx.QueryRowContext(ctx, d.selectObsSQL()+" WHERE id=?", o.ID))
+		existing, err := scanObs(tx.QueryRowContext(ctx, d.selectObsSQL()+" WHERE id=? AND scope='project'", o.ID))
 		if err == nil {
 			if !sameOwnerIdentity(*existing, o) {
 				return fmt.Errorf("storage: restore owner %q identity differs: %w", o.ID, memory.ErrConflict)
@@ -97,6 +97,18 @@ func validateRestoreTx(ctx context.Context, tx *sql.Tx, d *dbHandle, owners []me
 				return fmt.Errorf("storage: restore owner %q evidence identity differs: %w", o.ID, memory.ErrConflict)
 			}
 		} else if errors.Is(err, sql.ErrNoRows) {
+			var any int
+			if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM observations WHERE id=?", o.ID).Scan(&any); err != nil {
+				return fmt.Errorf("storage: check restore owner namespace: %w", err)
+			}
+			if any == 0 {
+				if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM personal_observations WHERE id=?", o.ID).Scan(&any); err != nil {
+					return fmt.Errorf("storage: check restore owner personal namespace: %w", err)
+				}
+			}
+			if any > 0 {
+				return fmt.Errorf("storage: restore owner %q collides with a non-project record: %w", o.ID, memory.ErrConflict)
+			}
 			if requireExisting {
 				return fmt.Errorf("storage: missing metadata owner %q", o.ID)
 			}
@@ -205,15 +217,10 @@ func (s *obsStore) ValidateRestoreMetadata(ctx context.Context, owners []memory.
 	return nil
 }
 
-// RestoreEvolutionSnapshot restores the observation portion of a fidelity dump
-// atomically: validate existing identities, insert all owners, then refs and links.
-func (s *obsStore) RestoreEvolutionSnapshot(ctx context.Context, owners []memory.Observation, links []memory.LinkEdge) (int, error) {
-	tx, err := startEvolutionWrite(ctx, s.db.DB)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err := validateRestoreTx(ctx, tx, s.db, owners, links, false); err != nil {
+// restoreEvolutionSnapshotTx validates and inserts owners, evidence and
+// historical links inside the caller's transaction.
+func restoreEvolutionSnapshotTx(ctx context.Context, tx *sql.Tx, d *dbHandle, owners []memory.Observation, links []memory.LinkEdge) (int, error) {
+	if err := validateRestoreTx(ctx, tx, d, owners, links, false); err != nil {
 		return 0, err
 	}
 	inserted := 0
@@ -223,12 +230,12 @@ func (s *obsStore) RestoreEvolutionSnapshot(ctx context.Context, owners []memory
 			return 0, err
 		}
 		var present int
-		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM observations WHERE id=?", o.ID).Scan(&present); err != nil {
+		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM observations WHERE id=? AND scope='project'", o.ID).Scan(&present); err != nil {
 			return 0, fmt.Errorf("storage: check restore owner: %w", err)
 		}
 		if present == 0 {
 			o.Evidence = nil
-			if err := writeObservationTx(ctx, tx, s.db, &o); err != nil {
+			if err := writeObservationTx(ctx, tx, d, &o); err != nil {
 				return 0, err
 			}
 			inserted++
@@ -248,8 +255,47 @@ func (s *obsStore) RestoreEvolutionSnapshot(ctx context.Context, owners []memory
 			return 0, fmt.Errorf("storage: restore historical link: %w", err)
 		}
 	}
+	return inserted, nil
+}
+
+// RestoreEvolutionSnapshot restores the observation portion of a fidelity dump
+// atomically: validate existing identities, insert all owners, then refs and links.
+func (s *obsStore) RestoreEvolutionSnapshot(ctx context.Context, owners []memory.Observation, links []memory.LinkEdge) (int, error) {
+	tx, err := startEvolutionWrite(ctx, s.db.DB)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	inserted, err := restoreEvolutionSnapshotTx(ctx, tx, s.db, owners, links)
+	if err != nil {
+		return 0, err
+	}
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("storage: commit fidelity observations: %w", err)
 	}
 	return inserted, nil
+}
+
+// RestoreEvolutionSnapshotWithVerifications atomically restores observations,
+// evidence, links and their verification history in one transaction so a
+// conflict or interruption cannot leave imported rows visible without their
+// revoke/reject/approval history (or briefly revive revoked sharing).
+func (s *obsStore) RestoreEvolutionSnapshotWithVerifications(ctx context.Context, owners []memory.Observation, links []memory.LinkEdge, events []memory.VerificationEvent) (int, int, error) {
+	tx, err := startEvolutionWrite(ctx, s.db.DB)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	inserted, err := restoreEvolutionSnapshotTx(ctx, tx, s.db, owners, links)
+	if err != nil {
+		return 0, 0, err
+	}
+	eventsInserted, err := restoreVerificationEventsTx(ctx, tx, s.db, events)
+	if err != nil {
+		return 0, 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, fmt.Errorf("storage: commit fidelity snapshot with verifications: %w", err)
+	}
+	return inserted, eventsInserted, nil
 }

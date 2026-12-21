@@ -25,9 +25,26 @@ type WriteStats struct {
 	Conflict        int64            `json:"conflict"`
 	CommitUnknown   int64            `json:"commit_unknown"`
 	CommitSucceeded int64            `json:"commit_succeeded"`
-	ResponseOK      int64            `json:"response_ok"`
-	ResponseFailed  int64            `json:"response_failed"`
+	// Response handling is split into serialization, transport send outcome,
+	// and trusted host confirmation. Unknown send/host outcomes never count as
+	// success. ResponseOK/ResponseFailed remain compatibility aliases (send OK;
+	// serialization or send failure) and are never incremented by unknown.
+	ResponseSerialized      int64 `json:"response_serialized"`
+	ResponseSerializeFailed int64 `json:"response_serialize_failed"`
+	ResponseSendOK          int64 `json:"response_send_ok"`
+	ResponseSendFailed      int64 `json:"response_send_failed"`
+	ResponseSendUnknown     int64 `json:"response_send_unknown"`
+	ResponseHostConfirmed   int64 `json:"response_host_confirmed"`
+	ResponseHostUnknown     int64 `json:"response_host_unknown"`
+	ResponseOK              int64 `json:"response_ok"`
+	ResponseFailed          int64 `json:"response_failed"`
 }
+
+const (
+	WriteSendOK      = "ok"
+	WriteSendFailed  = "failed"
+	WriteSendUnknown = "unknown"
+)
 
 var writeLatencyBucketNames = []string{"le_10ms", "le_50ms", "le_250ms", "le_1s", "gt_1s"}
 
@@ -102,14 +119,41 @@ func (r *writeStatsRecorder) reject(d time.Duration, err error) {
 	r.st.Rejected++
 }
 
-func (r *writeStatsRecorder) response(ok bool) {
+func (r *writeStatsRecorder) serialization(ok bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if ok {
-		r.st.ResponseOK++
+		r.st.ResponseSerialized++
 	} else {
+		r.st.ResponseSerializeFailed++
 		r.st.ResponseFailed++
 	}
+}
+
+func (r *writeStatsRecorder) send(outcome string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch outcome {
+	case WriteSendOK:
+		r.st.ResponseSendOK++
+		r.st.ResponseOK++
+	case WriteSendFailed:
+		r.st.ResponseSendFailed++
+		r.st.ResponseFailed++
+	default:
+		// Unknown or unrecognized outcomes never report success.
+		r.st.ResponseSendUnknown++
+	}
+}
+
+func (r *writeStatsRecorder) hostConfirmation(confirmed bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if confirmed {
+		r.st.ResponseHostConfirmed++
+		return
+	}
+	r.st.ResponseHostUnknown++
 }
 
 func (r *writeStatsRecorder) snapshot() WriteStats {

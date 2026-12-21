@@ -58,14 +58,18 @@ func TestWritesDefaultToTheServersProject(t *testing.T) {
 		{"explicit project wins", "mnemos_save", map[string]any{
 			"title": "billing", "content": "actions disabled", "type": "context", "project": "wayframer",
 		}, "wayframer"},
-		{"star saves a global memory", "mnemos_save", map[string]any{
-			"title": "ad pricing", "content": "£150-£250 a month", "type": "decision", "project": mcp.GlobalProject,
-		}, ""},
 	}
 	for _, tc := range cases {
 		if got := savedProject(t, h, tc.tool, tc.args); got != tc.want {
 			t.Errorf("%s: project = %q, want %q", tc.name, got, tc.want)
 		}
+	}
+	// Wildcard is no longer a direct write target; global publication only
+	// applies to an existing eligible record.
+	if res, text := h.call("mnemos_save", map[string]any{
+		"title": "ad pricing", "content": "£150-£250 a month", "type": "decision", "project": mcp.GlobalProject,
+	}); !res.IsError {
+		t.Fatalf("star direct write accepted: %s", text)
 	}
 }
 

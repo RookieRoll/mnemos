@@ -74,7 +74,7 @@ func readEvidenceReview(ctx context.Context, db evidenceReviewQueryer, project, 
 		SELECT o.id, e.evidence_key, e.locator, e.relation, e.revision,
 		       e.selector, e.fingerprint, e.status, e.checked_at
 		  FROM observations o JOIN observation_evidence e ON e.observation_id = o.id
-		 WHERE o.project = ? AND o.agent_id = ? AND o.trust_tier != 'raw'
+		 WHERE o.project = ? AND o.scope = 'project' AND o.agent_id = ? AND o.trust_tier != 'raw'
 		   AND o.valid_from <= ? AND `+liveObsSQL("o")+`
 		   AND e.status IN ('changed', 'unavailable')
 		 ORDER BY o.id, e.evidence_key LIMIT ?`, project, agent, at, at, at, limit)

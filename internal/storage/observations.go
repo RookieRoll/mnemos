@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
+	"github.com/polyxmedia/mnemos/internal/access"
 	"github.com/polyxmedia/mnemos/internal/memory"
 )
 
@@ -72,7 +74,7 @@ func (s *obsStore) Restore(ctx context.Context, o *memory.Observation) (bool, er
 // holds a cursor open across a second query, which would deadlock the
 // single-connection pool. Used by the fidelity export path.
 func (s *obsStore) Export(ctx context.Context) ([]memory.Observation, error) {
-	rows, err := s.db.QueryContext(ctx, s.db.selectObsSQL()+` ORDER BY created_at ASC`)
+	rows, err := s.db.QueryContext(ctx, s.db.selectObsSQL()+` WHERE scope = 'project' ORDER BY created_at ASC`)
 	if err != nil {
 		return nil, fmt.Errorf("export observations: %w", err)
 	}
@@ -81,7 +83,7 @@ func (s *obsStore) Export(ctx context.Context) ([]memory.Observation, error) {
 }
 
 func (s *obsStore) Get(ctx context.Context, id string) (*memory.Observation, error) {
-	row := s.db.QueryRowContext(ctx, s.db.selectObsSQL()+` WHERE id = ?`, id)
+	row := s.db.QueryRowContext(ctx, s.db.selectObsSQL()+` WHERE id = ? AND scope = 'project'`, id)
 	o, err := scanObs(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -95,9 +97,10 @@ func (s *obsStore) Get(ctx context.Context, id string) (*memory.Observation, err
 	return o, nil
 }
 
-// GetUntracked reads one observation without changing access metadata.
+// GetUntracked reads one project observation without changing access metadata.
+// Personal metadata rows are never reachable through this legacy entrypoint.
 func (s *obsStore) GetUntracked(ctx context.Context, id string) (*memory.Observation, error) {
-	o, err := scanObs(s.db.QueryRowContext(ctx, s.db.selectObsSQL()+` WHERE id = ?`, id))
+	o, err := scanObs(s.db.QueryRowContext(ctx, s.db.selectObsSQL()+` WHERE id = ? AND scope = 'project'`, id))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, memory.ErrNotFound
@@ -107,10 +110,62 @@ func (s *obsStore) GetUntracked(ctx context.Context, id string) (*memory.Observa
 	return o, nil
 }
 
+// GetScopedUntracked reads one observation only for an explicit scope after the
+// service layer resolved the trusted subject and project.
+func (s *obsStore) GetScopedUntracked(ctx context.Context, id string, scope memory.Scope, agentID, project string) (*memory.Observation, error) {
+	switch scope {
+	case memory.ScopePersonal:
+		return getPersonalObservation(ctx, s.db, s.db, id, agentID)
+	case memory.ScopeProject, memory.ScopeGlobal:
+		o, err := scanObs(s.db.QueryRowContext(ctx, s.db.selectObsSQL()+` WHERE id = ? AND scope = 'project'`, id))
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, memory.ErrNotFound
+		}
+		if err != nil {
+			return nil, fmt.Errorf("get scoped observation without touch: %w", err)
+		}
+		return o, nil
+	case memory.ScopeCombined:
+		o, err := scanObs(s.db.QueryRowContext(ctx, s.db.selectObsSQL()+` WHERE id = ? AND scope = 'project'`, id))
+		if err == nil {
+			return o, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("get scoped observation without touch: %w", err)
+		}
+		return getPersonalObservation(ctx, s.db, s.db, id, agentID)
+	default:
+		return nil, memory.ErrNotFound
+	}
+}
+
 func (s *obsStore) BumpAccess(ctx context.Context, id string) error {
+	if subject, ok := access.PersonalScopeFromContext(ctx); ok {
+		if _, err := s.db.ExecContext(ctx,
+			`UPDATE personal_observations SET access_count = access_count + 1,
+			        last_accessed_at = CURRENT_TIMESTAMP WHERE id = ? AND agent_id = ?`, id, subject); err != nil {
+			return fmt.Errorf("bump personal access: %w", err)
+		}
+		return nil
+	}
+	if scope, subject, _, ok := memory.ReadScopeFromContext(ctx); ok && scope == memory.ScopePersonal {
+		if _, err := s.db.ExecContext(ctx,
+			`UPDATE personal_observations SET access_count = access_count + 1,
+			        last_accessed_at = CURRENT_TIMESTAMP WHERE id = ? AND agent_id = ?`, id, subject); err != nil {
+			return fmt.Errorf("bump personal access: %w", err)
+		}
+		return nil
+	}
+	if scope, subject, _, ok := memory.ReadScopeFromContext(ctx); ok && scope == memory.ScopeCombined {
+		if _, err := s.db.ExecContext(ctx,
+			`UPDATE personal_observations SET access_count = access_count + 1,
+			        last_accessed_at = CURRENT_TIMESTAMP WHERE id = ? AND agent_id = ?`, id, subject); err != nil {
+			return fmt.Errorf("bump personal access: %w", err)
+		}
+	}
 	_, err := s.db.ExecContext(ctx,
 		`UPDATE observations SET access_count = access_count + 1,
-		        last_accessed_at = CURRENT_TIMESTAMP WHERE id = ?`, id)
+		        last_accessed_at = CURRENT_TIMESTAMP WHERE id = ? AND scope = 'project'`, id)
 	if err != nil {
 		return fmt.Errorf("bump access: %w", err)
 	}
@@ -118,7 +173,13 @@ func (s *obsStore) BumpAccess(ctx context.Context, id string) error {
 }
 
 func (s *obsStore) Delete(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM observations WHERE id = ?`, id)
+	var res sql.Result
+	var err error
+	if subject, ok := access.PersonalScopeFromContext(ctx); ok {
+		res, err = s.db.ExecContext(ctx, `DELETE FROM personal_observations WHERE id = ? AND agent_id = ?`, id, subject)
+	} else {
+		res, err = s.db.ExecContext(ctx, `DELETE FROM observations WHERE id = ? AND scope = 'project'`, id)
+	}
 	if err != nil {
 		return fmt.Errorf("delete: %w", err)
 	}
@@ -134,9 +195,13 @@ func (s *obsStore) Delete(ctx context.Context, id string) error {
 // enforces that tier is valid and that the caller supplied a why_better
 // justification before promoting.
 func (s *obsStore) SetTrustTier(ctx context.Context, id string, tier memory.TrustTier) error {
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE observations SET trust_tier = ? WHERE id = ?`,
-		string(tier), id)
+	query := `UPDATE observations SET trust_tier = ? WHERE id = ? AND scope = 'project'`
+	args := []any{string(tier), id}
+	if subject, ok := access.PersonalScopeFromContext(ctx); ok {
+		query = `UPDATE personal_observations SET trust_tier = ? WHERE id = ? AND agent_id = ?`
+		args = []any{string(tier), id, subject}
+	}
+	res, err := s.db.ExecContext(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("set trust tier: %w", err)
 	}
@@ -157,7 +222,15 @@ func (s *obsStore) SetPinned(ctx context.Context, id string, pinned bool) error 
 	} else {
 		query = `UPDATE observations SET pinned = 0 WHERE id = ?`
 	}
-	res, err := s.db.ExecContext(ctx, query, id)
+	args := []any{id}
+	if subject, ok := access.PersonalScopeFromContext(ctx); ok {
+		query = strings.Replace(query, "UPDATE observations", "UPDATE personal_observations", 1)
+		query += ` AND agent_id = ?`
+		args = append(args, subject)
+	} else {
+		query += ` AND scope = 'project'`
+	}
+	res, err := s.db.ExecContext(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("set pinned: %w", err)
 	}
@@ -172,12 +245,21 @@ func (s *obsStore) Invalidate(ctx context.Context, id string, validUntil time.Ti
 	// Explicit Go-side timestamp preserves sub-second precision — important
 	// for bi-temporal queries and replay filtering.
 	now := time.Now().UTC()
-	res, err := s.db.ExecContext(ctx, `
+	query := `
 		UPDATE observations
 		   SET valid_until    = COALESCE(valid_until, ?),
 		       invalidated_at = ?
-		 WHERE id = ? AND invalidated_at IS NULL`,
-		validUntil.UTC(), now, id)
+		 WHERE id = ? AND invalidated_at IS NULL AND scope = 'project'`
+	args := []any{validUntil.UTC(), now, id}
+	if subject, ok := access.PersonalScopeFromContext(ctx); ok {
+		query = `
+		UPDATE personal_observations
+		   SET valid_until    = COALESCE(valid_until, ?),
+		       invalidated_at = ?
+		 WHERE id = ? AND invalidated_at IS NULL AND agent_id = ?`
+		args = []any{validUntil.UTC(), now, id, subject}
+	}
+	res, err := s.db.ExecContext(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("invalidate: %w", err)
 	}
@@ -302,6 +384,7 @@ func retireStatement(chunk []string, in memory.RetireInput, at time.Time) (strin
 	sb.WriteString(`UPDATE observations
 		   SET valid_until = ?
 		 WHERE id IN (` + placeholders(len(chunk)) + `)
+		   AND scope = 'project'
 		   AND invalidated_at IS NULL
 		   AND (valid_until IS NULL OR valid_until > ?)
 		   AND valid_from <= ?`)
@@ -356,6 +439,9 @@ func (s *obsStore) Search(ctx context.Context, in memory.SearchInput) ([]memory.
 	}
 	if s.db.isPostgres() {
 		return s.searchPostgres(ctx, in, limit, asOf)
+	}
+	if in.Scope == memory.ScopePersonal {
+		return personalSearch(ctx, s.db, in, limit, asOf)
 	}
 
 	args := []any{ftsEscape(in.Query)}
@@ -433,15 +519,58 @@ func (s *obsStore) Search(ctx context.Context, in memory.SearchInput) ([]memory.
 			Snippet:     snippet,
 		})
 	}
-	return results, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if in.Scope == memory.ScopeCombined {
+		extra, err := personalSearch(ctx, s.db, in, limit, asOf)
+		if err != nil {
+			return nil, err
+		}
+		results = mergeScopedSearchResults(results, extra, limit)
+	}
+	return results, nil
 }
 
 func (s *obsStore) Link(ctx context.Context, sourceID, targetID string, linkType memory.LinkType) error {
-	_, err := s.db.ExecContext(ctx, s.db.insertIgnoreSQL(`
-		INSERT OR IGNORE INTO observation_links(source_id, target_id, link_type)
-		VALUES (?, ?, ?)`), sourceID, targetID, string(linkType))
+	personal := false
+	subject := ""
+	if sub, ok := access.PersonalScopeFromContext(ctx); ok {
+		personal, subject = true, sub
+	}
+	tx, err := startEvolutionWrite(ctx, s.db.DB)
 	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, id := range []string{sourceID, targetID} {
+		var n int
+		var err error
+		if personal {
+			err = tx.QueryRowContext(ctx, `SELECT count(*) FROM personal_observations WHERE id = ? AND agent_id = ?`, id, subject).Scan(&n)
+		} else {
+			err = tx.QueryRowContext(ctx, `SELECT count(*) FROM observations WHERE id = ? AND scope = 'project'`, id).Scan(&n)
+		}
+		if err != nil {
+			return fmt.Errorf("link: check endpoint: %w", err)
+		}
+		if n == 0 {
+			return memory.ErrNotFound
+		}
+	}
+	linkSQL := `
+		INSERT OR IGNORE INTO observation_links(source_id, target_id, link_type, created_at)
+		VALUES (?, ?, ?, ?)`
+	if personal {
+		linkSQL = `
+		INSERT OR IGNORE INTO personal_observation_links(source_id, target_id, link_type, created_at)
+		VALUES (?, ?, ?, ?)`
+	}
+	if _, err := tx.ExecContext(ctx, s.db.insertIgnoreSQL(linkSQL), sourceID, targetID, string(linkType), time.Now().UTC()); err != nil {
 		return fmt.Errorf("link: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("link: commit: %w", err)
 	}
 	return nil
 }
@@ -464,6 +593,7 @@ func (s *obsStore) ListLinks(ctx context.Context, linkType memory.LinkType, agen
 			  JOIN observations src ON src.id = l.source_id
 			  JOIN observations tgt ON tgt.id = l.target_id
 			 WHERE l.link_type = ?
+			   AND src.scope = 'project' AND tgt.scope = 'project'
 			   AND ` + liveObsSQL("src") + `
 			   AND ` + liveObsSQL("tgt")
 	args := []any{string(linkType), now, now, now, now}
@@ -516,35 +646,82 @@ func (s *obsStore) ListPinned(ctx context.Context, agentID, project string, limi
 		}
 		project = scopeProject
 	}
-	var sb strings.Builder
-	sb.WriteString(s.db.selectObsSQL() + ` WHERE pinned = 1 AND trust_tier != 'raw' AND ` + liveObsSQL(""))
-	args := []any{now, now}
-	if hasScope && (scope == memory.ScopePersonal || scope == memory.ScopeGlobal || scope == memory.ScopeCombined) {
-		args = appendSearchScopePredicate(&sb, args, "", ctx, memory.SearchInput{AgentID: agentID, Project: project, Scope: scope}, now)
-	} else {
-		sb.WriteString(` AND scope = 'project'`)
-		if agentID != "" {
-			sb.WriteString(` AND agent_id = ?`)
-			args = append(args, agentID)
+	loadProject := func() ([]memory.Observation, error) {
+		var sb strings.Builder
+		sb.WriteString(s.db.selectObsSQL() + ` WHERE pinned = 1 AND trust_tier != 'raw' AND ` + liveObsSQL(""))
+		args := []any{now, now}
+		if hasScope && (scope == memory.ScopeGlobal || scope == memory.ScopeCombined) {
+			args = appendSearchScopePredicate(&sb, args, "", ctx, memory.SearchInput{AgentID: agentID, Project: project, Scope: scope}, now)
+		} else if hasScope && scope == memory.ScopePersonal {
+			return nil, nil
+		} else {
+			sb.WriteString(` AND scope = 'project'`)
+			if agentID != "" {
+				sb.WriteString(` AND agent_id = ?`)
+				args = append(args, agentID)
+			}
+			if project != "" {
+				sb.WriteString(` AND (project = ? OR project IS NULL OR project = '')`)
+				args = append(args, project)
+			}
 		}
-		if project != "" {
-			// Global pins (NULL/empty project) stay visible in every project by
-			// legacy display contract. Ownership belongs to write/read-by-ID paths:
-			// memory.Service uses access.EnforceStored to reject unattributed rows
-			// in fixed scope, so display visibility never grants edit rights.
-			sb.WriteString(` AND (project = ? OR project IS NULL OR project = '')`)
-			args = append(args, project)
+		sb.WriteString(` ORDER BY importance DESC, created_at ASC LIMIT ?`)
+		args = append(args, limit)
+		rows, err := s.db.QueryContext(ctx, sb.String(), args...)
+		if err != nil {
+			return nil, fmt.Errorf("list pinned: %w", err)
 		}
+		defer rows.Close()
+		return scanObsList(rows)
 	}
-	sb.WriteString(` ORDER BY importance DESC, created_at ASC LIMIT ?`)
-	args = append(args, limit)
-
-	rows, err := s.db.QueryContext(ctx, sb.String(), args...)
+	loadPersonal := func() ([]memory.Observation, error) {
+		if hasScope && scope == memory.ScopeGlobal {
+			return nil, nil
+		}
+		rows, err := s.db.QueryContext(ctx, s.db.selectPersonalObsSQL()+` WHERE po.agent_id = ? AND po.pinned = 1 AND po.trust_tier != 'raw' AND po.invalidated_at IS NULL AND (po.valid_until IS NULL OR po.valid_until > ?) AND (po.expires_at IS NULL OR po.expires_at > ?) AND po.valid_from <= ? ORDER BY po.importance DESC, po.created_at ASC, po.id ASC LIMIT ?`,
+			agentID, now, now, now, limit)
+		if err != nil {
+			return nil, fmt.Errorf("list personal pinned: %w", err)
+		}
+		defer rows.Close()
+		return scanPersonalList(rows)
+	}
+	var out []memory.Observation
+	if hasScope && scope == memory.ScopePersonal {
+		list, err := loadPersonal()
+		if err != nil {
+			return nil, err
+		}
+		return list, nil
+	}
+	projectList, err := loadProject()
 	if err != nil {
-		return nil, fmt.Errorf("list pinned: %w", err)
+		return nil, err
 	}
-	defer rows.Close()
-	return scanObsList(rows)
+	out = projectList
+	if hasScope && scope == memory.ScopeCombined {
+		personalList, err := loadPersonal()
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, personalList...)
+		sort.SliceStable(out, func(i, j int) bool {
+			if out[i].Pinned != out[j].Pinned {
+				return out[i].Pinned
+			}
+			if out[i].Importance != out[j].Importance {
+				return out[i].Importance > out[j].Importance
+			}
+			if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+				return out[i].CreatedAt.Before(out[j].CreatedAt)
+			}
+			return out[i].ID < out[j].ID
+		})
+		if len(out) > limit {
+			out = out[:limit]
+		}
+	}
+	return out, nil
 }
 
 // ListByTrustTier returns live observations at the given tier, oldest
@@ -557,7 +734,7 @@ func (s *obsStore) ListByTrustTier(ctx context.Context, agentID string, tier mem
 	}
 	now := time.Now().UTC()
 	args := []any{string(tier), now, now}
-	query := s.db.selectObsSQL() + ` WHERE trust_tier = ? AND ` + liveObsSQL("")
+	query := s.db.selectObsSQL() + ` WHERE trust_tier = ? AND scope = 'project' AND ` + liveObsSQL("")
 	if agentID != "" {
 		query += ` AND agent_id = ?`
 		args = append(args, agentID)
@@ -575,7 +752,7 @@ func (s *obsStore) ListByTrustTier(ctx context.Context, agentID string, tier mem
 
 func (s *obsStore) Prune(ctx context.Context, now time.Time) (int64, error) {
 	res, err := s.db.ExecContext(ctx,
-		`DELETE FROM observations WHERE pinned = 0 AND expires_at IS NOT NULL AND expires_at <= ?`,
+		`DELETE FROM observations WHERE pinned = 0 AND scope = 'project' AND expires_at IS NOT NULL AND expires_at <= ?`,
 		now.UTC())
 	if err != nil {
 		return 0, fmt.Errorf("prune: %w", err)
@@ -590,13 +767,13 @@ func (s *obsStore) Prune(ctx context.Context, now time.Time) (int64, error) {
 // not turn into an outage.
 func (s *obsStore) Stats(ctx context.Context) (memory.Stats, error) {
 	var st memory.Stats
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM observations`).
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM observations WHERE scope = 'project'`).
 		Scan(&st.Observations); err != nil {
 		return st, fmt.Errorf("count observations: %w", err)
 	}
 	now := time.Now().UTC()
 	if err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM observations WHERE `+liveObsSQL(""), now, now).
+		`SELECT COUNT(*) FROM observations WHERE scope = 'project' AND `+liveObsSQL(""), now, now).
 		Scan(&st.LiveObservations); err != nil {
 		return st, fmt.Errorf("count live: %w", err)
 	}
@@ -625,7 +802,7 @@ func (s *obsStore) ListByTitleSimilarity(ctx context.Context, agentID, title str
 		SELECT `+s.db.observationProjection("o")+`
 		  FROM observations o
 		  JOIN observations_fts fts ON fts.rowid = o.rowid
-		 WHERE o.agent_id = ? AND observations_fts MATCH ?
+		 WHERE o.agent_id = ? AND o.scope = 'project' AND observations_fts MATCH ?
 		 ORDER BY bm25(observations_fts) LIMIT ?`,
 		agentID, ftsEscape(title), limit)
 	if err != nil {
@@ -648,6 +825,7 @@ func (s *obsStore) DecayImportance(ctx context.Context, staleDays int, amount in
 		   SET importance = `+s.db.maxScalar("1", "importance - ?")+`
 		 WHERE importance > 1
 		   AND pinned = 0
+		   AND scope = 'project'
 		   AND COALESCE(last_accessed_at, created_at) < ?`,
 		amount, cutoff)
 	if err != nil {
@@ -662,7 +840,7 @@ func (s *obsStore) FindByContentHash(ctx context.Context, agentID, project, hash
 		return nil, nil
 	}
 	args := []any{nullableStr(agentID), hash}
-	query := s.db.selectObsSQL() + ` WHERE agent_id = COALESCE(?, agent_id) AND content_hash = ? AND COALESCE(topic_key,'') = '' AND NOT EXISTS (SELECT 1 FROM observation_evidence e WHERE e.observation_id = observations.id)`
+	query := s.db.selectObsSQL() + ` WHERE agent_id = COALESCE(?, agent_id) AND scope = 'project' AND content_hash = ? AND COALESCE(topic_key,'') = '' AND NOT EXISTS (SELECT 1 FROM observation_evidence e WHERE e.observation_id = observations.id)`
 	if project != "" {
 		query += ` AND project = ?`
 		args = append(args, project)
@@ -686,7 +864,7 @@ func (s *obsStore) ListBySession(ctx context.Context, sessionID string) ([]memor
 	// Replay needs this so it can flag which session-observations were
 	// superseded after the fact.
 	rows, err := s.db.QueryContext(ctx,
-		s.db.selectObsSQL()+` WHERE session_id = ? ORDER BY created_at ASC`, sessionID)
+		s.db.selectObsSQL()+` WHERE session_id = ? AND scope = 'project' ORDER BY created_at ASC`, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("list by session: %w", err)
 	}
@@ -700,7 +878,7 @@ func (s *obsStore) ListByProject(ctx context.Context, agentID, project string, o
 	}
 	now := time.Now().UTC()
 	args := []any{now, now}
-	query := s.db.selectObsSQL() + ` WHERE ` + liveObsSQL("")
+	query := s.db.selectObsSQL() + ` WHERE scope = 'project' AND ` + liveObsSQL("")
 	if project != "" {
 		query += ` AND project = ?`
 		args = append(args, project)
@@ -726,7 +904,7 @@ func (s *obsStore) ListByProject(ctx context.Context, agentID, project string, o
 
 func (s *obsStore) UpdateEmbedding(ctx context.Context, id, model string, vec []float32) error {
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE observations SET embedding = ?, embedding_model = ? WHERE id = ?`,
+		`UPDATE observations SET embedding = ?, embedding_model = ? WHERE id = ? AND scope = 'project'`,
 		encodeVector(vec), nullableStr(model), id)
 	if err != nil {
 		return fmt.Errorf("update embedding: %w", err)
@@ -744,7 +922,7 @@ func (s *obsStore) ListMissingEmbeddings(ctx context.Context, limit int) ([]memo
 	}
 	now := time.Now().UTC()
 	rows, err := s.db.QueryContext(ctx,
-		s.db.selectObsSQL()+` WHERE embedding IS NULL AND `+liveObsSQL("")+` ORDER BY created_at DESC LIMIT ?`,
+		s.db.selectObsSQL()+` WHERE embedding IS NULL AND scope = 'project' AND `+liveObsSQL("")+` ORDER BY created_at DESC LIMIT ?`,
 		now, now, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list missing embeddings: %w", err)
@@ -767,6 +945,9 @@ func (s *obsStore) ListEmbeddings(ctx context.Context, in memory.SearchInput) ([
 	asOf := in.AsOf
 	if asOf.IsZero() {
 		asOf = time.Now().UTC()
+	}
+	if in.Scope == memory.ScopePersonal {
+		return personalListEmbeddings(ctx, s.db, in, asOf)
 	}
 	var sb strings.Builder
 	sb.WriteString(s.db.selectObsSQL() + ` WHERE embedding IS NOT NULL`)
@@ -807,12 +988,31 @@ func (s *obsStore) ListEmbeddings(ctx context.Context, in memory.SearchInput) ([
 		return nil, fmt.Errorf("list embeddings: %w", err)
 	}
 	defer rows.Close()
-	return scanObsList(rows)
+	list, err := scanObsList(rows)
+	if err != nil {
+		return nil, err
+	}
+	if in.Scope == memory.ScopeCombined {
+		extra, err := personalListEmbeddings(ctx, s.db, in, asOf)
+		if err != nil {
+			return nil, err
+		}
+		seen := make(map[string]bool, len(list)+len(extra))
+		for _, o := range list {
+			seen[o.ID] = true
+		}
+		for _, o := range extra {
+			if !seen[o.ID] {
+				list = append(list, o)
+			}
+		}
+	}
+	return list, nil
 }
 
 func (s *obsStore) MarkExported(ctx context.Context, id string, at time.Time) error {
 	_, err := s.db.ExecContext(ctx,
-		`UPDATE observations SET last_exported_at = ? WHERE id = ?`, at.UTC(), id)
+		`UPDATE observations SET last_exported_at = ? WHERE id = ? AND scope = 'project'`, at.UTC(), id)
 	if err != nil {
 		return fmt.Errorf("mark exported: %w", err)
 	}
@@ -836,6 +1036,9 @@ func (s *obsStore) ListNeighborsFor(ctx context.Context, ids []string, perParent
 func (s *obsStore) ListNeighborsForSearch(ctx context.Context, ids []string, in memory.SearchInput, perParent int) ([]memory.Neighbour, error) {
 	if len(ids) == 0 {
 		return nil, nil
+	}
+	if in.Scope == memory.ScopePersonal {
+		return personalNeighborsForSearch(ctx, s.db, ids, in, perParent)
 	}
 	at := graphSearchInstant(in)
 	ph := placeholders(len(ids))
@@ -909,7 +1112,38 @@ func (s *obsStore) ListNeighborsForSearch(ctx context.Context, ids []string, in 
 			Observation: *o,
 		})
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if in.Scope == memory.ScopeCombined {
+		extra, err := personalNeighborsForSearch(ctx, s.db, ids, in, perParent)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, extra...)
+		sort.SliceStable(out, func(i, j int) bool {
+			if out[i].ParentID != out[j].ParentID {
+				return out[i].ParentID < out[j].ParentID
+			}
+			if !out[i].Observation.CreatedAt.Equal(out[j].Observation.CreatedAt) {
+				return out[i].Observation.CreatedAt.Before(out[j].Observation.CreatedAt)
+			}
+			return out[i].Observation.ID < out[j].Observation.ID
+		})
+		if perParent > 0 {
+			counts = map[string]int{}
+			trimmed := out[:0]
+			for _, r := range out {
+				if counts[r.ParentID] >= perParent {
+					continue
+				}
+				counts[r.ParentID]++
+				trimmed = append(trimmed, r)
+			}
+			out = trimmed
+		}
+	}
+	return out, nil
 }
 
 // ListContradictors returns live `contradicts` refutations of the given
@@ -926,6 +1160,9 @@ func (s *obsStore) ListContradictors(ctx context.Context, ids []string) ([]memor
 func (s *obsStore) ListContradictorsForSearch(ctx context.Context, ids []string, in memory.SearchInput) ([]memory.Contradictor, error) {
 	if len(ids) == 0 {
 		return nil, nil
+	}
+	if in.Scope == memory.ScopePersonal {
+		return personalContradictorsForSearch(ctx, s.db, ids, in)
 	}
 	at := graphSearchInstant(in)
 	ph := placeholders(len(ids))
@@ -979,7 +1216,23 @@ func (s *obsStore) ListContradictorsForSearch(ctx context.Context, ids []string,
 			Observation: *o,
 		})
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if in.Scope == memory.ScopeCombined {
+		extra, err := personalContradictorsForSearch(ctx, s.db, ids, in)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, extra...)
+		sort.SliceStable(out, func(i, j int) bool {
+			if out[i].CandidateID != out[j].CandidateID {
+				return out[i].CandidateID < out[j].CandidateID
+			}
+			return out[i].Observation.ID < out[j].Observation.ID
+		})
+	}
+	return out, nil
 }
 
 // --- scanners -----------------------------------------------------------
@@ -1195,9 +1448,9 @@ func coalesceSliceStr(s []string) []string {
 }
 
 func collectTopTags(ctx context.Context, db *dbHandle) []memory.TagCount {
-	tagFilter := `tags <> '[]'`
+	tagFilter := `scope = 'project' AND tags <> '[]'`
 	if db.isPostgres() {
-		tagFilter = `tags <> '[]'::jsonb`
+		tagFilter = `scope = 'project' AND tags <> '[]'::jsonb`
 	}
 	rows, err := db.QueryContext(ctx, `SELECT tags FROM observations WHERE `+tagFilter)
 	if err != nil {

@@ -25,11 +25,15 @@ func TestScopePrewarmPinnedTitleIndexCuesAndIsolation(t *testing.T) {
 		Verification: memory.VerificationConfig{
 			Enabled: true, Reviewers: map[string][]string{"proj-a": {"reviewer"}},
 		},
+		GlobalPublication: memory.GlobalPublicationConfig{
+			Enabled: true, Approvers: map[string][]string{"proj-a": {"publisher"}},
+		},
 	})
 	ctxA := access.WithFixedScope(ctx, "bot-a", "proj-a")
-	ctxAP := access.WithPersonalScope(ctx, "bot-a")
-	ctxBP := access.WithPersonalScope(ctx, "bot-b")
+	ctxAP := access.WithTrustedPersonalTask(ctx, "bot-a")
+	ctxBP := access.WithTrustedPersonalTask(ctx, "bot-b")
 	ctxReview := access.WithFixedScope(ctx, "reviewer", "proj-a")
+	ctxPublisher := access.WithFixedScope(ctx, "publisher", "proj-a")
 
 	personal, err := svc.Save(ctxAP, memory.SaveInput{
 		Scope: memory.ScopePersonal, Title: "PERSONAL PIN", Content: "personal pin body", Type: memory.TypePattern,
@@ -65,7 +69,7 @@ func TestScopePrewarmPinnedTitleIndexCuesAndIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := svc.ApproveGlobalPublication(ctxReview, memory.GlobalApprovalInput{GrantID: grant.ID, Basis: "reviewed", EventKey: "a-global"}); err != nil {
+	if _, _, err := svc.ApproveGlobalPublication(ctxPublisher, memory.GlobalApprovalInput{GrantID: grant.ID, Basis: "reviewed", EventKey: "a-global"}); err != nil {
 		t.Fatal(err)
 	}
 	pw := prewarm.NewService(prewarm.Config{

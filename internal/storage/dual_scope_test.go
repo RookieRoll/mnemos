@@ -20,6 +20,11 @@ func scopeService(db *DB) *memory.Service {
 				"proj-a": {"reviewer"}, "proj-b": {"reviewer"}, "proj-a2": {"reviewer"},
 			},
 		},
+		GlobalPublication: memory.GlobalPublicationConfig{
+			Enabled: true, Approvers: map[string][]string{
+				"proj-a": {"reviewer"}, "proj-b": {"reviewer"}, "proj-a2": {"reviewer"},
+			},
+		},
 	})
 }
 
@@ -41,8 +46,8 @@ func TestDualScopesPersonalProjectGlobalCombinedAndRevocation(t *testing.T) {
 		ctxA := access.WithFixedScope(ctx, "bot-a", "proj-a")
 		ctxA2 := access.WithFixedScope(ctx, "bot-a", "proj-a2")
 		ctxB := access.WithFixedScope(ctx, "bot-b", "proj-b")
-		ctxAP := access.WithPersonalScope(ctx, "bot-a")
-		ctxBP := access.WithPersonalScope(ctx, "bot-b")
+		ctxAP := access.WithTrustedPersonalTask(ctx, "bot-a")
+		ctxBP := access.WithTrustedPersonalTask(ctx, "bot-b")
 		ctxReview := access.WithFixedScope(ctx, "reviewer", "proj-a")
 
 		// Personal requires trusted subject and rejects project/wildcard/global writes.
@@ -69,7 +74,13 @@ func TestDualScopesPersonalProjectGlobalCombinedAndRevocation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("personal save A1: %v", err)
 		}
-		pA2, err := svc.Save(ctxA2, memory.SaveInput{Scope: memory.ScopePersonal, Title: "personal a two", Content: "scopetoken personal a two", Type: memory.TypePreference})
+		// A project-bound trusted scope must not silently fall into personal
+		// when the project parameter is omitted; personal stays explicit and
+		// owner-confirmed on a no-project trusted source.
+		if _, err := svc.Save(ctxA2, memory.SaveInput{Scope: memory.ScopePersonal, Title: "personal a two", Content: "scopetoken personal a two", Type: memory.TypePreference}); err == nil {
+			t.Fatal("personal save from project-bound fixed scope succeeded")
+		}
+		pA2, err := svc.Save(ctxAP, memory.SaveInput{Scope: memory.ScopePersonal, Title: "personal a two", Content: "scopetoken personal a two", Type: memory.TypePreference})
 		if err != nil {
 			t.Fatalf("personal save A2: %v", err)
 		}
@@ -80,9 +91,12 @@ func TestDualScopesPersonalProjectGlobalCombinedAndRevocation(t *testing.T) {
 		if pA1.Observation.Scope != memory.ScopePersonal || pA1.Observation.Project != "" || pA1.Observation.AgentID != "bot-a" {
 			t.Fatalf("personal attribution wrong: %+v", pA1.Observation)
 		}
-		pA3, err := svc.Save(ctxA, memory.SaveInput{Scope: memory.ScopePersonal, Title: "personal a three", Content: "scopetoken personal a three", Type: memory.TypePreference})
+		if _, err := svc.Save(ctxA, memory.SaveInput{Scope: memory.ScopePersonal, Title: "personal a three", Content: "scopetoken personal a three", Type: memory.TypePreference}); err == nil {
+			t.Fatal("personal save from project-bound fixed scope succeeded")
+		}
+		pA3, err := svc.Save(ctxAP, memory.SaveInput{Scope: memory.ScopePersonal, Title: "personal a three", Content: "scopetoken personal a three", Type: memory.TypePreference})
 		if err != nil {
-			t.Fatalf("personal save from project ctx: %v", err)
+			t.Fatalf("personal save A3: %v", err)
 		}
 		_ = pA2
 
@@ -102,7 +116,7 @@ func TestDualScopesPersonalProjectGlobalCombinedAndRevocation(t *testing.T) {
 		_ = projA2
 
 		// Personal read: owner sees only own personal across projects; others see none.
-		got, err := svc.SearchOutcome(ctxA, memory.SearchInput{Scope: memory.ScopePersonal, Query: "scopetoken", Limit: 50})
+		got, err := svc.SearchOutcome(ctxAP, memory.SearchInput{Scope: memory.ScopePersonal, Query: "scopetoken", Limit: 50})
 		if err != nil {
 			t.Fatalf("personal search A: %v", err)
 		}
@@ -139,17 +153,20 @@ func TestDualScopesPersonalProjectGlobalCombinedAndRevocation(t *testing.T) {
 		}
 
 		// GetMany/Neighborhood/GetScoped/Cues scope enforcement.
-		batch, err := svc.GetMany(ctxA, memory.GetManyInput{Scope: memory.ScopePersonal, Project: "", AgentID: "bot-a", IDs: []string{pA1.Observation.ID, projA.Observation.ID, pB.Observation.ID}})
+		if _, err := svc.GetMany(ctxA, memory.GetManyInput{Scope: memory.ScopePersonal, Project: "", AgentID: "bot-a", IDs: []string{pA1.Observation.ID}}); err == nil {
+			t.Fatal("personal GetMany from project-bound fixed scope succeeded")
+		}
+		batch, err := svc.GetMany(ctxAP, memory.GetManyInput{Scope: memory.ScopePersonal, Project: "", AgentID: "bot-a", IDs: []string{pA1.Observation.ID, projA.Observation.ID, pB.Observation.ID}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if batch.Items[0].Status != memory.ReadOK || batch.Items[1].Status != memory.ReadUnavailable || batch.Items[2].Status != memory.ReadUnavailable {
 			t.Fatalf("personal GetMany isolation wrong: %+v", batch.Items)
 		}
-		if _, err := svc.GetScoped(ctxA, pB.Observation.ID, memory.ScopedGetInput{Scope: memory.ScopePersonal}); err == nil {
+		if _, err := svc.GetScoped(ctxAP, pB.Observation.ID, memory.ScopedGetInput{Scope: memory.ScopePersonal}); err == nil {
 			t.Fatal("personal GetScoped leaked other owner")
 		}
-		if o, err := svc.GetScoped(ctxA, pA1.Observation.ID, memory.ScopedGetInput{Scope: memory.ScopePersonal}); err != nil || o.ID != pA1.Observation.ID {
+		if o, err := svc.GetScoped(ctxAP, pA1.Observation.ID, memory.ScopedGetInput{Scope: memory.ScopePersonal}); err != nil || o.ID != pA1.Observation.ID {
 			t.Fatalf("personal GetScoped own failed: %v %v", o, err)
 		}
 		if _, err := svc.GetScoped(ctxA, pA1.Observation.ID, memory.ScopedGetInput{Scope: memory.ScopeProject, Project: "proj-a"}); err == nil {
@@ -261,7 +278,11 @@ func TestDualScopesPersonalProjectGlobalCombinedAndRevocation(t *testing.T) {
 		if _, _, err := svc.ApproveGlobalPublication(ctxReviewA2, memory.GlobalApprovalInput{GrantID: grantNoProj.ID, Basis: "review no project", EventKey: "approve-noproj"}); err != nil {
 			t.Fatalf("approve no-project global: %v", err)
 		}
-		combinedNoProject, err := svc.SearchOutcome(ctxB, memory.SearchInput{Scope: memory.ScopeCombined, Project: "", Query: "scopetoken", Limit: 50})
+		ctxBNoProject := access.WithTrustedNoProjectTask(ctx, "bot-b")
+		if _, err := svc.SearchOutcome(ctxB, memory.SearchInput{Scope: memory.ScopeCombined, Project: "", Query: "scopetoken", Limit: 50}); err == nil {
+			t.Fatal("combined read from project-bound fixed scope without project succeeded")
+		}
+		combinedNoProject, err := svc.SearchOutcome(ctxBNoProject, memory.SearchInput{Scope: memory.ScopeCombined, Project: "", Query: "scopetoken", Limit: 50})
 		if err != nil {
 			t.Fatalf("combined no-project: %v", err)
 		}
@@ -273,7 +294,7 @@ func TestDualScopesPersonalProjectGlobalCombinedAndRevocation(t *testing.T) {
 		}
 
 		// Revocation is immediate: reads drop; approval replay and application replay cannot restore.
-		if _, _, err := svc.RevokeGlobalPublication(ctxA, memory.GlobalApprovalInput{GrantID: grant.ID, EventKey: "revoke-1"}); err != nil {
+		if _, _, err := svc.RevokeGlobalPublication(ctxA, memory.GlobalApprovalInput{GrantID: grant.ID, Basis: "revoked by owner", EventKey: "revoke-1"}); err != nil {
 			t.Fatalf("revoke: %v", err)
 		}
 		afterRevoke, err := svc.SearchOutcome(ctxB, memory.SearchInput{Scope: memory.ScopeGlobal, Project: "proj-b", Query: "scopetoken", Limit: 50})
@@ -308,7 +329,7 @@ func TestDualScopesPersonalProjectGlobalCombinedAndRevocation(t *testing.T) {
 		}
 
 		// Concurrent reads/revoke: after revoke no reader may still observe it.
-		if _, _, err := svc.RevokeGlobalPublication(ctxA2, memory.GlobalApprovalInput{GrantID: grantNoProj.ID, EventKey: "revoke-noproj"}); err != nil {
+		if _, _, err := svc.RevokeGlobalPublication(ctxA2, memory.GlobalApprovalInput{GrantID: grantNoProj.ID, Basis: "revoked by owner", EventKey: "revoke-noproj"}); err != nil {
 			t.Fatalf("revoke no-project: %v", err)
 		}
 		var wg sync.WaitGroup
@@ -318,7 +339,7 @@ func TestDualScopesPersonalProjectGlobalCombinedAndRevocation(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				for j := 0; j < 5; j++ {
-					out, err := svc.SearchOutcome(ctxB, memory.SearchInput{Scope: memory.ScopeGlobal, Project: "", Query: "scopetoken", Limit: 50})
+					out, err := svc.SearchOutcome(ctxBNoProject, memory.SearchInput{Scope: memory.ScopeGlobal, Project: "", Query: "scopetoken", Limit: 50})
 					if err != nil {
 						errs <- err
 						return
@@ -358,9 +379,27 @@ func TestDualScopeMigrationIndexBudgetAndLegacyCompatibility(t *testing.T) {
 		if n != 2 {
 			t.Fatalf("observation_verifications indexes=%d, want 2", n)
 		}
+		for table, want := range map[string]int{
+			"personal_observations": 1, "personal_observation_evidence": 1, "personal_observation_cues": 1,
+			"personal_observation_links": 1, "personal_sessions": 1, "personal_checkpoints": 1,
+			"observation_global_grants": 3,
+		} {
+			if db.sql.isPostgres() {
+				if err := db.sql.QueryRowContext(ctx, `SELECT count(*) FROM pg_indexes WHERE schemaname=current_schema() AND tablename=?`, table).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := db.sql.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='index' AND tbl_name=?`, table).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if n != want {
+				t.Fatalf("table %s indexes=%d, want %d", table, n, want)
+			}
+		}
 		// New scope tables exist in both backends; legacy migration baseline untouched by check.
 		svc := scopeService(db)
-		ctxAP := access.WithPersonalScope(ctx, "a")
+		ctxAP := access.WithTrustedPersonalTask(ctx, "a")
 		res, err := svc.Save(ctxAP, memory.SaveInput{Scope: memory.ScopePersonal, Title: "idx", Content: "idx body", Type: memory.TypePattern})
 		if err != nil {
 			t.Fatal(err)

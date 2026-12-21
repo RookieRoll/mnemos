@@ -17,8 +17,8 @@ func TestDualScopePersonalOwnershipGlobalEligibilityAndInvalidation(t *testing.T
 		db := b.open()
 		svc := scopeService(db)
 		ctxA := access.WithFixedScope(ctx, "bot-a", "proj-a")
-		ctxAP := access.WithPersonalScope(ctx, "bot-a")
-		ctxBP := access.WithPersonalScope(ctx, "bot-b")
+		ctxAP := access.WithTrustedPersonalTask(ctx, "bot-a")
+		ctxBP := access.WithTrustedPersonalTask(ctx, "bot-b")
 		ctxReview := access.WithFixedScope(ctx, "reviewer", "proj-a")
 		ctxB := access.WithFixedScope(ctx, "bot-b", "proj-b")
 
@@ -223,8 +223,8 @@ func TestDualScopePersonalOwnershipGlobalEligibilityAndInvalidation(t *testing.T
 		ctx := context.Background()
 		db := b.open()
 		svc := scopeService(db)
-		ctxAP := access.WithPersonalScope(ctx, "bot-a")
-		ctxBP := access.WithPersonalScope(ctx, "bot-b")
+		ctxAP := access.WithTrustedPersonalTask(ctx, "bot-a")
+		ctxBP := access.WithTrustedPersonalTask(ctx, "bot-b")
 		ctxA := access.WithFixedScope(ctx, "bot-a", "proj-a")
 		p, err := svc.Save(ctxAP, memory.SaveInput{Scope: memory.ScopePersonal, Title: "snap personal", Content: "snap token personal", Type: memory.TypePreference})
 		if err != nil {
@@ -244,6 +244,20 @@ func TestDualScopePersonalOwnershipGlobalEligibilityAndInvalidation(t *testing.T
 		if err != nil {
 			t.Fatal(err)
 		}
+		// Legacy snapshot export never touches personal rows or private tables;
+		// earlier project rows in this backend are legitimate project exports.
+		foundProject := false
+		for _, o := range owners {
+			if o.ID == p.Observation.ID || o.Scope == memory.ScopePersonal {
+				t.Fatalf("snapshot exported personal record: %+v", o)
+			}
+			if o.ID == pr.Observation.ID {
+				foundProject = true
+			}
+		}
+		if !foundProject {
+			t.Fatalf("snapshot export missing project record %s: %+v", pr.Observation.ID, owners)
+		}
 		b2 := newDualBackend(t)
 		db2 := b2.open()
 		svc2 := scopeService(db2)
@@ -256,20 +270,34 @@ func TestDualScopePersonalOwnershipGlobalEligibilityAndInvalidation(t *testing.T
 		if _, err := rest.RestoreEvolutionSnapshot(ctx, owners, links); err != nil {
 			t.Fatalf("restore snapshot: %v", err)
 		}
-		// Restored personal stays personal and owner-only; restored project stays project.
+		// Personal rows were not exported and cannot be restored through the
+		// legacy snapshot path; restored project rows stay project-scoped.
 		gotP, err := svc2.SearchOutcome(ctxAP, memory.SearchInput{Scope: memory.ScopePersonal, Query: "snap token", Limit: 20})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !hasObsID(gotP.Results, p.Observation.ID) || hasObsID(gotP.Results, pr.Observation.ID) {
-			t.Fatalf("restored personal visibility wrong: %+v", gotP.Results)
+		if len(gotP.Results) != 0 {
+			t.Fatalf("legacy snapshot restore produced personal visibility: %+v", gotP.Results)
 		}
 		other, err := svc2.SearchOutcome(ctxBP, memory.SearchInput{Scope: memory.ScopePersonal, Query: "snap token", Limit: 20})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if hasObsID(other.Results, p.Observation.ID) {
-			t.Fatal("restored personal leaked to other subject")
+		if len(other.Results) != 0 {
+			t.Fatalf("personal row appeared after legacy snapshot restore: %+v", other.Results)
+		}
+		if _, err := rest.RestoreEvolutionSnapshot(ctx, []memory.Observation{*p.Observation}, nil); err == nil {
+			t.Fatal("legacy snapshot restore accepted personal observation")
+		}
+		collision := *p.Observation
+		collision.Scope = ""
+		collision.Project = "proj-a"
+		collision.SessionID = ""
+		srcRest := db.Observations().(interface {
+			RestoreEvolutionSnapshot(context.Context, []memory.Observation, []memory.LinkEdge) (int, error)
+		})
+		if _, err := srcRest.RestoreEvolutionSnapshot(ctx, []memory.Observation{collision}, nil); err == nil {
+			t.Fatal("legacy snapshot restore accepted an ID colliding with a personal record")
 		}
 		gotProj, err := svc2.SearchOutcome(ctxA, memory.SearchInput{Scope: memory.ScopeProject, Project: "proj-a", Query: "snap token", Limit: 20})
 		if err != nil {
@@ -333,6 +361,10 @@ func TestDualScopeIndexBudgetExactCounts(t *testing.T) {
 			}
 		}
 		checkTable("observation_verifications", 2)
+		checkTable("personal_observations", 1)
+		checkTable("personal_observation_evidence", 1)
+		checkTable("personal_observation_cues", 1)
+		checkTable("personal_observation_links", 1)
 		checkTable("personal_sessions", 1)
 		checkTable("personal_checkpoints", 1)
 		checkTable("observation_global_grants", 3)

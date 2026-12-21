@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/polyxmedia/mnemos/internal/access"
 	"github.com/polyxmedia/mnemos/internal/memory"
@@ -174,5 +175,83 @@ func TestVerificationExportImportPreservesDenialsWithoutSelfGrant(t *testing.T) 
 	}
 	if searchHas(reopened.mem, "revokedsnap", revokedID) || searchHas(reopened.mem, "rejectedsnap", rejectedID) {
 		t.Fatal("denied history did not survive reopen")
+	}
+}
+
+// TestImportVerificationConflictRollsBackObservations ensures observation
+// records and verification history are restored in one transaction: an event
+// conflict or invalid event must not leave imported rows visible (even with
+// strict sharing off) or let a failed import revive revoked history.
+func TestImportVerificationConflictRollsBackObservations(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "atomic-import.db")
+	body := fmt.Sprintf("[storage]\npath = %q\n[embedding]\nprovider = \"none\"\n", dbPath)
+	_, ctx := selectedConfig(t, body)
+	d, err := loadDeps(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	// Pre-seed a non-observation verification conflict row (table is append-only
+	// history and has no foreign key).
+	if _, err := d.db.SQL().ExecContext(ctx,
+		`INSERT INTO observation_verifications(id,observation_id,project,author_id,reviewer_id,content_hash,decision,reason,evidence_ref,event_key,payload_hash,trusted,created_at,revision)
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		"evt-import-conflict", "existing-row", "proj", "bot-a", "reviewer", "existing-hash",
+		"reject", "existing deny", "", "existing-key", "existing-payload", 0, now, 1); err != nil {
+		t.Fatalf("seed existing verification history: %v", err)
+	}
+	d.close()
+
+	obs := memory.Observation{
+		ID: "import-atomic-row", AgentID: "bot-a", Project: "proj", Title: "import atomic",
+		Content: "import atomic body", Type: memory.TypePattern, Importance: 5,
+		CreatedAt: now, ValidFrom: now, SourceKind: memory.SourceUser, TrustTier: memory.TrustCurated,
+	}
+	conflicting := memory.VerificationEvent{
+		ID: "evt-import-conflict", ObservationID: obs.ID, Project: "proj", AuthorID: "bot-a",
+		ReviewerID: "reviewer", ContentHash: "new-hash", Decision: memory.VerificationReject,
+		EventKey: "new-key", PayloadHash: "new-payload", Trusted: true, CreatedAt: now, Revision: 1,
+	}
+	snap := snapshot{SchemaVersion: 2, Observations: []memory.Observation{obs}, Verifications: []memory.VerificationEvent{conflicting}}
+	if err := runImport(ctx, []string{writeEvolutionSnapshot(t, &snap)}); err == nil {
+		t.Fatal("conflicting verification history import succeeded")
+	}
+	reopened, err := loadDeps(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := reopened.db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM observations WHERE id=?`, obs.ID).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("failed import left observation rows=%d err=%v", count, err)
+	}
+	var trusted int
+	var observationID string
+	if err := reopened.db.SQL().QueryRowContext(ctx, `SELECT observation_id,trusted FROM observation_verifications WHERE id=?`, "evt-import-conflict").Scan(&observationID, &trusted); err != nil || observationID != "existing-row" || trusted != 0 {
+		t.Fatalf("conflicting import mutated existing history: observation=%q trusted=%d err=%v", observationID, trusted, err)
+	}
+	reopened.close()
+
+	// Event-key conflict discovered only after the observation insert (same
+	// project/reviewer/key with a different event identity) also rolls the
+	// whole observation/event transaction back.
+	invalidObs := obs
+	invalidObs.ID = "import-invalid-row"
+	invalid := memory.VerificationEvent{
+		ID: "evt-import-key-conflict", ObservationID: invalidObs.ID, Project: "proj", AuthorID: "bot-a",
+		ReviewerID: "reviewer", ContentHash: "hash", Decision: memory.VerificationRevoke,
+		EventKey: "existing-key", PayloadHash: "payload", Trusted: true, CreatedAt: now, Revision: 1,
+	}
+	invalidSnap := snapshot{SchemaVersion: 2, Observations: []memory.Observation{invalidObs}, Verifications: []memory.VerificationEvent{invalid}}
+	if err := runImport(ctx, []string{writeEvolutionSnapshot(t, &invalidSnap)}); err == nil {
+		t.Fatal("conflicting snapshot verification event import succeeded")
+	}
+	reopened, err = loadDeps(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.close()
+	if err := reopened.db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM observations WHERE id=?`, invalidObs.ID).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("conflicting import left observation rows=%d err=%v", count, err)
 	}
 }

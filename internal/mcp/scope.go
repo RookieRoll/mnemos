@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
+	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/polyxmedia/mnemos/internal/access"
 	"github.com/polyxmedia/mnemos/internal/memory"
 )
@@ -45,6 +47,73 @@ func (s *Server) scopeSubject(ctx context.Context, agentID string) (string, erro
 	return subject, nil
 }
 
+// requireNoProjectTask allows personal only when a trusted transport supplied
+// an explicit per-task no-project state matching the resolved server-side
+// trusted subject. Missing bindings, FixedAgentID alone, omitted request
+// fields, and caller-supplied scope values are never accepted as proof.
+func requireNoProjectTask(ctx context.Context, subject string) error {
+	if err := access.ValidateTrustedTask(ctx); err != nil {
+		return fmt.Errorf("%w: invalid trusted task project state", access.ErrDenied)
+	}
+	subject = strings.TrimSpace(subject)
+	if subject == "" {
+		return fmt.Errorf("%w: personal scope requires a trusted subject", access.ErrDenied)
+	}
+	taskSubject, ok := access.TrustedNoProjectSubject(ctx)
+	if !ok {
+		return fmt.Errorf("%w: personal scope requires an explicit trusted no-project task state", access.ErrDenied)
+	}
+	if taskSubject != subject {
+		return fmt.Errorf("%w: personal task state subject does not match trusted subject", access.ErrDenied)
+	}
+	return nil
+}
+
+// validateTaskForProject rejects malformed task state and, when a task state is
+// present, requires it to be an explicit matching project binding.
+func (s *Server) validateTaskForProject(ctx context.Context, agentID, project string) error {
+	if err := access.ValidateTrustedTask(ctx); err != nil {
+		return fmt.Errorf("%w: invalid trusted task project state", access.ErrDenied)
+	}
+	task, ok := access.TrustedTaskFromContext(ctx)
+	if !ok {
+		return nil
+	}
+	if strings.TrimSpace(project) == "" || task.Project != access.TaskProjectExplicitBound || task.ProjectID != project {
+		return fmt.Errorf("%w: trusted task project state conflicts with requested project", access.ErrDenied)
+	}
+	subject, err := s.scopeSubject(ctx, agentID)
+	if err != nil {
+		return err
+	}
+	if task.SubjectID != subject {
+		return fmt.Errorf("%w: trusted task subject conflicts with trusted subject", access.ErrDenied)
+	}
+	return nil
+}
+
+// requireBoundProjectMatches rejects an omitted or conflicting project for
+// global/combined reads when the trusted source is already project-bound.
+func requireBoundProjectMatches(ctx context.Context, project string) error {
+	if identity, ok := access.IdentityFromContext(ctx); ok {
+		if strings.TrimSpace(identity.ProjectID) == "" {
+			return fmt.Errorf("%w: trusted identity is missing a project binding", access.ErrDenied)
+		}
+		if strings.TrimSpace(project) == "" || project != identity.ProjectID {
+			return fmt.Errorf("%w: project-bound identity requires a matching project", access.ErrDenied)
+		}
+	}
+	if _, fixedProject, ok := access.FixedScopeFromContext(ctx); ok {
+		if strings.TrimSpace(fixedProject) == "" {
+			return fmt.Errorf("%w: fixed scope is missing a project binding", access.ErrDenied)
+		}
+		if strings.TrimSpace(project) == "" || project != fixedProject {
+			return fmt.Errorf("%w: project-bound fixed scope requires a matching project", access.ErrDenied)
+		}
+	}
+	return nil
+}
+
 // prepareWriteScope validates an explicit write scope before the handler builds
 // a SaveInput. It rejects wildcard projects, personal/project conflicts, and
 // server-invisible global writes.
@@ -58,6 +127,10 @@ func (s *Server) prepareWriteScope(ctx context.Context, scope memory.Scope, agen
 		if err != nil {
 			return ctx, "", err
 		}
+		if err := requireNoProjectTask(ctx, subject); err != nil {
+			return ctx, "", err
+		}
+		ctx = access.WithTrustedSubject(ctx, subject)
 		ctx = access.WithPersonalScope(ctx, subject)
 		if strings.TrimSpace(sessionID) != "" && s.cfg.Memory != nil {
 			sess, err := s.cfg.Memory.GetPersonalSession(ctx, subject, sessionID)
@@ -80,6 +153,9 @@ func (s *Server) prepareWriteScope(ctx context.Context, scope memory.Scope, agen
 		if err := s.validateFixedWriteSession(ctx, sessionID, resolved); err != nil {
 			return ctx, "", err
 		}
+		if err := s.validateTaskForProject(ctx, agentID, resolved); err != nil {
+			return ctx, "", err
+		}
 		if s.fixedAgentEnabled() {
 			ctx = s.withFixedScope(ctx, resolved)
 			if s.cfg.FixedHTTP {
@@ -98,6 +174,9 @@ func (s *Server) prepareReadScope(ctx context.Context, scope memory.Scope, agent
 	if scope == "" {
 		return ctx, "", agentID, project, nil
 	}
+	if err := access.ValidateTrustedTask(ctx); err != nil {
+		return ctx, "", "", "", fmt.Errorf("%w: invalid trusted task project state", access.ErrDenied)
+	}
 	switch scope {
 	case memory.ScopePersonal:
 		if strings.TrimSpace(project) != "" || project == "*" {
@@ -107,6 +186,10 @@ func (s *Server) prepareReadScope(ctx context.Context, scope memory.Scope, agent
 		if err != nil {
 			return ctx, "", "", "", err
 		}
+		if err := requireNoProjectTask(ctx, subject); err != nil {
+			return ctx, "", "", "", err
+		}
+		ctx = access.WithTrustedSubject(ctx, subject)
 		ctx = access.WithPersonalScope(ctx, subject)
 		ctx = memory.WithReadScope(ctx, memory.ScopePersonal, subject, "")
 		return ctx, scope, subject, "", nil
@@ -121,6 +204,9 @@ func (s *Server) prepareReadScope(ctx context.Context, scope memory.Scope, agent
 		if strings.TrimSpace(resolved) == "" || resolved == "*" || resolved == GlobalProject {
 			return ctx, "", "", "", fmt.Errorf("%w: project scope requires an explicit project", access.ErrDenied)
 		}
+		if err := s.validateTaskForProject(ctx, agentID, resolved); err != nil {
+			return ctx, "", "", "", err
+		}
 		if s.fixedAgentEnabled() {
 			ctx = s.withFixedScope(ctx, resolved)
 			if s.cfg.FixedHTTP {
@@ -133,8 +219,18 @@ func (s *Server) prepareReadScope(ctx context.Context, scope memory.Scope, agent
 		if strings.TrimSpace(project) == "*" {
 			return ctx, "", "", "", fmt.Errorf("%w: wildcard project is not allowed", access.ErrDenied)
 		}
+		if err := requireBoundProjectMatches(ctx, project); err != nil {
+			return ctx, "", "", "", err
+		}
 		subject, err := s.scopeSubject(ctx, agentID)
 		if err != nil {
+			return ctx, "", "", "", err
+		}
+		if strings.TrimSpace(project) == "" {
+			if err := requireNoProjectTask(ctx, subject); err != nil {
+				return ctx, "", "", "", err
+			}
+		} else if err := s.validateTaskForProject(ctx, agentID, project); err != nil {
 			return ctx, "", "", "", err
 		}
 		if s.fixedAgentEnabled() && strings.TrimSpace(project) != "" {
@@ -163,4 +259,71 @@ func (s *Server) resolveReadScopeForTool(ctx context.Context, rawScope, agentID,
 	}
 	ctx, scope, agentID, project, err = s.prepareReadScope(ctx, scope, agentID, project)
 	return ctx, scope, agentID, project, true, err
+}
+
+// toolGlobalPublication applies to publish one existing eligible project
+// observation through the three write tools' scope="global" branch. It never
+// inserts a new observation and never approves its own request.
+func (s *Server) toolGlobalPublication(ctx context.Context, start time.Time, project, agentID, observationID, audience string, applicable *string, validUntil, eventKey, reason string) (*mcpsdk.CallToolResult, any, error) {
+	if s.cfg.Memory == nil {
+		return s.rejectWrite(start, fmt.Errorf("memory service not wired"))
+	}
+	if strings.TrimSpace(project) == "" || project == "*" || project == GlobalProject {
+		return s.rejectWrite(start, fmt.Errorf("%w: global publication requires an explicit source project", access.ErrDenied))
+	}
+	resolved, err := s.fixedResolvedProject(project, true)
+	if err != nil {
+		return s.rejectWrite(start, err)
+	}
+	if strings.TrimSpace(resolved) == "" || resolved == "*" || resolved == GlobalProject {
+		return s.rejectWrite(start, fmt.Errorf("%w: global publication requires an explicit source project", access.ErrDenied))
+	}
+	subject, err := s.scopeSubject(ctx, agentID)
+	if err != nil {
+		return s.rejectWrite(start, err)
+	}
+	if err := s.validateTaskForProject(ctx, agentID, resolved); err != nil {
+		return s.rejectWrite(start, err)
+	}
+	if strings.TrimSpace(observationID) == "" {
+		return s.rejectWrite(start, fmt.Errorf("%w: global publication requires observation_id of an existing eligible record", memory.ErrInvalidEvolutionInput))
+	}
+	if strings.TrimSpace(audience) == "" {
+		return s.rejectWrite(start, fmt.Errorf("%w: global publication requires an explicit audience_subject", memory.ErrInvalidEvolutionInput))
+	}
+	if applicable == nil {
+		return s.rejectWrite(start, fmt.Errorf("%w: applicable_project is required (use empty string explicitly for a no-project audience)", memory.ErrInvalidEvolutionInput))
+	}
+	if strings.TrimSpace(validUntil) == "" {
+		return s.rejectWrite(start, fmt.Errorf("%w: global publication requires valid_until", memory.ErrInvalidEvolutionInput))
+	}
+	expiry, err := parseTime(validUntil)
+	if err != nil || expiry == nil {
+		if err == nil {
+			err = fmt.Errorf("valid_until is required")
+		}
+		return s.rejectWrite(start, fmt.Errorf("%w: %v", memory.ErrInvalidEvolutionInput, err))
+	}
+	ctx = access.WithTrustedSubject(ctx, subject)
+	if s.fixedAgentEnabled() {
+		ctx = access.WithFixedScope(ctx, subject, resolved)
+	}
+	g, replayed, err := s.cfg.Memory.ApplyGlobalPublication(ctx, memory.GlobalPublicationInput{
+		ObservationID: observationID, Project: resolved, AudienceSubject: audience,
+		ApplicableProject: *applicable, ValidUntil: *expiry, EventKey: eventKey, Reason: reason,
+	})
+	if err != nil {
+		s.cfg.Memory.RecordWriteRejected(time.Since(start), err)
+		return evolutionError(err)
+	}
+	resultName := "applied"
+	if replayed {
+		resultName = "replayed"
+	}
+	return s.finalizeWriteJSON(map[string]any{
+		"grant_id": g.ID, "id": g.ID, "result": resultName, "replayed": replayed, "status": g.Status,
+		"observation_id": g.ObservationID, "source_project": g.SourceProject, "author_id": g.AuthorID,
+		"audience_subject": g.AudienceSubject, "applicable_project": g.ApplicableProject,
+		"valid_until": g.ValidUntil, "event_key": g.EventKey,
+	})
 }

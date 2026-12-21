@@ -54,7 +54,7 @@ func (d *DB) Digest(ctx context.Context, since time.Time) (*DigestStats, error) 
 	out := &DigestStats{Since: since}
 
 	byType, total, err := d.groupCount(ctx,
-		`SELECT obs_type, COUNT(*) FROM observations WHERE created_at >= ? GROUP BY obs_type ORDER BY COUNT(*) DESC, obs_type`, since)
+		`SELECT obs_type, COUNT(*) FROM observations WHERE scope = 'project' AND created_at >= ? GROUP BY obs_type ORDER BY COUNT(*) DESC, obs_type`, since)
 	if err != nil {
 		return nil, fmt.Errorf("digest observations: %w", err)
 	}
@@ -128,7 +128,7 @@ func (d *DB) topSurfaced(ctx context.Context, since time.Time, limit int) ([]Sur
 		       COALESCE(MAX(o.title), MAX(s.name), '') AS title,
 		       COUNT(*) AS n
 		  FROM injections i
-		  LEFT JOIN observations o ON i.kind = 'observation' AND o.id = i.ref_id
+		  LEFT JOIN observations o ON i.kind = 'observation' AND o.id = i.ref_id AND o.scope = 'project'
 		  LEFT JOIN skills       s ON i.kind = 'skill'       AND s.id = i.ref_id
 		 WHERE i.created_at >= ?
 		 GROUP BY i.kind, i.ref_id

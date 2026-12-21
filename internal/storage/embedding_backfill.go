@@ -12,7 +12,7 @@ import (
 // holding a read transaction open across provider network calls.
 func (s *obsStore) EmbeddingBackfillUpperBound(ctx context.Context) (string, error) {
 	var id string
-	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), '') FROM observations`).Scan(&id); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), '') FROM observations WHERE scope='project'`).Scan(&id); err != nil {
 		return "", fmt.Errorf("embedding backfill upper bound: %w", err)
 	}
 	return id, nil
@@ -30,7 +30,7 @@ func (s *obsStore) ListEmbeddingBackfill(ctx context.Context, in memory.Embeddin
 	if in.RebuildIncompatible && (in.Model == "" || in.Dimension <= 0) {
 		return nil, fmt.Errorf("embedding backfill: rebuilding requires model and dimension")
 	}
-	query := s.db.selectObsSQL() + ` WHERE id > ? AND id <= ? AND (`
+	query := s.db.selectObsSQL() + ` WHERE scope = 'project' AND id > ? AND id <= ? AND (`
 	args := []any{in.AfterID, in.ThroughID}
 	query += `embedding IS NULL OR length(embedding)=0`
 	if in.RebuildIncompatible {

@@ -50,7 +50,7 @@ func (d *DB) ExperimentSampleData(ctx context.Context, version string, start, no
 	texts := make(map[string]experiment.MemoryText, len(ids))
 	for id := range ids {
 		var item experiment.MemoryText
-		err := d.sql.QueryRowContext(ctx, `SELECT title,content,COALESCE(project,'') FROM observations WHERE id=?`, id).Scan(&item.Title, &item.Content, &item.Project)
+		err := d.sql.QueryRowContext(ctx, `SELECT title,content,COALESCE(project,'') FROM observations WHERE id=? AND scope='project'`, id).Scan(&item.Title, &item.Content, &item.Project)
 		if err == nil {
 			texts[id] = item
 		}

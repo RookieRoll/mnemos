@@ -19,25 +19,26 @@ import (
 
 // Config is the fully-resolved Mnemos configuration.
 type Config struct {
-	Storage      StorageConfig      `toml:"storage"`
-	Search       SearchConfig       `toml:"search"`
-	Retrieval    RetrievalConfig    `toml:"retrieval"`
-	Experiment   ExperimentConfig   `toml:"experiment"`
-	NativeMemory NativeMemoryConfig `toml:"native_memory"`
-	Server       ServerConfig       `toml:"server"`
-	MCP          MCPConfig          `toml:"mcp"`
-	MCPHTTP      MCPHTTPConfig      `toml:"mcp_http"`
-	Access       AccessConfig       `toml:"access"`
-	Maintenance  MaintenanceConfig  `toml:"maintenance"`
-	Embedding    EmbeddingConfig    `toml:"embedding"`
-	Vault        VaultConfig        `toml:"vault"`
-	Dream        DreamConfig        `toml:"dream"`
-	Rumination   RuminationConfig   `toml:"rumination"`
-	Integration  IntegrationConfig  `toml:"integration"`
-	Continuity   ContinuityConfig   `toml:"continuity"`
-	Clients      ClientsConfig      `toml:"clients"`
-	Diagnostics  DiagnosticsConfig  `toml:"diagnostics"`
-	Verification VerificationConfig `toml:"verification"`
+	Storage           StorageConfig           `toml:"storage"`
+	Search            SearchConfig            `toml:"search"`
+	Retrieval         RetrievalConfig         `toml:"retrieval"`
+	Experiment        ExperimentConfig        `toml:"experiment"`
+	NativeMemory      NativeMemoryConfig      `toml:"native_memory"`
+	Server            ServerConfig            `toml:"server"`
+	MCP               MCPConfig               `toml:"mcp"`
+	MCPHTTP           MCPHTTPConfig           `toml:"mcp_http"`
+	Access            AccessConfig            `toml:"access"`
+	Maintenance       MaintenanceConfig       `toml:"maintenance"`
+	Embedding         EmbeddingConfig         `toml:"embedding"`
+	Vault             VaultConfig             `toml:"vault"`
+	Dream             DreamConfig             `toml:"dream"`
+	Rumination        RuminationConfig        `toml:"rumination"`
+	Integration       IntegrationConfig       `toml:"integration"`
+	Continuity        ContinuityConfig        `toml:"continuity"`
+	Clients           ClientsConfig           `toml:"clients"`
+	Diagnostics       DiagnosticsConfig       `toml:"diagnostics"`
+	Verification      VerificationConfig      `toml:"verification"`
+	GlobalPublication GlobalPublicationConfig `toml:"global_publication"`
 }
 
 // StorageConfig controls the storage backend and connection pool. SQLite is
@@ -153,6 +154,14 @@ type VerificationConfig struct {
 	// Reviewers authorizes reviewer agent IDs per project. Roles are never
 	// read from request payloads.
 	Reviewers map[string][]string `toml:"reviewers"`
+}
+
+// GlobalPublicationConfig independently controls global publication approval,
+// revocation, and listing scope. It is deliberately separate from verification
+// reviewers: verification authority never grants publication authority.
+type GlobalPublicationConfig struct {
+	Enabled   bool                `toml:"enabled"`
+	Approvers map[string][]string `toml:"approvers"`
 }
 
 // AccessConfig sets independent capabilities for newly host-bound sessions.
@@ -627,6 +636,9 @@ func validate(cfg Config) error {
 	if err := validateVerification(cfg.Verification); err != nil {
 		return err
 	}
+	if err := validateGlobalPublication(cfg.GlobalPublication); err != nil {
+		return err
+	}
 	if cfg.Maintenance.Interval <= 0 || cfg.Maintenance.MaxPassDuration <= 0 || cfg.Maintenance.LeaseDuration <= 0 || cfg.Maintenance.RenewInterval <= 0 {
 		return errors.New("config: maintenance durations must be positive")
 	}
@@ -696,6 +708,25 @@ func validateVerification(cfg VerificationConfig) error {
 				return fmt.Errorf("config: verification.reviewers[%q] contains duplicate reviewer %q", project, reviewer)
 			}
 			seen[reviewer] = struct{}{}
+		}
+	}
+	return nil
+}
+
+func validateGlobalPublication(cfg GlobalPublicationConfig) error {
+	for project, approvers := range cfg.Approvers {
+		if strings.TrimSpace(project) == "" || strings.TrimSpace(project) != project {
+			return fmt.Errorf("config: global_publication.approvers has invalid project key %q", project)
+		}
+		seen := make(map[string]struct{}, len(approvers))
+		for _, approver := range approvers {
+			if strings.TrimSpace(approver) == "" || strings.TrimSpace(approver) != approver || len(approver) > 256 {
+				return fmt.Errorf("config: global_publication.approvers[%q] has invalid approver %q", project, approver)
+			}
+			if _, dup := seen[approver]; dup {
+				return fmt.Errorf("config: global_publication.approvers[%q] contains duplicate approver %q", project, approver)
+			}
+			seen[approver] = struct{}{}
 		}
 	}
 	return nil

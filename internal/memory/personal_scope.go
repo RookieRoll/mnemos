@@ -55,8 +55,12 @@ func (s *Service) personalStore() (PersonalScopeStore, error) {
 }
 
 func personalOwnerMatches(ctx context.Context, owner string) error {
-	subject, ok := trustedSubject(ctx)
-	if !ok || strings.TrimSpace(owner) == "" || subject != owner {
+	taskSubject, ok := access.TrustedNoProjectSubject(ctx)
+	if !ok {
+		return fmt.Errorf("%w: personal domain requires explicit trusted no-project task state", access.ErrDenied)
+	}
+	subject, ok := access.TrustedSubjectFromContext(ctx)
+	if !ok || strings.TrimSpace(owner) == "" || subject != owner || taskSubject != owner {
 		return fmt.Errorf("%w: personal domain requires matching trusted subject", access.ErrDenied)
 	}
 	return nil

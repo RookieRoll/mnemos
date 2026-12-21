@@ -24,11 +24,23 @@ func memoryVerificationConfig(cfg config.VerificationConfig) memory.Verification
 	}
 }
 
+func memoryPublicationConfig(cfg config.GlobalPublicationConfig) memory.GlobalPublicationConfig {
+	approvers := make(map[string][]string, len(cfg.Approvers))
+	for project, ids := range cfg.Approvers {
+		approvers[project] = append([]string(nil), ids...)
+	}
+	return memory.GlobalPublicationConfig{Enabled: cfg.Enabled, Approvers: approvers}
+}
+
 func memoryServiceConfig(search config.SearchConfig, store memory.Store, embedder memory.Embedder, recorder memory.InjectionRecorder) memory.Config {
-	return memoryServiceConfigWithVerification(search, config.VerificationConfig{}, store, embedder, recorder)
+	return memoryServiceConfigWithPolicies(search, config.VerificationConfig{}, config.GlobalPublicationConfig{}, memory.ScopeCapabilities{}, store, embedder, recorder)
 }
 
 func memoryServiceConfigWithVerification(search config.SearchConfig, verification config.VerificationConfig, store memory.Store, embedder memory.Embedder, recorder memory.InjectionRecorder) memory.Config {
+	return memoryServiceConfigWithPolicies(search, verification, config.GlobalPublicationConfig{}, memory.ScopeCapabilities{}, store, embedder, recorder)
+}
+
+func memoryServiceConfigWithPolicies(search config.SearchConfig, verification config.VerificationConfig, publication config.GlobalPublicationConfig, scopeCaps memory.ScopeCapabilities, store memory.Store, embedder memory.Embedder, recorder memory.InjectionRecorder) memory.Config {
 	rank := memory.DefaultRankParams()
 	rank.DecayRate = search.DecayRate
 	hybrid := memory.HybridParamsWithAlpha(search.HybridAlpha)
@@ -42,7 +54,8 @@ func memoryServiceConfigWithVerification(search config.SearchConfig, verificatio
 	return memory.Config{Store: store, Embedder: embedder, Injections: recorder, RankParams: rank, Hybrid: hybrid,
 		DefaultLimit: search.DefaultLimit, MaxContextTokens: search.MaxContextTokens, NearDupWindow: nearDupWindow,
 		LowConfidenceThreshold: search.LowConfidenceThreshold, UtilityEnabled: search.UtilityEnabled,
-		Verification: memoryVerificationConfig(verification)}
+		Verification: memoryVerificationConfig(verification), GlobalPublication: memoryPublicationConfig(publication),
+		ScopeCapabilities: scopeCaps}
 }
 
 // prewarmServiceConfig centralizes the prewarm composition shared by serve,

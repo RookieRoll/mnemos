@@ -87,26 +87,60 @@ func scopedReadWhere(ctx context.Context, in memory.ScopedReadInput) (string, []
 // ResolveScopedPrefix returns at most two visible IDs so callers can reject
 // ambiguity without exposing rows from another project or agent.
 func (s *obsStore) ResolveScopedPrefix(ctx context.Context, in memory.ScopedReadInput, prefix string) ([]string, error) {
+	queryIDs := func(ctx context.Context, source, where string, args []any) ([]string, error) {
+		args = append(args, len([]rune(prefix)), prefix)
+		rows, err := s.db.QueryContext(ctx, source+` WHERE `+where+` AND substr(id,1,?)=? ORDER BY id LIMIT 2`, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var ids []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return nil, err
+			}
+			ids = append(ids, id)
+		}
+		return ids, rows.Err()
+	}
+	if in.Scope == memory.ScopePersonal {
+		where, args, err := personalReadFilter(in)
+		if err != nil {
+			return nil, err
+		}
+		ids, err := queryIDs(ctx, "SELECT po.id FROM personal_observations po", where, args)
+		if err != nil {
+			return nil, fmt.Errorf("storage: resolve personal prefix: %w", err)
+		}
+		return ids, nil
+	}
 	where, args, err := scopedReadWhere(ctx, in)
 	if err != nil {
 		return nil, err
 	}
-	args = append(args, len([]rune(prefix)), prefix)
-	rows, err := s.db.QueryContext(ctx, "SELECT id FROM observations WHERE "+where+" AND substr(id,1,?)=? ORDER BY id LIMIT 2", args...)
+	ids, err := queryIDs(ctx, "SELECT id FROM observations", where, args)
 	if err != nil {
 		return nil, fmt.Errorf("storage: resolve scoped prefix: %w", err)
 	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("storage: scan scoped prefix: %w", err)
+	if in.Scope == memory.ScopeCombined {
+		pwhere, pargs, perr := personalReadFilter(in)
+		if perr != nil {
+			return nil, perr
 		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("storage: list scoped prefixes: %w", err)
+		pids, perr := queryIDs(ctx, "SELECT po.id FROM personal_observations po", pwhere, pargs)
+		if perr != nil {
+			return nil, fmt.Errorf("storage: resolve personal prefix: %w", perr)
+		}
+		seen := map[string]bool{}
+		for _, id := range ids {
+			seen[id] = true
+		}
+		for _, id := range pids {
+			if !seen[id] {
+				ids = append(ids, id)
+			}
+		}
 	}
 	return ids, nil
 }
@@ -116,23 +150,77 @@ func (s *obsStore) ReadScoped(ctx context.Context, in memory.ScopedReadInput) ([
 	if len(in.IDs) < 1 || len(in.IDs) > 32 {
 		return nil, fmt.Errorf("storage: scoped batch requires 1..32 IDs: %w", memory.ErrInvalidReadInput)
 	}
+	marks := make([]string, len(in.IDs))
+	for i := range in.IDs {
+		marks[i] = "?"
+	}
+	if in.Scope == memory.ScopePersonal {
+		where, args, err := personalReadFilter(in)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range in.IDs {
+			args = append(args, id)
+		}
+		rows, err := s.db.QueryContext(ctx, s.db.selectPersonalObsSQL()+" WHERE "+where+" AND po.id IN ("+strings.Join(marks, ",")+")", args...)
+		if err != nil {
+			return nil, fmt.Errorf("storage: read personal scoped batch: %w", err)
+		}
+		defer rows.Close()
+		out, err := scanPersonalList(rows)
+		if err != nil {
+			return nil, fmt.Errorf("storage: scan personal scoped batch: %w", err)
+		}
+		return out, nil
+	}
 	where, args, err := scopedReadWhere(ctx, in)
 	if err != nil {
 		return nil, err
 	}
-	marks := make([]string, len(in.IDs))
-	for i, id := range in.IDs {
-		marks[i] = "?"
+	for _, id := range in.IDs {
 		args = append(args, id)
 	}
 	rows, err := s.db.QueryContext(ctx, s.db.selectObsSQL()+" WHERE "+where+" AND id IN ("+strings.Join(marks, ",")+")", args...)
 	if err != nil {
 		return nil, fmt.Errorf("storage: read scoped batch: %w", err)
 	}
-	defer rows.Close()
-	out, err := scanObsList(rows)
-	if err != nil {
-		return nil, fmt.Errorf("storage: scan scoped batch: %w", err)
+	out, scanErr := scanObsList(rows)
+	closeErr := rows.Close()
+	if scanErr != nil {
+		return nil, fmt.Errorf("storage: scan scoped batch: %w", scanErr)
+	}
+	if closeErr != nil {
+		return nil, fmt.Errorf("storage: close scoped batch: %w", closeErr)
+	}
+	if in.Scope == memory.ScopeCombined {
+		pwhere, pargs, perr := personalReadFilter(in)
+		if perr != nil {
+			return nil, perr
+		}
+		for _, id := range in.IDs {
+			pargs = append(pargs, id)
+		}
+		prows, perr := s.db.QueryContext(ctx, s.db.selectPersonalObsSQL()+" WHERE "+pwhere+" AND po.id IN ("+strings.Join(marks, ",")+")", pargs...)
+		if perr != nil {
+			return nil, fmt.Errorf("storage: read personal scoped batch: %w", perr)
+		}
+		extra, pscanErr := scanPersonalList(prows)
+		pcloseErr := prows.Close()
+		if pscanErr != nil {
+			return nil, fmt.Errorf("storage: scan personal scoped batch: %w", pscanErr)
+		}
+		if pcloseErr != nil {
+			return nil, fmt.Errorf("storage: close personal scoped batch: %w", pcloseErr)
+		}
+		seen := make(map[string]bool, len(out))
+		for _, o := range out {
+			seen[o.ID] = true
+		}
+		for _, o := range extra {
+			if !seen[o.ID] {
+				out = append(out, o)
+			}
+		}
 	}
 	return out, nil
 }
@@ -143,18 +231,58 @@ func (s *obsStore) ReadNeighborhoodSnapshot(ctx context.Context, in memory.Neigh
 	if in.Before < 0 || in.Before > 10 || in.After < 0 || in.After > 10 {
 		return nil, fmt.Errorf("storage: neighborhood limits must be 0..10: %w", memory.ErrInvalidReadInput)
 	}
-	where, args, err := scopedReadWhere(ctx, in.Scope)
-	if err != nil {
-		return nil, err
-	}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("storage: begin neighborhood: %w", err)
 	}
 	defer tx.Rollback()
+	out := &memory.NeighborhoodSnapshot{}
+	if in.Scope.Scope == memory.ScopePersonal {
+		pwhere, pargs, perr := personalReadFilter(in.Scope)
+		if perr != nil {
+			return nil, perr
+		}
+		pargs = append(pargs, in.ID)
+		anchor, err := scanObs(tx.QueryRowContext(ctx, s.db.selectPersonalObsSQL()+" WHERE "+pwhere+" AND po.id = ?", pargs...))
+		if errors.Is(err, sql.ErrNoRows) {
+			if err := tx.Commit(); err != nil {
+				return nil, fmt.Errorf("storage: finish unavailable personal neighborhood: %w", err)
+			}
+			return out, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("storage: read personal neighborhood anchor: %w", err)
+		}
+		out.Anchor = anchor
+		if err := tx.Commit(); err != nil {
+			return nil, fmt.Errorf("storage: finish personal neighborhood: %w", err)
+		}
+		return out, nil
+	}
+	where, args, err := scopedReadWhere(ctx, in.Scope)
+	if err != nil {
+		return nil, err
+	}
 	anchorArgs := append(append([]any{}, args...), in.ID)
 	anchor, err := scanObs(tx.QueryRowContext(ctx, s.db.selectObsSQL()+" WHERE "+where+" AND id = ?", anchorArgs...))
-	out := &memory.NeighborhoodSnapshot{}
+	if errors.Is(err, sql.ErrNoRows) && in.Scope.Scope == memory.ScopeCombined {
+		pwhere, pargs, perr := personalReadFilter(in.Scope)
+		if perr != nil {
+			return nil, perr
+		}
+		pargs = append(pargs, in.ID)
+		panchor, perr := scanObs(tx.QueryRowContext(ctx, s.db.selectPersonalObsSQL()+" WHERE "+pwhere+" AND po.id = ?", pargs...))
+		if perr == nil {
+			out.Anchor = panchor
+			if err := tx.Commit(); err != nil {
+				return nil, fmt.Errorf("storage: finish personal neighborhood: %w", err)
+			}
+			return out, nil
+		}
+		if !errors.Is(perr, sql.ErrNoRows) {
+			return nil, fmt.Errorf("storage: read personal neighborhood anchor: %w", perr)
+		}
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		if err := tx.Commit(); err != nil {
 			return nil, fmt.Errorf("storage: finish unavailable neighborhood: %w", err)
@@ -222,12 +350,12 @@ func (s *obsStore) IncrementAccessMany(ctx context.Context, ids []string, at tim
 	}
 	seen := map[string]bool{}
 	var marks []string
-	args := []any{at.UTC()}
+	idArgs := []any{}
 	for _, id := range ids {
 		if !seen[id] {
 			seen[id] = true
 			marks = append(marks, "?")
-			args = append(args, id)
+			idArgs = append(idArgs, id)
 		}
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -235,15 +363,51 @@ func (s *obsStore) IncrementAccessMany(ctx context.Context, ids []string, at tim
 		return fmt.Errorf("storage: begin detail access: %w", err)
 	}
 	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, "UPDATE observations SET access_count = access_count + 1, last_accessed_at = ? WHERE id IN ("+strings.Join(marks, ",")+")", args...)
-	if err != nil {
-		return fmt.Errorf("storage: increment detail access: %w", err)
+	inList := strings.Join(marks, ",")
+	var total int64
+	personal, personalSubject := false, ""
+	if subject, ok := access.PersonalScopeFromContext(ctx); ok {
+		personal, personalSubject = true, subject
+	} else if scope, subject, _, ok := memory.ReadScopeFromContext(ctx); ok && (scope == memory.ScopePersonal || scope == memory.ScopeCombined) {
+		personal, personalSubject = true, subject
 	}
-	n, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("storage: count detail access: %w", err)
+	scope, _, _, hasReadScope := memory.ReadScopeFromContext(ctx)
+	if personal && (!hasReadScope || scope == memory.ScopePersonal) {
+		args := append([]any{at.UTC()}, idArgs...)
+		args = append(args, personalSubject)
+		result, err := tx.ExecContext(ctx, `UPDATE personal_observations SET access_count = access_count + 1, last_accessed_at = ? WHERE id IN (`+inList+`) AND agent_id = ?`, args...)
+		if err != nil {
+			return fmt.Errorf("storage: increment personal detail access: %w", err)
+		}
+		total, err = result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("storage: count personal detail access: %w", err)
+		}
+	} else {
+		args := append([]any{at.UTC()}, idArgs...)
+		result, err := tx.ExecContext(ctx, `UPDATE observations SET access_count = access_count + 1, last_accessed_at = ? WHERE id IN (`+inList+`) AND scope = 'project'`, args...)
+		if err != nil {
+			return fmt.Errorf("storage: increment detail access: %w", err)
+		}
+		total, err = result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("storage: count detail access: %w", err)
+		}
+		if personal && hasReadScope && scope == memory.ScopeCombined {
+			args := append([]any{at.UTC()}, idArgs...)
+			args = append(args, personalSubject)
+			pres, err := tx.ExecContext(ctx, `UPDATE personal_observations SET access_count = access_count + 1, last_accessed_at = ? WHERE id IN (`+inList+`) AND agent_id = ?`, args...)
+			if err != nil {
+				return fmt.Errorf("storage: increment personal detail access: %w", err)
+			}
+			n, err := pres.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("storage: count personal detail access: %w", err)
+			}
+			total += n
+		}
 	}
-	if n != int64(len(marks)) {
+	if total != int64(len(marks)) {
 		return fmt.Errorf("storage: detail disappeared during read: %w", memory.ErrNotFound)
 	}
 	if err := tx.Commit(); err != nil {

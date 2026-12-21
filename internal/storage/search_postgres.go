@@ -186,6 +186,9 @@ func pgSnippet(title, content string, tokens []string, maxRunes int) string {
 }
 
 func (s *obsStore) searchPostgres(ctx context.Context, in memory.SearchInput, limit int, asOf time.Time) ([]memory.SearchResult, error) {
+	if in.Scope == memory.ScopePersonal {
+		return personalSearch(ctx, s.db, in, limit, asOf)
+	}
 	tokens := pgTokens(in.Query)
 	if len(tokens) == 0 {
 		return nil, nil
@@ -258,7 +261,17 @@ func (s *obsStore) searchPostgres(ctx context.Context, in memory.SearchInput, li
 			Snippet:     snippet,
 		})
 	}
-	return results, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if in.Scope == memory.ScopeCombined {
+		extra, err := personalSearch(ctx, s.db, in, limit, asOf)
+		if err != nil {
+			return nil, err
+		}
+		results = mergeScopedSearchResults(results, extra, limit)
+	}
+	return results, nil
 }
 
 func (s *obsStore) listByTitleSimilarityPostgres(ctx context.Context, agentID, title string, limit int) ([]memory.Observation, error) {
@@ -268,7 +281,7 @@ func (s *obsStore) listByTitleSimilarityPostgres(ctx context.Context, agentID, t
 	}
 	var sb strings.Builder
 	args := []any{agentID}
-	sb.WriteString(`SELECT ` + s.db.observationProjection("o") + ` FROM observations o WHERE o.agent_id = ? AND (`)
+	sb.WriteString(`SELECT ` + s.db.observationProjection("o") + ` FROM observations o WHERE o.agent_id = ? AND o.scope = 'project' AND (`)
 	var conds []string
 	for _, tok := range tokens {
 		pat := "%" + escapeLike(tok) + "%"

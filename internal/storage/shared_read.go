@@ -112,18 +112,13 @@ func appendProjectVisibility(sb *strings.Builder, args []any, alias string, ctx 
 	return args
 }
 
-// appendPersonalVisibility writes the owner-only personal clause.
+// appendPersonalVisibility fails closed on the shared observations table:
+// personal rows live only in personal_observations and are merged by callers
+// through dedicated personal helpers.
 func appendPersonalVisibility(sb *strings.Builder, args []any, alias, subject string) []any {
-	prefix := ""
-	if alias != "" {
-		prefix = alias + "."
-	}
-	if subject == "" {
-		sb.WriteString(" 1=0")
-		return args
-	}
-	sb.WriteString(" " + prefix + "scope = 'personal' AND " + prefix + "agent_id = ? AND COALESCE(" + prefix + "project, '') = ''")
-	args = append(args, subject)
+	_ = alias
+	_ = subject
+	sb.WriteString(" 1=0")
 	return args
 }
 
@@ -176,9 +171,9 @@ func appendSearchScopePredicate(sb *strings.Builder, args []any, alias string, c
 	scope := in.Scope
 	switch scope {
 	case memory.ScopePersonal:
-		sb.WriteString(" AND (")
-		args = appendPersonalVisibility(sb, args, alias, in.AgentID)
-		sb.WriteString(")")
+		// Personal observations live in dedicated tables; the shared
+		// observations table must never satisfy a personal query.
+		sb.WriteString(" AND 1=0")
 		return args
 	case memory.ScopeGlobal:
 		sb.WriteString(" AND (")
@@ -186,17 +181,20 @@ func appendSearchScopePredicate(sb *strings.Builder, args []any, alias string, c
 		sb.WriteString(")")
 		return args
 	case memory.ScopeCombined:
-		sb.WriteString(" AND ((")
-		args = appendPersonalVisibility(sb, args, alias, in.AgentID)
-		sb.WriteString(")")
+		// Shared-table combined reads contain only project visibility and
+		// approved global grants; personal rows are merged from the dedicated
+		// personal storage by the caller.
 		if in.Project != "" {
-			sb.WriteString(" OR (1=1")
+			sb.WriteString(" AND ((1=1")
 			args = appendProjectVisibility(sb, args, alias, ctx, in, at)
-			sb.WriteString(")")
+			sb.WriteString(") OR (")
+			args = appendGlobalGrantPredicate(sb, args, alias, in.AgentID, in.Project, at)
+			sb.WriteString("))")
+			return args
 		}
-		sb.WriteString(" OR (")
+		sb.WriteString(" AND (")
 		args = appendGlobalGrantPredicate(sb, args, alias, in.AgentID, in.Project, at)
-		sb.WriteString("))")
+		sb.WriteString(")")
 		return args
 	default:
 		sb.WriteString(" AND (1=1")

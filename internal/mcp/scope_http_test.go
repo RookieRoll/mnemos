@@ -2,6 +2,7 @@ package mcp_test
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"path/filepath"
@@ -31,6 +32,9 @@ func newFixedScopeHTTPEnv(t *testing.T) (*httpTestEnv, *memory.Service) {
 		Store: db.Observations(),
 		Verification: memory.VerificationConfig{
 			Enabled: true, Reviewers: map[string][]string{"proj-a": {"reviewer"}, "proj-b": {"reviewer"}},
+		},
+		GlobalPublication: memory.GlobalPublicationConfig{
+			Enabled: true, Approvers: map[string][]string{"proj-a": {"reviewer"}, "proj-b": {"reviewer"}},
 		},
 	})
 	sessions := session.NewService(session.Config{Store: db.Sessions()})
@@ -97,6 +101,71 @@ func TestFixedHTTPOldAndNewScopePaths(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The three write tools with scope=global only apply to publish an
+	// existing eligible record (no implicit row creation/self-approval), and
+	// replay returns the same pending grant while invalid sources are rejected.
+	until := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	personalIllegal, err := mem.Save(access.WithTrustedPersonalTask(ctx, "dev-pi"), memory.SaveInput{
+		Scope: memory.ScopePersonal, Title: "seeded personal source", Content: "scopeword personal body", Type: memory.TypePreference,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	obsBefore := countSQL(t, env.db, `SELECT COUNT(*) FROM observations`)
+	makeArgs := func(tool, audience, eventKey, observationID string) map[string]any {
+		args := map[string]any{
+			"title": "global apply via " + tool, "scope": "global", "project": "proj-a",
+			"observation_id": observationID, "audience_subject": audience,
+			"valid_until": until, "event_key": eventKey,
+		}
+		switch tool {
+		case "mnemos_save":
+			args["content"], args["type"] = "must not create row", "pattern"
+		case "mnemos_correct":
+			args["tried"], args["wrong_because"], args["fix"] = "x", "y", "z"
+		case "mnemos_convention":
+			args["rule"] = "must not create rule"
+		}
+		return args
+	}
+	for _, tool := range []string{"mnemos_save", "mnemos_correct", "mnemos_convention"} {
+		args := makeArgs(tool, "audience-"+tool, "tool-pub-"+tool, projectRec.Observation.ID)
+		args["applicable_project"] = "proj-a"
+		first, text := callHTTPTool(t, client, tool, args)
+		if first.IsError {
+			t.Fatalf("%s global apply failed: %s", tool, text)
+		}
+		var receipt map[string]any
+		if err := json.Unmarshal([]byte(text), &receipt); err != nil {
+			t.Fatalf("decode %s global apply: %v (%s)", tool, err, text)
+		}
+		if receipt["result"] != "applied" || receipt["status"] != "pending" || receipt["grant_id"] == nil || receipt["author_id"] != "dev-pi" {
+			t.Fatalf("%s global apply receipt wrong: %v", tool, receipt)
+		}
+		gid, _ := receipt["grant_id"].(string)
+		replayRes, replayText := callHTTPTool(t, client, tool, args)
+		if replayRes.IsError {
+			t.Fatalf("%s global apply replay failed: %s", tool, replayText)
+		}
+		var replay map[string]any
+		if err := json.Unmarshal([]byte(replayText), &replay); err != nil || replay["result"] != "replayed" || replay["grant_id"] != gid {
+			t.Fatalf("%s global apply replay wrong: %v err=%v", tool, replay, err)
+		}
+		bad := makeArgs(tool, "audience-bad", "tool-pub-bad-"+tool, projectRec.Observation.ID)
+		if res, text := callHTTPTool(t, client, tool, bad); !res.IsError {
+			t.Fatalf("%s global apply missing applicable_project succeeded: %s", tool, text)
+		}
+		bad["applicable_project"] = "proj-a"
+		bad["observation_id"] = personalIllegal.Observation.ID
+		bad["event_key"] = "tool-pub-personal-" + tool
+		if res, text := callHTTPTool(t, client, tool, bad); !res.IsError {
+			t.Fatalf("%s global apply personal source succeeded: %s", tool, text)
+		}
+	}
+	if after := countSQL(t, env.db, `SELECT COUNT(*) FROM observations`); after != obsBefore {
+		t.Fatalf("global publication tool apply inserted observations: before=%d after=%d", obsBefore, after)
+	}
+
 	// Old client (no scope): missing project fails; explicit project works and sees only project data.
 	res, text := callHTTPTool(t, client, "mnemos_save", map[string]any{
 		"title": "old no project", "content": "old no project body", "type": "pattern",
@@ -115,36 +184,32 @@ func TestFixedHTTPOldAndNewScopePaths(t *testing.T) {
 		t.Fatalf("old search unexpected: %v", oldOut)
 	}
 
-	// New client explicit personal: no project accepted, receipt fields present.
-	res, text = callHTTPTool(t, client, "mnemos_save", map[string]any{
-		"title": "personal note", "content": "scopeword personal note", "type": "preference", "scope": "personal",
-	})
-	if res.IsError {
-		t.Fatalf("personal save failed: %s", text)
-	}
-	cnew := mustHTTPToolJSON(t, client, "mnemos_correct", map[string]any{
-		"title": "personal correction", "tried": "x", "wrong_because": "y", "fix": "z", "scope": "personal", "event_key": "corr-personal",
-	})
-	if cnew["result"] != "new" || cnew["agent_id"] != "dev-pi" || cnew["effective_id"] != cnew["id"] {
-		t.Fatalf("personal correct receipt wrong: %v", cnew)
-	}
-	cReplay := mustHTTPToolJSON(t, client, "mnemos_correct", map[string]any{
-		"title": "personal correction", "tried": "x", "wrong_because": "y", "fix": "z", "scope": "personal", "event_key": "corr-personal",
-	})
-	if cReplay["result"] != "replayed" || cReplay["effective_id"] != cnew["id"] {
-		t.Fatalf("personal correct replay wrong: %v", cReplay)
-	}
-	convnew := mustHTTPToolJSON(t, client, "mnemos_convention", map[string]any{
-		"title": "personal convention", "rule": "do personal thing", "scope": "personal",
-	})
-	if convnew["agent_id"] != "dev-pi" || convnew["effective_id"] != convnew["id"] || convnew["project"] != "" {
-		t.Fatalf("personal convention receipt wrong: %v", convnew)
-	}
-	res, text = callHTTPTool(t, client, "mnemos_save", map[string]any{
-		"title": "personal bad", "content": "bad", "type": "pattern", "scope": "personal", "project": "proj-a",
-	})
-	if !res.IsError {
-		t.Fatalf("personal save with project should fail: %s", text)
+	obsBeforeRejected := countSQL(t, env.db, `SELECT COUNT(*) FROM observations`)
+	// Fixed HTTP proves only a server-side subject, not an explicit per-task
+	// no-project state: direct personal writes/reads and personal continuity
+	// stay closed over HTTP instead of inferring no-project from missing fields.
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"save", map[string]any{"title": "personal note", "content": "scopeword personal note", "type": "preference", "scope": "personal"}},
+		{"correct", map[string]any{"title": "personal correction", "tried": "x", "wrong_because": "y", "fix": "z", "scope": "personal", "event_key": "corr-personal"}},
+		{"convention", map[string]any{"title": "personal convention", "rule": "do personal thing", "scope": "personal"}},
+		{"save with project", map[string]any{"title": "personal bad", "content": "bad", "type": "pattern", "scope": "personal", "project": "proj-a"}},
+		{"search", map[string]any{"query": "scopeword", "scope": "personal"}},
+		{"get_many", map[string]any{"ids": []string{personalIllegal.Observation.ID}, "scope": "personal", "project": ""}},
+		{"context", map[string]any{"query": "scopeword", "scope": "personal"}},
+		{"session_start", map[string]any{"scope": "personal", "goal": "personal work"}},
+		{"session_end", map[string]any{"session_id": personalIllegal.Observation.ID, "summary": "done", "scope": "personal"}},
+		{"checkpoint", map[string]any{"protocol_version": 1, "session_id": "missing", "action": "save", "expected_revision": 0, "request_id": "req-1", "scope": "personal", "payload": map[string]any{"task": "t", "state": "active", "summary": "s"}}},
+		{"resume_context", map[string]any{"protocol_version": 1, "session_id": "missing", "scope": "personal"}},
+		{"get", map[string]any{"id": personalIllegal.Observation.ID, "scope": "personal"}},
+	} {
+		tool := map[string]string{"save": "mnemos_save", "save with project": "mnemos_save", "correct": "mnemos_correct", "convention": "mnemos_convention", "search": "mnemos_search", "get_many": "mnemos_get_many", "context": "mnemos_context", "session_start": "mnemos_session_start", "session_end": "mnemos_session_end", "checkpoint": "mnemos_checkpoint", "resume_context": "mnemos_resume_context", "get": "mnemos_get"}[tc.name]
+		res, text := callHTTPTool(t, client, tool, tc.args)
+		if !res.IsError {
+			t.Fatalf("fixed HTTP %s over direct personal scope succeeded without explicit host no-project task state: %s", tc.name, text)
+		}
 	}
 	res, text = callHTTPTool(t, client, "mnemos_save", map[string]any{
 		"title": "wild", "content": "bad", "type": "pattern", "scope": "project", "project": "*",
@@ -158,67 +223,28 @@ func TestFixedHTTPOldAndNewScopePaths(t *testing.T) {
 	if !res.IsError {
 		t.Fatalf("direct global save should fail: %s", text)
 	}
+	obsAfterRejected := countSQL(t, env.db, `SELECT COUNT(*) FROM observations`)
+	if obsAfterRejected != obsBeforeRejected {
+		t.Fatalf("rejected personal writes created project observations: before=%d after=%d", obsBeforeRejected, obsAfterRejected)
+	}
+	if personalCount := countSQL(t, env.db, `SELECT COUNT(*) FROM personal_observations`); personalCount != 1 {
+		t.Fatalf("rejected personal writes changed personal rows: %d", personalCount)
+	}
 
-	// Personal search/get/get_many isolation and receipt replay/conflict.
-	saved := mustHTTPToolJSON(t, client, "mnemos_save", map[string]any{
-		"title": "personal retry", "content": "scopeword personal retry", "type": "pattern", "scope": "personal", "event_key": "retry-personal",
-	})
-	pid, _ := saved["id"].(string)
-	if pid == "" || saved["scope"] != nil {
-		// receipt fields checked below; scope optional
-	}
-	if saved["result"] != "new" || saved["agent_id"] != "dev-pi" || saved["effective_id"] != pid {
-		t.Fatalf("personal receipt wrong: %v", saved)
-	}
-	replay := mustHTTPToolJSON(t, client, "mnemos_save", map[string]any{
-		"title": "personal retry", "content": "scopeword personal retry", "type": "pattern", "scope": "personal", "event_key": "retry-personal",
-	})
-	if replay["result"] != "replayed" || replay["effective_id"] != pid || replay["deduped"] != false {
-		t.Fatalf("personal replay receipt wrong: %v", replay)
-	}
-	res, text = callHTTPTool(t, client, "mnemos_save", map[string]any{
-		"title": "personal retry", "content": "different payload", "type": "pattern", "scope": "personal", "event_key": "retry-personal",
-	})
-	if !res.IsError {
-		t.Fatalf("personal event key conflict should fail: %s", text)
-	}
-	psearch := mustHTTPToolJSON(t, client, "mnemos_search", map[string]any{"query": "scopeword", "scope": "personal"})
-	results, _ := psearch["results"].([]any)
-	if len(results) < 2 {
-		t.Fatalf("personal search missing rows: %v", psearch)
-	}
-	for _, r := range results {
-		m := r.(map[string]any)
-		if p, ok := m["project"]; ok && p != "" && p != nil {
-			t.Fatalf("personal result carried project: %v", m)
-		}
-	}
-	oldSearch := mustHTTPToolJSON(t, client, "mnemos_search", map[string]any{"query": "scopeword", "project": "proj-a"})
-	for _, r := range oldSearch["results"].([]any) {
-		if r.(map[string]any)["id"] == pid || r.(map[string]any)["title"] == "personal retry" {
-			t.Fatalf("old project search leaked personal: %v", oldSearch)
-		}
-	}
-	res, text = callHTTPTool(t, client, "mnemos_get", map[string]any{"id": pid, "scope": "personal"})
-	if res.IsError {
-		t.Fatalf("personal get failed: %s", text)
-	}
-	res, text = callHTTPTool(t, client, "mnemos_get", map[string]any{"id": pid})
+	// Explicit no-project personal path is positive at the service/scope layer
+	// (covered by scope_rework_test); here verify in-project combined retrieval
+	// of the caller's own seeded personal row plus current project/global rows.
+	res, text = callHTTPTool(t, client, "mnemos_get", map[string]any{"id": personalIllegal.Observation.ID})
 	if !res.IsError {
 		t.Fatalf("old get should not read personal by id: %s", text)
 	}
-	gm := mustHTTPToolJSON(t, client, "mnemos_get_many", map[string]any{"ids": []string{pid}, "scope": "personal", "project": ""})
-	items, _ := gm["items"].([]any)
-	if len(items) != 1 || items[0].(map[string]any)["status"] != "ok" {
-		t.Fatalf("personal get_many failed: %v", gm)
-	}
 
-	// Combined read sees personal + current project + approved global.
+	// Combined read sees own personal + current project + approved global.
 	comb := mustHTTPToolJSON(t, client, "mnemos_search", map[string]any{"query": "scopeword", "scope": "combined", "project": "proj-a"})
 	foundPersonal, foundGlobal := false, false
 	for _, r := range comb["results"].([]any) {
 		m := r.(map[string]any)
-		if m["id"] == pid {
+		if m["id"] == personalIllegal.Observation.ID {
 			foundPersonal = true
 		}
 		if m["id"] == projectRec.Observation.ID {
@@ -239,93 +265,23 @@ func TestFixedHTTPOldAndNewScopePaths(t *testing.T) {
 		t.Fatalf("global search missing grant: %v", glob)
 	}
 
-	// Context query mode honours personal/combined scope and old search stays project-only.
-	pctx := mustHTTPToolJSON(t, client, "mnemos_context", map[string]any{"query": "scopeword", "scope": "personal"})
-	if text, _ := pctx["text"].(string); text == "" || !strings.Contains(text, "personal retry") {
-		t.Fatalf("personal context missing personal content: %v", pctx)
-	}
+	// Context query mode honours combined scope and old search stays project-only.
 	cctx := mustHTTPToolJSON(t, client, "mnemos_context", map[string]any{"query": "scopeword", "scope": "combined", "project": "proj-a"})
-	if text, _ := cctx["text"].(string); !strings.Contains(text, "personal retry") || !strings.Contains(text, "global formal") {
+	if text, _ := cctx["text"].(string); !strings.Contains(text, "personal body") || !strings.Contains(text, "global formal") {
 		t.Fatalf("combined context missing scope content: %v", cctx)
 	}
+	oldOut2 := mustHTTPToolJSON(t, client, "mnemos_search", map[string]any{"query": "scopeword", "project": "proj-a"})
+	for _, r := range oldOut2["results"].([]any) {
+		if r.(map[string]any)["id"] == personalIllegal.Observation.ID {
+			t.Fatalf("old project search leaked seeded personal: %v", oldOut2)
+		}
+	}
 
-	// Personal session, write binding, checkpoint save/replay/conflict/clear, resume.
-	ss := mustHTTPToolJSON(t, client, "mnemos_session_start", map[string]any{"scope": "personal", "goal": "personal work"})
-	psid, _ := ss["session_id"].(string)
-	if psid == "" || ss["scope"] != "personal" {
-		t.Fatalf("personal session start wrong: %v", ss)
-	}
-	res, text = callHTTPTool(t, client, "mnemos_save", map[string]any{
-		"title": "personal with session", "content": "scopeword session record", "type": "pattern", "scope": "personal", "session_id": psid,
-	})
-	if res.IsError {
-		t.Fatalf("personal save with own session failed: %s", text)
-	}
-	res, text = callHTTPTool(t, client, "mnemos_save", map[string]any{
-		"title": "personal other session", "content": "scopeword bad session", "type": "pattern", "scope": "personal", "session_id": "not-own-session",
-	})
-	if !res.IsError {
-		t.Fatalf("personal save with foreign session should fail: %s", text)
-	}
-	cp := mustHTTPToolJSON(t, client, "mnemos_checkpoint", map[string]any{
-		"protocol_version": 1, "session_id": psid, "action": "save", "expected_revision": 0,
-		"request_id": "req-1", "scope": "personal",
-		"payload": map[string]any{"task": "t", "state": "active", "summary": "s"},
-	})
-	if cp["status"] != "applied" {
-		t.Fatalf("personal checkpoint wrong: %v", cp)
-	}
-	cpReplay := mustHTTPToolJSON(t, client, "mnemos_checkpoint", map[string]any{
-		"protocol_version": 1, "session_id": psid, "action": "save", "expected_revision": 0,
-		"request_id": "req-1", "scope": "personal",
-		"payload": map[string]any{"task": "t", "state": "active", "summary": "s"},
-	})
-	if cpReplay["status"] != "replayed" {
-		t.Fatalf("personal checkpoint replay wrong: %v", cpReplay)
-	}
-	res, text = callHTTPTool(t, client, "mnemos_checkpoint", map[string]any{
-		"protocol_version": 1, "session_id": psid, "action": "save", "expected_revision": 0,
-		"request_id": "req-2", "scope": "personal",
-		"payload": map[string]any{"task": "t", "state": "active", "summary": "s2"},
-	})
-	if !res.IsError {
-		t.Fatalf("personal checkpoint stale revision should fail: %s", text)
-	}
-	rc := mustHTTPToolJSON(t, client, "mnemos_resume_context", map[string]any{
-		"protocol_version": 1, "session_id": psid, "scope": "personal",
-	})
-	if rc["status"] != "candidates" {
-		t.Fatalf("personal resume wrong: %v", rc)
-	}
-	cpClear := mustHTTPToolJSON(t, client, "mnemos_checkpoint", map[string]any{
-		"protocol_version": 1, "session_id": psid, "action": "clear", "expected_revision": 1,
-		"request_id": "req-clear", "scope": "personal",
-	})
-	if cpClear["status"] != "applied" {
-		t.Fatalf("personal checkpoint clear wrong: %v", cpClear)
-	}
-	rcCleared := mustHTTPToolJSON(t, client, "mnemos_resume_context", map[string]any{
-		"protocol_version": 1, "session_id": psid, "scope": "personal",
-	})
-	if rcCleared["status"] != "cleared" {
-		t.Fatalf("personal resume after clear wrong: %v", rcCleared)
-	}
+	// Global session start remains rejected; personal session endpoints are
+	// covered by the direct-personal denial table above.
 	res, text = callHTTPTool(t, client, "mnemos_session_start", map[string]any{"scope": "global", "project": "proj-a"})
 	if !res.IsError {
 		t.Fatalf("global session start should fail: %s", text)
-	}
-	res, text = callHTTPTool(t, client, "mnemos_session_end", map[string]any{"session_id": psid, "summary": "done", "scope": "personal"})
-	if res.IsError {
-		t.Fatalf("personal session end failed: %s", text)
-	}
-	// Session close then checkpoint is unavailable.
-	res, text = callHTTPTool(t, client, "mnemos_checkpoint", map[string]any{
-		"protocol_version": 1, "session_id": psid, "action": "save", "expected_revision": 2,
-		"request_id": "req-after-close", "scope": "personal",
-		"payload": map[string]any{"task": "t", "state": "active", "summary": "s"},
-	})
-	if !res.IsError {
-		t.Fatalf("checkpoint after personal session close should fail: %s", text)
 	}
 	// Invalid scope rejected.
 	res, text = callHTTPTool(t, client, "mnemos_search", map[string]any{"query": "x", "scope": "bogus", "project": "proj-a"})

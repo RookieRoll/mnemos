@@ -124,7 +124,7 @@ func TestPGMigrationLedgerIdempotencyAndGuards(t *testing.T) {
 	// Empty database migration creates baseline + ledger.
 	db := pgOpenSchemaDB(t, schemaDSN, Options{})
 	var version int
-	if err := db.sql.QueryRowContext(ctx, `SELECT MAX(version) FROM pg_schema_migrations`).Scan(&version); err != nil || version != 2 {
+	if err := db.sql.QueryRowContext(ctx, `SELECT MAX(version) FROM pg_schema_migrations`).Scan(&version); err != nil || version != 3 {
 		t.Fatalf("ledger latest version=%d err=%v", version, err)
 	}
 	var tableCount int
@@ -136,7 +136,7 @@ func TestPGMigrationLedgerIdempotencyAndGuards(t *testing.T) {
 	}
 	// Repeated startup is idempotent.
 	second := pgOpenSchemaDB(t, schemaDSN, Options{})
-	if err := second.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM pg_schema_migrations`).Scan(&tableCount); err != nil || tableCount != 2 {
+	if err := second.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM pg_schema_migrations`).Scan(&tableCount); err != nil || tableCount != 3 {
 		t.Fatalf("idempotent ledger count=%d err=%v", tableCount, err)
 	}
 	_ = second.Close()

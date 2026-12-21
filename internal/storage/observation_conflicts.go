@@ -32,9 +32,9 @@ func listConflictHintsTx(ctx context.Context, tx *sql.Tx, d *dbHandle, o *memory
 		// Same-title fallback is only an advisory index; bound the body prefix
 		// used for polarity hints and never load embeddings or evidence when no
 		// topic_key was supplied.
-		sb.WriteString(`SELECT id, agent_id, title, substr(content, 1, 512) FROM observations WHERE project = ? AND `)
+		sb.WriteString(`SELECT id, agent_id, title, substr(content, 1, 512) FROM observations WHERE scope = 'project' AND project = ? AND `)
 	} else {
-		sb.WriteString(`SELECT id, agent_id, title, content FROM observations WHERE project = ? AND `)
+		sb.WriteString(`SELECT id, agent_id, title, content FROM observations WHERE scope = 'project' AND project = ? AND `)
 	}
 	args := []any{o.Project}
 	if byTitle {

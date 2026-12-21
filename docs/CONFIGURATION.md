@@ -105,6 +105,12 @@ require_for_new_sharing = false
 # 按项目授权核验者身份（绝不从请求体自报角色）：
 # proj = ["reviewer-agent-id"]
 
+[global_publication]
+enabled = false
+[global_publication.approvers]
+# 独立于核验白名单的 global 发布审批者（按源项目）：
+# proj = ["publisher-agent-id"]
+
 [clients]
 claude_config_dir = ""
 pi_agent_dir = ""
@@ -127,7 +133,7 @@ Omitting a field uses the default shown above. Boolean `false`, empty strings an
   - 最新事件为可信 `approve`（`trusted=1`，仅由可信宿主绑定身份通过受限入口写入）且事件 `content_hash`、项目、作者与当前记录一致，记录为 8 类正式共享类型、同项目且当前有效、`trust_tier=curated` 时，允许其他 Bot 只读共享；返回原作者 `agent_id`、原始 `source_kind`（不篡改、不伪造成 `user`）及 `verification_status` / `verified_by`。可信宿主确认事件可直发：严格模式下新记录经该入口批准后立即共享，无需再走存量复核。
   - 最新事件为 `reject` 或 `revoke` 时立即停止共享；即使关闭 `verification.enabled`、关闭 `require_for_new_sharing` 或回滚服务配置，也不会重新开放该记录。记录被替代、失效、过期或 `content_hash` 变化后原 `approve` 不再适用。
   - **存量保留分批复核与兼容关闭**：迁移 `0019` / `0002` 在升级时把既有合规 `source_kind=user` + `trust_tier=curated` 正式类型记录写入服务端受信任切换依据表 `observation_verification_legacy`（无索引，不依赖调用者自报时间/来源）；升级后非严格模式下新写入的合规记录也在同一写入事务记录该依据。严格模式开启后这些存量标记记录继续共享以便分批复核，普通 Bot 在严格模式下新增或实质修改（新 ID、内容哈希变化）的记录没有标记，必须独立核验；一旦记录有任何核验事件（包括 reject/revoke 或失效 approve），存量回退立即失效。默认（`enabled=false`、`require_for_new_sharing=false`）且无核验事件时，所有合规 `user+curated` 按旧行为共享；关闭严格模式会恢复对未核验合规记录的旧共享行为，但不会重开已 reject/revoke 的记录。切换/删除不会删除核验历史。
-  - **逻辑快照**：`export` / `import` 增加可选 `verifications` 段，保留全部核验历史用于审计与拒绝持久化；旧快照（无该段）继续兼容。导入事件一律以 `trusted=0` 恢复，且不导入 `observation_verification_legacy`：导入数据不能自行授予可信批准或存量身份；严格模式下导入的旧批准需由可信宿主重新核验。删除 observation 仅级联清除其存量标记，核验历史保留。
+  - **逻辑快照**：`export` / `import` 增加可选 `verifications` 段，保留全部核验历史用于审计与拒绝持久化；旧快照（无该段）继续兼容。导入 observations/links/verification events 在同一存储事务原子提交，事件冲突、非法事件或中断会整体回滚，不会留下可见但缺少撤销/拒绝历史的记录；导入事件一律以 `trusted=0` 恢复，且不导入 `observation_verification_legacy`：导入数据不能自行授予可信批准或存量身份；严格模式关闭或开启时已撤销/拒绝记录都不得复活，旧批准需由可信宿主重新核验。删除 observation 仅级联清除其存量标记，核验历史保留。
   - 核验不修改 9 个 core MCP 工具的权限与必选参数，也不新增第 10 个 core 工具；独立受限入口为 `mnemos verify observation --observation-id ID --project P --decision approve|reject|revoke --event-key KEY [--reviewer ID] [--reason TEXT] [--evidence-ref REF] [--expected-revision N]`（别名 `mnemos verify-obs`）。核验者身份只接受可信宿主绑定（managed/prebound session 或已注入固定宿主范围）；缺失绑定直接拒绝，`--reviewer` 仅用于校验与绑定身份一致，不能提供或覆盖身份。项目须与绑定一致且在 `[verification.reviewers]` 授权，默认禁止自审（`reviewer_id == author_id`）。成功回执只返回事件、`observation_id`、`verification_status` / `verified_by`，不返回目标正文或标题。
 
 ## 字段、默认值与作用
@@ -192,7 +198,9 @@ Omitting a field uses the default shown above. Boolean `false`, empty strings an
 | `continuity.enabled` | `false` | 为 true 时启用支持该能力的自动 continuity 启动。Workspace root 仍需按现有 API/宿主规则显式提供，不是全局配置字段。 |
 | `verification.enabled` | `false` | 独立跨 Bot 核验入口开关；默认关闭保证存量共享行为无缝兼容。开启后授权核验者须以可信宿主绑定身份通过受限 CLI `mnemos verify observation`（别名 `mnemos verify-obs`）追加 `approve` / `reject` / `revoke` 事件；缺失宿主绑定拒绝，`--reviewer` 仅校验一致性。 |
 | `verification.require_for_new_sharing` | `false` | 严格共享模式。开启后新写入/实质修改的正式策展知识（8 类）只接受最新可信 `approve`（可信宿主确认事件可直发）；普通 Bot 自声明 `user+curated` 不能绕过独立核验。迁移回填及非严格模式写入的合规存量保留在服务端 `observation_verification_legacy` 标记中，开启后继续共享以便分批复核；关闭严格模式恢复旧兼容共享，但 reject/revoke 永不重开。 |
-| `verification.reviewers` | `{}` | 按项目列出获授权核验者 `agent_id` 的 TOML 表（如 `[verification.reviewers] proj = ["reviewer-a"]`）；项目键和核验者必须非空且无重复，角色只来自此配置与可信宿主绑定身份，不信任请求体自报角色；`--reviewer` 只做一致性校验。项目必须匹配绑定项目，默认禁止自审（`reviewer_id == author_id`）。 |
+| `verification.reviewers` | `{}` | 按项目列出获授权核验者 `agent_id` 的 TOML 表（如 `[verification.reviewers] proj = ["reviewer-a"]`）；项目键和核验者必须非空且无重复，角色只来自此配置与可信宿主绑定身份，不信任请求体自报角色；`--reviewer` 只做一致性校验。项目必须匹配绑定项目，默认禁止自审（`reviewer_id == author_id`）。核验权不等同 global 发布审批权。 |
+| `global_publication.enabled` | `false` | Global 发布审批/撤销/列表独立开关；关闭时三写工具 `scope="global"` 仅申请发布已有合格记录的请求被拒绝。 |
+| `global_publication.approvers` | `{}` | 按源项目独立配置的发布审批者 `agent_id` 表（如 `[global_publication.approvers] proj = ["publisher-a"]`）；不从 `verification.reviewers` 推导。审批、撤销、列表均要求可信主体与匹配项目绑定；禁止自批；撤销记录撤销人/依据/版本，重放不恢复。 |
 | `clients.claude_config_dir` | home 下的 `.claude` | 覆盖 Claude Code 配置目录；留空使用 `~/.claude`。 |
 | `clients.pi_agent_dir` | home 下的 `.pi/agent` | 覆盖 pi agent 配置目录；留空使用 `~/.pi/agent`。 |
 | `clients.claude_desktop_config_path` | home 下的 OS 常规路径 | 覆盖 Claude Desktop 配置文件路径；留空使用 `~/AppData/Roaming/Claude/claude_desktop_config.json`（Windows）或 `~/Library/Application Support/Claude/claude_desktop_config.json`（macOS）。如 AppData/known folder 重定向到其他位置，请显式填写完整路径；Linux 不自动探测 Claude Desktop。 |
@@ -202,7 +210,7 @@ Omitting a field uses the default shown above. Boolean `false`, empty strings an
 | `mcp_http.enabled` | `false` | 为 true 时 `mnemos serve` 启动 loopback Streamable HTTP MCP；也可用 `serve --mcp-http ADDR` 显式启用。该模式不接受 `access.managed = true`。 |
 | `mcp_http.listen_addr` | `127.0.0.1:18765` | 只接受显式 `127.0.0.1:<port>`；通配地址、主机名与 IPv6 监听在加载/启动时拒绝。 |
 | `mcp_http.session_timeout` | `30m` | 有状态 Streamable HTTP 传输空闲超时，必须为正 Go duration；业务会话记录不会因此被关闭。 |
-| `mcp_http.allowed_agents` | 空（动态放行） | 留空或 `[]` 时启动不拒绝，`/mcp/<Bot 标识>` 对任意满足校验规则的合法英文标识按需线程安全地懒加载/复用独立固定身份并服务；非法标识返回 HTTP 404。显式配置非空列表时只允许列表内的标识，未登记合法标识也返回 HTTP 404。每个标识均仅允许小写字母/数字/`-`/`_`，首字符为 `[a-z0-9]`，长度 1..64；空值、`default`、大写、空格、斜杠、`.`/`..` 与重复项在加载/启动时拒绝。固定 HTTP 模式下同项目跨 Bot 仅只读共享正式的 `curated` 知识，写入与会话仍严格隔离；不采用服务启动目录作为默认 `project`。`/healthz` 的 `routing_mode` 返回 `dynamic` 或 `allowlist`，`registered_identities` 与 `loaded_identities` 返回白名单数或已加载动态身份数；同一响应的 `write_stats` 提供低基数脱敏写入统计（请求数、延迟桶/累计微秒、new/deduped/replayed/rejected/conflict/commit_unknown、commit_succeeded、response_ok/response_failed），不记录内容、事件键、动作输入、私聊或凭据。固定 HTTP 写工具的 `session_id` 必须属于该固定 Bot 且绑定目标项目，`agent_id` 冲突或项目/会话不一致在提交前拒绝并计入 rejected。 |
+| `mcp_http.allowed_agents` | 空（动态放行） | 留空或 `[]` 时启动不拒绝，`/mcp/<Bot 标识>` 对任意满足校验规则的合法英文标识按需线程安全地懒加载/复用独立固定身份并服务；非法标识返回 HTTP 404。显式配置非空列表时只允许列表内的标识，未登记合法标识也返回 HTTP 404。每个标识均仅允许小写字母/数字/`-`/`_`，首字符为 `[a-z0-9]`，长度 1..64；空值、`default`、大写、空格、斜杠、`.`/`..` 与重复项在加载/启动时拒绝。固定 HTTP 模式下同项目跨 Bot 仅只读共享正式的 `curated` 知识，写入与会话仍严格隔离；不采用服务启动目录作为默认 `project`。`/healthz` 的 `routing_mode` 返回 `dynamic` 或 `allowlist`，`registered_identities` 与 `loaded_identities` 返回白名单数或已加载动态身份数；同一响应的 `write_stats` 提供低基数脱敏写入统计（请求数、延迟桶/累计微秒、new/deduped/replayed/rejected/conflict/commit_unknown、commit_succeeded、response_serialized/response_serialize_failed、response_send_ok/response_send_failed/response_send_unknown、response_host_confirmed/response_host_unknown，以及兼容别名 response_ok/response_failed；未知发送或宿主确认不计为成功），不记录内容、事件键、动作输入、私聊或凭据。固定 HTTP 写工具的 `session_id` 必须属于该固定 Bot 且绑定目标项目，`agent_id` 冲突或项目/会话不一致在提交前拒绝并计入 rejected。 |
 
 `serve --http` 与 `[mcp_http] enabled = true` 或 `serve --mcp-http` 互斥，同时给出会直接报错退出而不会静默忽略显式 HTTP 标志。`serve --log-file <path>` 由服务端在运行期持续轮转日志（含 slog 与 Go 层 stdout/stderr）：`--log-max-bytes` 默认 20 MiB（单文件上限），`--log-max-archives` 默认 5（`.1`..`.5` 归档，旧归档自动淘汰），`--log-level` 默认 `info`。`scripts/start-mnemos-http.ps1` 与 `scripts/stop-mnemos-http.ps1` 用进程专属 Windows 命名事件触发优雅退出并等待在途请求，超时后才强制结束进程。
 

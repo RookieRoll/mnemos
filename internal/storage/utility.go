@@ -39,7 +39,7 @@ func (s *obsStore) UtilityEvidence(ctx context.Context, agentID, project string,
 	// evidence; shared records stay neutral and are never aggregated here.
 	ownArgs := append(append([]any{}, idArgs...), agentID, project)
 	ownRows, err := s.db.QueryContext(ctx, `SELECT id FROM observations
-		WHERE id IN (`+ph+`) AND agent_id = ? AND COALESCE(project, '') = ?`, ownArgs...)
+		WHERE id IN (`+ph+`) AND scope = 'project' AND agent_id = ? AND COALESCE(project, '') = ?`, ownArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("storage: read utility owners: %w", err)
 	}

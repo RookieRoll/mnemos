@@ -1,6 +1,7 @@
 package mcp_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -272,7 +273,10 @@ func TestHTTPWriteReliabilityThreeEntriesReceiptsReplayConflictAndStats(t *testi
 	want := map[string]float64{
 		"requests": 11, "new": 5, "deduped": 1, "replayed": 3,
 		"rejected": 0, "conflict": 2, "commit_unknown": 0,
-		"commit_succeeded": 9, "response_ok": 9, "response_failed": 0,
+		"commit_succeeded": 9, "response_serialized": 9, "response_serialize_failed": 0,
+		"response_send_ok": 0, "response_send_failed": 0, "response_send_unknown": 9,
+		"response_host_confirmed": 0, "response_host_unknown": 9,
+		"response_ok": 0, "response_failed": 0,
 	}
 	for k, w := range want {
 		if nums[k] != w {
@@ -382,7 +386,9 @@ func TestHTTPWriteReliabilityIsolationSessionPrecommitAndLostResponseRetry(t *te
 	// commit: the direct service save above committed but never delivered an
 	// HTTP response.
 	ws, _ := fixedHealthzWriteStats(t, env)
-	if ws["commit_succeeded"].(float64) != 4 || ws["response_ok"].(float64) != 3 {
+	if ws["commit_succeeded"].(float64) != 4 || ws["response_serialized"].(float64) != 3 ||
+		ws["response_send_unknown"].(float64) != 3 || ws["response_host_unknown"].(float64) != 3 ||
+		ws["response_ok"].(float64) != 0 {
 		t.Fatalf("commit vs response counters not distinct: %v", ws)
 	}
 	if ws["requests"].(float64) != 9 || ws["rejected"].(float64) != 5 || ws["conflict"].(float64) != 0 {
@@ -526,7 +532,8 @@ func TestHTTPWriteReliabilityConcurrentSameKeyReplayAndConflict(t *testing.T) {
 	if ws["new"].(float64) != 2 || ws["replayed"].(float64) != workers-1 || ws["conflict"].(float64) != 1 {
 		t.Fatalf("concurrent stats wrong: %v", ws)
 	}
-	if ws["commit_succeeded"].(float64) != workers+1 || ws["response_ok"].(float64) != workers+1 {
+	if ws["commit_succeeded"].(float64) != workers+1 || ws["response_serialized"].(float64) != workers+1 ||
+		ws["response_send_unknown"].(float64) != workers+1 || ws["response_ok"].(float64) != 0 {
 		t.Fatalf("concurrent commit/response stats wrong: %v", ws)
 	}
 }
@@ -597,5 +604,92 @@ func TestHTTPWriteReliabilitySkillContractProvenanceAndWriteVsSharing(t *testing
 	assertReceipt(t, replay, id, "proj", httpAgentA, "replayed", false, true)
 	if replay["source_kind"] != "agent_inference" || replay["trust_tier"] != "curated" {
 		t.Fatalf("replay rewrote provenance: %v", replay)
+	}
+}
+
+// dropWriteResponseTransport lets one matching tools/call reach the server
+// (and commit) but drops the response before the client can read it.
+type dropWriteResponseTransport struct {
+	base interface {
+		RoundTrip(*http.Request) (*http.Response, error)
+	}
+	mu      sync.Mutex
+	dropped bool
+}
+
+func (d *dropWriteResponseTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method == http.MethodPost && req.Body != nil {
+		body, err := io.ReadAll(req.Body)
+		_ = req.Body.Close()
+		if err == nil {
+			req.Body = io.NopCloser(bytes.NewReader(body))
+			d.mu.Lock()
+			match := !d.dropped && bytes.Contains(body, []byte("mnemos_save")) && bytes.Contains(body, []byte("evt-disconnect-drop"))
+			if match {
+				d.dropped = true
+			}
+			d.mu.Unlock()
+			if match {
+				resp, err := d.base.RoundTrip(req)
+				if err != nil {
+					return nil, err
+				}
+				if resp.Body != nil {
+					_ = resp.Body.Close()
+				}
+				return nil, io.ErrUnexpectedEOF
+			}
+		}
+	}
+	return d.base.RoundTrip(req)
+}
+
+func TestHTTPWriteDisconnectAfterCommitAndSameKeyRecovery(t *testing.T) {
+	env, backend := newReliabilityHTTPEnv(t, []string{httpAgentA})
+	t.Logf("backend=%s", backend)
+	args := map[string]any{
+		"title": "disconnect after commit", "content": "disconnect after commit body", "type": "pattern",
+		"project": "proj", "importance": 6, "event_key": "evt-disconnect-drop",
+	}
+	dropper := &dropWriteResponseTransport{base: http.DefaultTransport}
+	client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "drop-client", Version: "0"}, nil)
+	cs, err := client.Connect(context.Background(), &mcpsdk.StreamableClientTransport{
+		Endpoint:             env.ts.URL + "/mcp/" + httpAgentA,
+		HTTPClient:           &http.Client{Transport: dropper},
+		DisableStandaloneSSE: true,
+		MaxRetries:           -1,
+	}, &mcpsdk.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
+	if err != nil {
+		t.Fatalf("connect drop client: %v", err)
+	}
+	_, _ = cs.CallTool(context.Background(), &mcpsdk.CallToolParams{Name: "mnemos_save", Arguments: args})
+	_ = cs.Close()
+	dropper.mu.Lock()
+	dropped := dropper.dropped
+	dropper.mu.Unlock()
+	if !dropped {
+		t.Fatal("disconnect test never dropped the write response")
+	}
+	// The server may still have committed the dropped request; retrying with
+	// the same key/payload on a fresh connection must recover that exact ID
+	// without duplicating the row or reporting transport/host success.
+	var storedID string
+	if err := env.db.SQL().QueryRowContext(context.Background(), `SELECT id FROM observations WHERE title='disconnect after commit'`).Scan(&storedID); err != nil || storedID == "" {
+		t.Fatalf("dropped write did not commit for recovery: id=%q err=%v", storedID, err)
+	}
+	if n := countSQL(t, env.db, `SELECT COUNT(*) FROM observations WHERE title='disconnect after commit'`); n != 1 {
+		t.Fatalf("dropped write created %d rows", n)
+	}
+	recovered := env.connect(httpAgentA)
+	retry := toolJSON(t, recovered, "mnemos_save", args)
+	assertReceipt(t, retry, storedID, "proj", httpAgentA, "replayed", false, true)
+	if n := countSQL(t, env.db, `SELECT COUNT(*) FROM observations WHERE title='disconnect after commit'`); n != 1 {
+		t.Fatalf("same-key recovery duplicated rows: %d", n)
+	}
+	ws, _ := fixedHealthzWriteStats(t, env)
+	if ws["response_ok"].(float64) != 0 || ws["response_send_ok"].(float64) != 0 ||
+		ws["response_host_confirmed"].(float64) != 0 || ws["response_serialized"].(float64) < 2 ||
+		ws["response_send_unknown"].(float64) < 2 || ws["response_host_unknown"].(float64) < 2 {
+		t.Fatalf("disconnect response accounting claimed success: %v", ws)
 	}
 }

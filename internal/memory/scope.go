@@ -86,32 +86,44 @@ func ReadScopeFromContext(ctx context.Context) (Scope, string, string, bool) {
 // personal requires no project and a trusted subject; global is not a write
 // scope (publication uses its own approval workflow).
 func resolveScopeActor(ctx context.Context, scope Scope, agentID, project string, capability access.Capability) (context.Context, Scope, string, string, error) {
+	if err := access.ValidateTrustedTask(ctx); err != nil {
+		return ctx, "", "", "", fmt.Errorf("memory: invalid trusted task project state: %w", access.ErrDenied)
+	}
 	if !access.CapabilityAllowed(ctx, capability) {
 		return ctx, "", "", "", access.ErrDenied
+	}
+	if (capability == access.Capture || capability == access.Write) && (scope == ScopeGlobal || scope == ScopeCombined) {
+		return ctx, "", "", "", fmt.Errorf("memory: %s scope is read-only: %w", scope, access.ErrDenied)
 	}
 	switch scope {
 	case ScopePersonal:
 		if strings.TrimSpace(project) != "" || project == "*" {
 			return ctx, "", "", "", fmt.Errorf("memory: personal scope cannot carry project: %w", access.ErrDenied)
 		}
-		subject, ok := access.PersonalScopeFromContext(ctx)
+		// Personal direct scope requires a server-side trusted subject plus an
+		// explicit per-task no-project state from a trusted transport. Missing
+		// bindings, an identity/fixed project binding, FixedAgentID, and a
+		// caller-supplied scope value are never accepted as that proof.
+		taskSubject, ok := access.TrustedNoProjectSubject(ctx)
 		if !ok {
-			if identity, bound := access.IdentityFromContext(ctx); bound && strings.TrimSpace(identity.SubjectID) != "" {
-				subject, ok = identity.SubjectID, true
-			}
+			return ctx, "", "", "", fmt.Errorf("memory: personal scope requires explicit trusted no-project task state: %w", access.ErrDenied)
 		}
-		if !ok {
-			if fixed, _, fixedOK := access.FixedScopeFromContext(ctx); fixedOK && strings.TrimSpace(fixed) != "" {
-				subject, ok = fixed, true
-			}
-		}
+		subject, ok := access.TrustedSubjectFromContext(ctx)
 		if !ok || strings.TrimSpace(subject) == "" {
 			return ctx, "", "", "", fmt.Errorf("memory: personal scope requires a trusted subject: %w", access.ErrDenied)
+		}
+		if subject != taskSubject {
+			return ctx, "", "", "", fmt.Errorf("memory: personal scope subject conflicts with task state: %w", access.ErrDenied)
+		}
+		if existing, ok := access.PersonalScopeFromContext(ctx); ok && existing != subject {
+			return ctx, "", "", "", fmt.Errorf("memory: personal scope domain subject conflict: %w", access.ErrDenied)
 		}
 		if strings.TrimSpace(agentID) != "" && agentID != subject {
 			return ctx, "", "", "", fmt.Errorf("memory: personal scope subject mismatch: %w", access.ErrDenied)
 		}
-		return access.WithPersonalScope(ctx, subject), ScopePersonal, subject, "", nil
+		ctx = access.WithPersonalScope(ctx, subject)
+		ctx = WithReadScope(ctx, ScopePersonal, subject, "")
+		return ctx, ScopePersonal, subject, "", nil
 	case ScopeGlobal, ScopeCombined:
 		if strings.TrimSpace(project) == "*" {
 			return ctx, "", "", "", fmt.Errorf("memory: wildcard project is not allowed in project scope: %w", access.ErrDenied)
@@ -123,12 +135,40 @@ func resolveScopeActor(ctx context.Context, scope Scope, agentID, project string
 		if strings.TrimSpace(agentID) != "" && agentID != subject {
 			return ctx, "", "", "", fmt.Errorf("memory: %s scope subject mismatch: %w", scope, access.ErrDenied)
 		}
-		if project != "" {
-			if identity, bound := access.IdentityFromContext(ctx); bound && identity.ProjectID != "" && identity.ProjectID != project {
-				return ctx, "", "", "", fmt.Errorf("memory: %s scope project mismatch: %w", scope, access.ErrDenied)
+		if identity, bound := access.IdentityFromContext(ctx); bound {
+			if strings.TrimSpace(identity.ProjectID) == "" {
+				return ctx, "", "", "", fmt.Errorf("memory: %s scope denied for a trusted identity without a complete project binding: %w", scope, access.ErrDenied)
 			}
-			if _, fixedProject, fixedOK := access.FixedScopeFromContext(ctx); fixedOK && fixedProject != "" && fixedProject != project {
-				return ctx, "", "", "", fmt.Errorf("memory: %s scope project mismatch: %w", scope, access.ErrDenied)
+			if strings.TrimSpace(project) == "" || identity.ProjectID != project {
+				return ctx, "", "", "", fmt.Errorf("memory: %s scope requires the bound project: %w", scope, access.ErrDenied)
+			}
+		}
+		if _, fixedProject, fixedOK := access.FixedScopeFromContext(ctx); fixedOK {
+			if strings.TrimSpace(fixedProject) == "" {
+				return ctx, "", "", "", fmt.Errorf("memory: %s scope denied for a fixed scope without a complete project binding: %w", scope, access.ErrDenied)
+			}
+			if strings.TrimSpace(project) == "" || fixedProject != project {
+				return ctx, "", "", "", fmt.Errorf("memory: %s scope requires the bound project: %w", scope, access.ErrDenied)
+			}
+		}
+		if strings.TrimSpace(project) == "" {
+			taskSubject, ok := access.TrustedNoProjectSubject(ctx)
+			if !ok {
+				return ctx, "", "", "", fmt.Errorf("memory: %s scope requires explicit trusted no-project task state: %w", scope, access.ErrDenied)
+			}
+			if taskSubject != subject {
+				return ctx, "", "", "", fmt.Errorf("memory: %s scope subject conflicts with task state: %w", scope, access.ErrDenied)
+			}
+		} else if task, hasTask := access.TrustedTaskFromContext(ctx); hasTask {
+			switch task.Project {
+			case access.TaskProjectExplicitBound:
+				if strings.TrimSpace(task.SubjectID) == "" || task.SubjectID != subject || task.ProjectID != project {
+					return ctx, "", "", "", fmt.Errorf("memory: %s scope conflicts with trusted project task state: %w", scope, access.ErrDenied)
+				}
+			case access.TaskProjectExplicitNone:
+				return ctx, "", "", "", fmt.Errorf("memory: %s scope conflicts with no-project task state: %w", scope, access.ErrDenied)
+			default:
+				return ctx, "", "", "", fmt.Errorf("memory: %s scope denied for unknown task project state: %w", scope, access.ErrDenied)
 			}
 		}
 		ctx = WithReadScope(ctx, scope, subject, project)
@@ -149,16 +189,14 @@ func resolveScopeActor(ctx context.Context, scope Scope, agentID, project string
 }
 
 func trustedSubject(ctx context.Context) (string, bool) {
-	if subject, ok := access.PersonalScopeFromContext(ctx); ok && strings.TrimSpace(subject) != "" {
-		return subject, true
-	}
 	if subject, ok := access.TrustedSubjectFromContext(ctx); ok && strings.TrimSpace(subject) != "" {
 		return subject, true
 	}
 	if identity, ok := access.IdentityFromContext(ctx); ok && strings.TrimSpace(identity.SubjectID) != "" {
 		return identity.SubjectID, true
 	}
-	if subject, project, ok := access.FixedScopeFromContext(ctx); ok && strings.TrimSpace(subject) != "" && strings.TrimSpace(project) != "" {
+	if subject, project, ok := access.FixedScopeFromContext(ctx); ok && strings.TrimSpace(subject) != "" {
+		_ = project
 		return subject, true
 	}
 	return "", false
@@ -194,6 +232,12 @@ func (s *Service) recheckVisible(ctx context.Context, ids []string, scope Scope,
 	return visible, nil
 }
 
+// ScopedObservationGetter reads one explicit-scope row without touching
+// access metadata. Legacy UntrackedGetter entrypoints remain project-only.
+type ScopedObservationGetter interface {
+	GetScopedUntracked(ctx context.Context, id string, scope Scope, agentID, project string) (*Observation, error)
+}
+
 // ScopedGetInput selects one observation in an explicit scope.
 type ScopedGetInput struct {
 	Scope   Scope
@@ -223,7 +267,12 @@ func (s *Service) GetScoped(ctx context.Context, id string, in ScopedGetInput) (
 	if !ok {
 		return nil, fmt.Errorf("memory: scoped ID lookup requires untracked store support")
 	}
-	o, err := reader.GetUntracked(ctx, id)
+	var o *Observation
+	if scoped, ok := s.store.(ScopedObservationGetter); ok {
+		o, err = scoped.GetScopedUntracked(ctx, id, scope, subject, project)
+	} else {
+		o, err = reader.GetUntracked(ctx, id)
+	}
 	if err != nil {
 		return nil, err
 	}

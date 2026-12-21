@@ -46,6 +46,8 @@ func HasFixedScope(ctx context.Context) bool {
 }
 
 // WithPersonalScope binds a trusted subject to the owner-only personal domain.
+// It is a domain authorization marker, never proof that the current task has no
+// project; callers must also validate an explicit TrustedTask no-project state.
 func WithPersonalScope(ctx context.Context, subjectID string) context.Context {
 	return context.WithValue(ctx, personalScopeKey{}, personalScope{SubjectID: subjectID})
 }
@@ -54,8 +56,9 @@ type personalScope struct{ SubjectID string }
 
 type trustedSubjectKey struct{}
 
-// WithTrustedSubject binds a subject already validated by a trusted transport
-// for scope modes that do not carry a project (global/combined no-project).
+// WithTrustedSubject binds a subject already validated by a trusted transport.
+// It identifies the subject only; it does not assert that the current task has
+// no project. Personal/no-project reads require a separate TrustedTask state.
 func WithTrustedSubject(ctx context.Context, subjectID string) context.Context {
 	return context.WithValue(ctx, trustedSubjectKey{}, subjectID)
 }
@@ -70,6 +73,111 @@ func TrustedSubjectFromContext(ctx context.Context) (string, bool) {
 func PersonalScopeFromContext(ctx context.Context) (string, bool) {
 	p, ok := ctx.Value(personalScopeKey{}).(personalScope)
 	return p.SubjectID, ok && p.SubjectID != ""
+}
+
+// TaskProjectState is the server-side host's explicit project state for the
+// current task. The zero value is unknown and must fail closed; no-project is
+// never inferred from a missing request field, FixedAgentID, or scope value.
+type TaskProjectState uint8
+
+const (
+	TaskProjectUnknown TaskProjectState = iota
+	TaskProjectExplicitNone
+	TaskProjectExplicitBound
+)
+
+// TrustedTask is the per-task state a trusted transport attaches after it has
+// authenticated both the subject and the current task's project state.
+type TrustedTask struct {
+	SubjectID string
+	ProjectID string
+	Project   TaskProjectState
+}
+
+type trustedTaskKey struct{}
+
+// WithTrustedTask binds an explicit host task state to ctx. Only trusted
+// transport adapters may call it; payload fields and model output must not.
+func WithTrustedTask(ctx context.Context, task TrustedTask) context.Context {
+	return context.WithValue(ctx, trustedTaskKey{}, task)
+}
+
+// TrustedTaskFromContext returns the raw host task state marker.
+func TrustedTaskFromContext(ctx context.Context) (TrustedTask, bool) {
+	task, ok := ctx.Value(trustedTaskKey{}).(TrustedTask)
+	return task, ok
+}
+
+// TrustedNoProjectSubject returns the subject only when the trusted transport
+// explicitly declared this task as no-project (TaskProjectExplicitNone) with a
+// non-empty subject and no conflicting project, identity, fixed-scope, or
+// personal-domain binding. Any unknown or malformed state fails closed.
+func TrustedNoProjectSubject(ctx context.Context) (string, bool) {
+	task, ok := ctx.Value(trustedTaskKey{}).(TrustedTask)
+	if !ok {
+		return "", false
+	}
+	subject := strings.TrimSpace(task.SubjectID)
+	if task.Project != TaskProjectExplicitNone || subject == "" || strings.TrimSpace(task.ProjectID) != "" {
+		return "", false
+	}
+	if _, ok := IdentityFromContext(ctx); ok {
+		return "", false
+	}
+	if _, _, ok := FixedScopeFromContext(ctx); ok {
+		return "", false
+	}
+	if sub, ok := TrustedSubjectFromContext(ctx); ok && sub != subject {
+		return "", false
+	}
+	if sub, ok := PersonalScopeFromContext(ctx); ok && sub != subject {
+		return "", false
+	}
+	return subject, true
+}
+
+// ValidateTrustedTask rejects a present but malformed/unknown task state. An
+// absent task state stays valid for legacy project operations; personal and
+// no-project modes separately require TrustedNoProjectSubject.
+func ValidateTrustedTask(ctx context.Context) error {
+	task, ok := ctx.Value(trustedTaskKey{}).(TrustedTask)
+	if !ok {
+		return nil
+	}
+	if strings.TrimSpace(task.SubjectID) == "" {
+		return ErrDenied
+	}
+	switch task.Project {
+	case TaskProjectExplicitNone:
+		if strings.TrimSpace(task.ProjectID) != "" {
+			return ErrDenied
+		}
+	case TaskProjectExplicitBound:
+		if strings.TrimSpace(task.ProjectID) == "" {
+			return ErrDenied
+		}
+	default:
+		return ErrDenied
+	}
+	return nil
+}
+
+// WithTrustedNoProjectTask binds a trusted subject and an explicit no-project
+// task state. It is used by trusted adapters and positive service tests; the
+// production serve transports currently do not have such host state and stay
+// closed instead of inferring it from FixedAgentID or omitted fields.
+func WithTrustedNoProjectTask(ctx context.Context, subjectID string) context.Context {
+	subjectID = strings.TrimSpace(subjectID)
+	ctx = WithTrustedSubject(ctx, subjectID)
+	return WithTrustedTask(ctx, TrustedTask{SubjectID: subjectID, Project: TaskProjectExplicitNone})
+}
+
+// WithTrustedPersonalTask additionally marks the already-validated owner-only
+// personal domain for direct service/storage fixtures. Production transports
+// validate the task state first and then set the personal domain marker.
+func WithTrustedPersonalTask(ctx context.Context, subjectID string) context.Context {
+	ctx = WithTrustedNoProjectTask(ctx, subjectID)
+	return WithPersonalScope(ctx, strings.TrimSpace(subjectID))
 }
 
 // WithSharedProjectRead marks a fixed-scope read as eligible for same-project
@@ -124,7 +232,14 @@ func Enforce(ctx context.Context, subjectID, projectID string, capability Capabi
 // Scope applies a validated grant and returns its authoritative subject and
 // project. With no grant it returns the supplied legacy labels unchanged.
 func Scope(ctx context.Context, subjectID, projectID string, capability Capability) (string, string, error) {
+	if err := ValidateTrustedTask(ctx); err != nil {
+		return "", "", err
+	}
 	if p, ok := PersonalScopeFromContext(ctx); ok {
+		taskSubject, taskOK := TrustedNoProjectSubject(ctx)
+		if !taskOK || taskSubject != p {
+			return "", "", ErrDenied
+		}
 		if subjectID != "" && subjectID != p {
 			return "", "", ErrDenied
 		}
@@ -142,7 +257,13 @@ func Scope(ctx context.Context, subjectID, projectID string, capability Capabili
 			if (subjectID != "" && subjectID != fixed.SubjectID) || (projectID != "" && projectID != fixed.ProjectID) {
 				return "", "", ErrDenied
 			}
+			if err := validateTaskBoundProject(ctx, fixed.SubjectID, fixed.ProjectID); err != nil {
+				return "", "", err
+			}
 			return fixed.SubjectID, fixed.ProjectID, nil
+		}
+		if err := validateTaskBoundProject(ctx, subjectID, projectID); err != nil {
+			return "", "", err
 		}
 		return subjectID, projectID, nil
 	}
@@ -166,7 +287,22 @@ func Scope(ctx context.Context, subjectID, projectID string, capability Capabili
 	if !allowed {
 		return "", "", ErrDenied
 	}
+	if err := validateTaskBoundProject(ctx, effective.Identity.SubjectID, effective.Identity.ProjectID); err != nil {
+		return "", "", err
+	}
 	return effective.Identity.SubjectID, effective.Identity.ProjectID, nil
+}
+
+func validateTaskBoundProject(ctx context.Context, subjectID, projectID string) error {
+	task, ok := ctx.Value(trustedTaskKey{}).(TrustedTask)
+	if !ok {
+		return nil
+	}
+	if task.Project != TaskProjectExplicitBound || strings.TrimSpace(subjectID) == "" || strings.TrimSpace(projectID) == "" ||
+		task.SubjectID != strings.TrimSpace(subjectID) || task.ProjectID != strings.TrimSpace(projectID) {
+		return ErrDenied
+	}
+	return nil
 }
 
 // CapabilityAllowed reports whether the current trusted context grants the

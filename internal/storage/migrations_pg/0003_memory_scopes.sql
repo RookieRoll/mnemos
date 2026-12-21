@@ -1,5 +1,68 @@
 -- Scope B incremental PostgreSQL migration (no baseline/PG baseline rewrite).
-ALTER TABLE observations ADD COLUMN scope TEXT NOT NULL DEFAULT 'project' CHECK (scope IN ('project','personal'));
+-- observations stays project-only; personal rows live only in independent tables.
+ALTER TABLE observations ADD COLUMN scope TEXT NOT NULL DEFAULT 'project' CHECK (scope = 'project');
+
+CREATE TABLE personal_observations (
+    id TEXT PRIMARY KEY,
+    agent_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    content TEXT NOT NULL,
+    obs_type TEXT NOT NULL CHECK (obs_type IN (
+        'decision','bugfix','pattern','preference','context',
+        'architecture','episodic','semantic','procedural',
+        'correction','convention','dream'
+    )),
+    tags JSONB NOT NULL DEFAULT '[]'::jsonb,
+    importance INTEGER NOT NULL DEFAULT 5 CHECK (importance BETWEEN 1 AND 10),
+    access_count INTEGER NOT NULL DEFAULT 0,
+    last_accessed_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL,
+    valid_from TIMESTAMPTZ NOT NULL,
+    valid_until TIMESTAMPTZ,
+    invalidated_at TIMESTAMPTZ,
+    expires_at TIMESTAMPTZ,
+    content_hash TEXT,
+    structured TEXT,
+    rationale TEXT,
+    embedding BYTEA,
+    embedding_model TEXT,
+    last_exported_at TIMESTAMPTZ,
+    source_kind TEXT NOT NULL DEFAULT 'user' CHECK (source_kind IN ('user','tool','agent_inference','dream','import')),
+    trust_tier TEXT NOT NULL DEFAULT 'curated' CHECK (trust_tier IN ('raw','curated','skill')),
+    derived_from JSONB NOT NULL DEFAULT '[]'::jsonb,
+    pinned SMALLINT NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
+    topic_key TEXT CHECK (topic_key IS NULL OR octet_length(topic_key) <= 256),
+    content_hash_normalized TEXT
+);
+
+CREATE TABLE personal_observation_evidence (
+    observation_id TEXT NOT NULL REFERENCES personal_observations(id) ON DELETE CASCADE,
+    evidence_key TEXT NOT NULL,
+    locator TEXT NOT NULL,
+    relation TEXT NOT NULL CHECK (relation IN ('supports','refutes')),
+    revision TEXT NOT NULL DEFAULT '',
+    selector TEXT NOT NULL DEFAULT '',
+    fingerprint TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'unverified' CHECK (status IN ('unverified','matched','changed','unavailable')),
+    checked_at TEXT,
+    PRIMARY KEY (observation_id, evidence_key)
+);
+
+CREATE TABLE personal_observation_cues (
+    observation_id TEXT NOT NULL REFERENCES personal_observations(id) ON DELETE CASCADE,
+    cue TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (observation_id, cue)
+);
+
+CREATE TABLE personal_observation_links (
+    source_id TEXT NOT NULL REFERENCES personal_observations(id) ON DELETE CASCADE,
+    target_id TEXT NOT NULL REFERENCES personal_observations(id) ON DELETE CASCADE,
+    link_type TEXT NOT NULL CHECK (link_type IN ('related','caused_by','supersedes','contradicts','refines')),
+    created_at TIMESTAMPTZ NOT NULL,
+    replacement_hash TEXT,
+    PRIMARY KEY (source_id, target_id, link_type)
+);
 
 CREATE TABLE personal_sessions (
     id TEXT PRIMARY KEY,
@@ -34,6 +97,7 @@ CREATE TABLE observation_global_grants (
     applicable_project TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL CHECK (status IN ('pending','approved','rejected','revoked')),
     approval_basis TEXT NOT NULL DEFAULT '',
+    approval_payload_hash TEXT NOT NULL DEFAULT '',
     requested_by TEXT NOT NULL,
     approved_by TEXT NOT NULL DEFAULT '',
     valid_until TIMESTAMPTZ NOT NULL,
@@ -41,10 +105,13 @@ CREATE TABLE observation_global_grants (
     event_key TEXT NOT NULL,
     payload_hash TEXT NOT NULL,
     approval_event_key TEXT NOT NULL DEFAULT '',
+    revoked_by TEXT NOT NULL DEFAULT '',
+    revocation_basis TEXT NOT NULL DEFAULT '',
     revocation_event_key TEXT NOT NULL DEFAULT '',
+    revocation_payload_hash TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMPTZ NOT NULL,
     updated_at TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (audience_subject, applicable_project, observation_id, content_hash)
 );
 CREATE UNIQUE INDEX idx_global_grants_id ON observation_global_grants(id);
-CREATE UNIQUE INDEX idx_global_grants_event ON observation_global_grants(requested_by, event_key);
+CREATE UNIQUE INDEX idx_global_grants_event ON observation_global_grants(event_key);

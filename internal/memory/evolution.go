@@ -132,9 +132,7 @@ func NormalizeRestoreObservation(o Observation) (Observation, error) {
 	case "", ScopeProject:
 		o.Scope = ""
 	case ScopePersonal:
-		if o.Project != "" {
-			return o, fmt.Errorf("restore: personal observation cannot carry project")
-		}
+		return o, fmt.Errorf("restore: personal observations are not restorable through the legacy snapshot path: %w", access.ErrDenied)
 	default:
 		return o, fmt.Errorf("restore: invalid scope %q", o.Scope)
 	}
@@ -351,6 +349,24 @@ func (s *Service) RestoreEvolutionSnapshot(ctx context.Context, owners []Observa
 		return 0, fmt.Errorf("memory: store does not support fidelity restore")
 	}
 	return store.RestoreEvolutionSnapshot(ctx, owners, links)
+}
+
+// RestoreEvolutionSnapshotWithVerifications atomically restores observations,
+// links and verification history in one storage transaction. Imported events
+// are still forced untrusted; callers must use this combined path so sharing
+// cannot observe imported records before revoke/reject history lands.
+func (s *Service) RestoreEvolutionSnapshotWithVerifications(ctx context.Context, owners []Observation, links []LinkEdge, events []VerificationEvent) (int, int, error) {
+	ctx = WithVerificationPolicy(ctx, s.verification)
+	if access.Bound(ctx) {
+		return 0, 0, fmt.Errorf("memory: snapshot restore unavailable in session scope: %w", access.ErrDenied)
+	}
+	store, ok := s.store.(interface {
+		RestoreEvolutionSnapshotWithVerifications(context.Context, []Observation, []LinkEdge, []VerificationEvent) (int, int, error)
+	})
+	if !ok {
+		return 0, 0, fmt.Errorf("memory: store does not support atomic snapshot verification restore")
+	}
+	return store.RestoreEvolutionSnapshotWithVerifications(ctx, owners, links, events)
 }
 
 // ExportEvolutionSnapshot exports observations/evidence and historical links in

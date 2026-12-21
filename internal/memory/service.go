@@ -63,6 +63,11 @@ type Service struct {
 	utilityEnabledFlag bool
 	// verification holds the project reviewer allowlist and strict sharing gate.
 	verification VerificationConfig
+	// publication holds the independent global-publication approver policy.
+	publication GlobalPublicationConfig
+	// scopeCaps states which scope domains the serving transport has proven a
+	// trusted identity/authorization for. Zero value fails closed to project.
+	scopeCaps ScopeCapabilities
 	// writeStats holds sanitized low-cardinality write reliability counters.
 	writeStats *writeStatsRecorder
 }
@@ -99,6 +104,12 @@ type Config struct {
 	// Verification configures independent cross-Bot verification and strict
 	// new-sharing gating. Zero value preserves legacy sharing compatibility.
 	Verification VerificationConfig
+	// GlobalPublication independently configures global publication approval,
+	// revocation, and listing. Zero value keeps global publication closed.
+	GlobalPublication GlobalPublicationConfig
+	// ScopeCapabilities declares scopes proven by the serving transport. Zero
+	// value advertises legacy project behavior only (fail-closed).
+	ScopeCapabilities ScopeCapabilities
 }
 
 // NewService builds a Service from a Store and ranking params.
@@ -137,6 +148,8 @@ func NewService(cfg Config) *Service {
 		lowConfidenceThreshold: cfg.LowConfidenceThreshold,
 		utilityEnabledFlag:     cfg.UtilityEnabled,
 		verification:           cfg.Verification,
+		publication:            cfg.GlobalPublication,
+		scopeCaps:              cfg.ScopeCapabilities,
 		writeStats:             newWriteStatsRecorder(),
 	}
 }
@@ -185,12 +198,21 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (res *SaveResult, save
 		defer func() { s.writeStats.observe(time.Since(start), res, saveErr) }()
 	}
 	ctx = WithVerificationPolicy(ctx, s.verification)
+	if in.Project == "*" {
+		return nil, fmt.Errorf("memory: wildcard project cannot be written directly; global publication applies only to an existing verified project record: %w", access.ErrDenied)
+	}
 	scope, err := ParseScope(string(in.Scope))
 	if err != nil {
 		return nil, err
 	}
-	if scope == ScopeGlobal {
-		return nil, fmt.Errorf("memory: global scope is publication-only and cannot be written directly: %w", access.ErrDenied)
+	switch scope {
+	case ScopeGlobal:
+		return nil, fmt.Errorf("memory: global scope is publication-only and cannot be written directly on the save path: %w", access.ErrDenied)
+	case ScopeCombined:
+		return nil, fmt.Errorf("memory: combined/all/auto scope is read-only and cannot be written: %w", access.ErrDenied)
+	case "", ScopeProject, ScopePersonal:
+	default:
+		return nil, fmt.Errorf("memory: invalid write scope %q: %w", string(scope), access.ErrDenied)
 	}
 	if scope == "" {
 		in.AgentID, in.Project, err = access.Scope(ctx, in.AgentID, in.Project, access.Capture)
@@ -660,7 +682,32 @@ func (s *Service) Invalidate(ctx context.Context, id string) error {
 }
 
 func (s *Service) authorizeIDs(ctx context.Context, capability access.Capability, ids ...string) error {
-	if !access.Bound(ctx) && !access.HasFixedScope(ctx) {
+	subject, personal := access.PersonalScopeFromContext(ctx)
+	if !personal && !access.Bound(ctx) && !access.HasFixedScope(ctx) {
+		return nil
+	}
+	if personal {
+		taskSubject, taskOK := access.TrustedNoProjectSubject(ctx)
+		trustedSub, trustedOK := access.TrustedSubjectFromContext(ctx)
+		if !taskOK || !trustedOK || taskSubject != subject || trustedSub != subject {
+			return fmt.Errorf("memory: personal ID operation requires explicit trusted no-project task state: %w", access.ErrDenied)
+		}
+		scoped, ok := s.store.(ScopedObservationGetter)
+		if !ok {
+			return fmt.Errorf("memory: personal ID operation requires scoped store support")
+		}
+		for _, id := range ids {
+			o, err := scoped.GetScopedUntracked(ctx, id, ScopePersonal, subject, "")
+			if err != nil {
+				return err
+			}
+			if o.Scope != ScopePersonal || o.AgentID != subject || o.Project != "" {
+				if access.HasFixedScope(ctx) {
+					return ErrNotFound
+				}
+				return fmt.Errorf("memory: personal ID operation denied: %w", access.ErrDenied)
+			}
+		}
 		return nil
 	}
 	reader, ok := s.store.(UntrackedGetter)
@@ -714,6 +761,13 @@ func (s *Service) Pin(ctx context.Context, id string, pinned bool) (*Observation
 	}
 	if err := s.store.SetPinned(ctx, id, pinned); err != nil {
 		return nil, err
+	}
+	if subject, personal := access.PersonalScopeFromContext(ctx); personal {
+		scoped, ok := s.store.(ScopedObservationGetter)
+		if !ok {
+			return nil, fmt.Errorf("memory: personal pin requires scoped store support")
+		}
+		return scoped.GetScopedUntracked(ctx, id, ScopePersonal, subject, "")
 	}
 	return s.store.Get(ctx, id)
 }
@@ -1395,12 +1449,34 @@ func (s *Service) RecordSurfaced(ctx context.Context, ids []string) error {
 }
 
 // Stats proxies to the store and tags live/total counts.
-// RecordWriteResponse records post-transaction response handling for a write
-// tool result. A response failure never changes the already-counted commit
-// outcome; only the response counters move.
+// RecordWriteResponse is retained for source compatibility with older callers;
+// it now records only serialization outcome and never claims send or host
+// success.
 func (s *Service) RecordWriteResponse(ok bool) {
+	s.RecordWriteSerialization(ok)
+}
+
+// RecordWriteSerialization records JSON/tool result assembly outcome, separate
+// from transport send and host confirmation.
+func (s *Service) RecordWriteSerialization(ok bool) {
 	if s.writeStats != nil {
-		s.writeStats.response(ok)
+		s.writeStats.serialization(ok)
+	}
+}
+
+// RecordWriteSend records the transport send outcome (ok/failed/unknown).
+// Unknown or unrecognized values count as unknown, never success.
+func (s *Service) RecordWriteSend(outcome string) {
+	if s.writeStats != nil {
+		s.writeStats.send(outcome)
+	}
+}
+
+// RecordWriteHostConfirmation records a trusted host confirmation or unknown.
+// Current transports have no trusted receipt path, so callers record false.
+func (s *Service) RecordWriteHostConfirmation(confirmed bool) {
+	if s.writeStats != nil {
+		s.writeStats.hostConfirmation(confirmed)
 	}
 }
 

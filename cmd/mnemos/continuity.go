@@ -103,7 +103,7 @@ func runContinuity(ctx context.Context, args []string) error {
 	}
 	if args[0] == "open" {
 		skl := skills.NewService(skills.Config{Store: db.Skills()})
-		mem := memory.NewService(memoryServiceConfigWithVerification(cfg.Search, cfg.Verification, db.Observations(), embedding.NewNoop(), injections))
+		mem := memory.NewService(memoryServiceConfigWithPolicies(cfg.Search, cfg.Verification, cfg.GlobalPublication, memory.ScopeCapabilities{}, db.Observations(), embedding.NewNoop(), injections))
 		rum := newRumination(cfg, db, skl)
 		if maintenance, buildErr := newMaintenanceRuntime(cfg, db, mem, skl, rum, db.Sessions(), db.Injections(), slog.Default()); buildErr == nil {
 			flowConfig.Maintenance = maintenance

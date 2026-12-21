@@ -282,29 +282,32 @@ func (s *Server) writeProject(project string) string {
 // ---- mnemos_save -------------------------------------------------------
 
 type saveArgs struct {
-	Title            string             `json:"title" jsonschema:"short scannable label"`
-	Content          string             `json:"content" jsonschema:"the memory — structure as what/why/where/learned"`
-	Type             string             `json:"type" jsonschema:"decision|bugfix|pattern|preference|context|architecture|episodic|semantic|procedural|correction|convention"`
-	Tags             []string           `json:"tags,omitempty"`
-	Importance       int                `json:"importance,omitempty" jsonschema:"1..10, defaults to 5"`
-	TTLDays          int                `json:"ttl_days,omitempty"`
-	AgentID          string             `json:"agent_id,omitempty"`
-	Project          string             `json:"project,omitempty" jsonschema:"defaults to the project the server runs in; pass \"*\" for a memory that applies to every project"`
-	SessionID        string             `json:"session_id,omitempty"`
-	EventKey         string             `json:"event_key,omitempty" jsonschema:"stable retry key; reuse only for retries of the same save payload; scoped to the authorized subject and project"`
-	Scope            string             `json:"scope,omitempty" jsonschema:"optional explicit scope: project (requires project) or personal (requires no project; trusted subject only); omitted keeps legacy project behavior"`
-	ValidFrom        string             `json:"valid_from,omitempty" jsonschema:"RFC3339 fact-time lower bound"`
-	ValidUntil       string             `json:"valid_until,omitempty" jsonschema:"RFC3339 fact-time upper bound"`
-	Rationale        string             `json:"rationale,omitempty" jsonschema:"the WHY — surfaced in prewarm"`
-	SourceKind       string             `json:"source_kind,omitempty" jsonschema:"user|tool|agent_inference|dream|import — omitted defaults to agent_inference (author-private); cross-Bot sharing requires source_kind=user AND trust_tier=curated to be BOTH explicitly set"`
-	TrustTier        string             `json:"trust_tier,omitempty" jsonschema:"raw|curated|skill — both source_kind and trust_tier must be explicit for sharing; explicit non-user source or omitted source_kind with skill is clamped/quarantined; explicit user with omitted trust_tier is quarantined to raw and non-shareable"`
-	DerivedFrom      []string           `json:"derived_from,omitempty" jsonschema:"parent observation IDs this memory was derived from"`
-	TopicKey         string             `json:"topic_key,omitempty" jsonschema:"optional exact case-sensitive topic; shared topic appends unless replaces_id is explicit"`
-	ReplacesID       string             `json:"replaces_id,omitempty" jsonschema:"expected live same-scope version to replace atomically"`
-	UnpinReplacement bool               `json:"unpin_replacement,omitempty" jsonschema:"explicitly allow unpinning when replacing a pinned version"`
-	Evidence         []evidenceSaveArgs `json:"evidence,omitempty" jsonschema:"at most16 bounded source references; new saves start unverified; never fetches source bodies"`
-	Pinned           bool               `json:"pinned,omitempty" jsonschema:"true to pin as core memory: immune to decay, Tier-0 prewarm slot, clears expiry"`
-	Cues             []string           `json:"cues,omitempty" jsonschema:"optional action triggers such as cmd:git commit or path:**/migrations/*.sql"`
+	Title             string             `json:"title" jsonschema:"short scannable label"`
+	Content           string             `json:"content" jsonschema:"the memory — structure as what/why/where/learned"`
+	Type              string             `json:"type" jsonschema:"decision|bugfix|pattern|preference|context|architecture|episodic|semantic|procedural|correction|convention"`
+	Tags              []string           `json:"tags,omitempty"`
+	Importance        int                `json:"importance,omitempty" jsonschema:"1..10, defaults to 5"`
+	TTLDays           int                `json:"ttl_days,omitempty"`
+	AgentID           string             `json:"agent_id,omitempty"`
+	Project           string             `json:"project,omitempty" jsonschema:"defaults to the project the server runs in; wildcard \"*\" is rejected for direct writes and scope=global applies publication for an existing verified record"`
+	SessionID         string             `json:"session_id,omitempty"`
+	EventKey          string             `json:"event_key,omitempty" jsonschema:"stable retry key; reuse only for retries of the same save payload; scoped to the authorized subject and project"`
+	Scope             string             `json:"scope,omitempty" jsonschema:"optional explicit scope: project (requires project) or personal (requires trusted subject and explicit per-task no-project state; no project); global only applies to publish an existing eligible project record; omitted keeps legacy project behavior"`
+	ObservationID     string             `json:"observation_id,omitempty" jsonschema:"for scope=global only: existing verified formal project observation to publish (never creates a new record)"`
+	AudienceSubject   string             `json:"audience_subject,omitempty" jsonschema:"for scope=global only: explicit audience subject allowed to read the approved grant"`
+	ApplicableProject *string            `json:"applicable_project,omitempty" jsonschema:"for scope=global only: explicit applicable project (empty string explicitly means no-project audience)"`
+	ValidFrom         string             `json:"valid_from,omitempty" jsonschema:"RFC3339 fact-time lower bound"`
+	ValidUntil        string             `json:"valid_until,omitempty" jsonschema:"RFC3339 fact-time upper bound; for scope=global, the publication grant expiry"`
+	Rationale         string             `json:"rationale,omitempty" jsonschema:"the WHY — surfaced in prewarm"`
+	SourceKind        string             `json:"source_kind,omitempty" jsonschema:"user|tool|agent_inference|dream|import — omitted defaults to agent_inference (author-private); cross-Bot sharing requires source_kind=user AND trust_tier=curated to be BOTH explicitly set"`
+	TrustTier         string             `json:"trust_tier,omitempty" jsonschema:"raw|curated|skill — both source_kind and trust_tier must be explicit for sharing; explicit non-user source or omitted source_kind with skill is clamped/quarantined; explicit user with omitted trust_tier is quarantined to raw and non-shareable"`
+	DerivedFrom       []string           `json:"derived_from,omitempty" jsonschema:"parent observation IDs this memory was derived from"`
+	TopicKey          string             `json:"topic_key,omitempty" jsonschema:"optional exact case-sensitive topic; shared topic appends unless replaces_id is explicit"`
+	ReplacesID        string             `json:"replaces_id,omitempty" jsonschema:"expected live same-scope version to replace atomically"`
+	UnpinReplacement  bool               `json:"unpin_replacement,omitempty" jsonschema:"explicitly allow unpinning when replacing a pinned version"`
+	Evidence          []evidenceSaveArgs `json:"evidence,omitempty" jsonschema:"at most16 bounded source references; new saves start unverified; never fetches source bodies"`
+	Pinned            bool               `json:"pinned,omitempty" jsonschema:"true to pin as core memory: immune to decay, Tier-0 prewarm slot, clears expiry"`
+	Cues              []string           `json:"cues,omitempty" jsonschema:"optional action triggers such as cmd:git commit or path:**/migrations/*.sql"`
 }
 
 func (s *Server) handleSave(ctx context.Context, req *mcpsdk.CallToolRequest, a saveArgs) (*mcpsdk.CallToolResult, any, error) {
@@ -318,6 +321,12 @@ func (s *Server) handleSave(ctx context.Context, req *mcpsdk.CallToolRequest, a 
 	scope, err := toolScope(a.Scope)
 	if err != nil {
 		return s.rejectWrite(start, err)
+	}
+	if scope == memory.ScopeGlobal {
+		return s.toolGlobalPublication(ctx, start, a.Project, a.AgentID, a.ObservationID, a.AudienceSubject, a.ApplicableProject, a.ValidUntil, a.EventKey, a.Rationale)
+	}
+	if scope == "" && a.Project == GlobalProject {
+		return s.rejectWrite(start, fmt.Errorf("%w: project \"*\" cannot create a global memory directly; scope=global only applies to publish an existing verified project record", access.ErrDenied))
 	}
 	var project string
 	if scope == "" {
@@ -396,7 +405,7 @@ type searchArgs struct {
 	Limit              int                `json:"limit,omitempty"`
 	AgentID            string             `json:"agent_id,omitempty"`
 	Project            string             `json:"project,omitempty"`
-	Scope              string             `json:"scope,omitempty" jsonschema:"optional explicit scope: project (requires project), personal (no project), global, or combined (personal + current project visible + authorized global); omitted keeps legacy project behavior"`
+	Scope              string             `json:"scope,omitempty" jsonschema:"optional explicit scope: project (requires project), personal (requires explicit trusted per-task no-project state; no project), global, or combined (personal + current project visible + authorized global); omitted keeps legacy project behavior"`
 	IncludeStale       bool               `json:"include_stale,omitempty"`
 	IncludeRaw         bool               `json:"include_raw,omitempty" jsonschema:"true to include quarantined raw-tier observations (tool output, agent inference)"`
 	AsOf               string             `json:"as_of,omitempty"`
@@ -532,7 +541,7 @@ func (s *Server) handleSearch(ctx context.Context, req *mcpsdk.CallToolRequest, 
 type idArgs struct {
 	ID      string `json:"id"`
 	Project string `json:"project,omitempty"`
-	Scope   string `json:"scope,omitempty" jsonschema:"optional explicit scope: project (requires project) or personal (no project); omitted keeps legacy project behavior"`
+	Scope   string `json:"scope,omitempty" jsonschema:"optional explicit scope: project (requires project) or personal (requires explicit trusted per-task no-project state; no project); omitted keeps legacy project behavior"`
 }
 
 func (s *Server) handleGet(ctx context.Context, req *mcpsdk.CallToolRequest, a idArgs) (*mcpsdk.CallToolResult, any, error) {
@@ -610,7 +619,7 @@ type linkArgs struct {
 	TargetID string `json:"target_id"`
 	LinkType string `json:"link_type" jsonschema:"related|caused_by|supersedes|contradicts|refines"`
 	Project  string `json:"project,omitempty"`
-	Scope    string `json:"scope,omitempty" jsonschema:"optional explicit scope: project (requires project) or personal (no project); omitted keeps legacy project behavior"`
+	Scope    string `json:"scope,omitempty" jsonschema:"optional explicit scope: project (requires project) or personal (requires explicit trusted per-task no-project state; no project); omitted keeps legacy project behavior"`
 }
 
 func (s *Server) handleLink(ctx context.Context, req *mcpsdk.CallToolRequest, a linkArgs) (*mcpsdk.CallToolResult, any, error) {
@@ -650,7 +659,7 @@ type sessionStartArgs struct {
 	Goal          string                `json:"goal,omitempty" jsonschema:"improves skill and correction matching"`
 	Continuity    *continuity.OpenInput `json:"continuity,omitempty" jsonschema:"optional explicit v1 workspace/start-key protocol; agent/project/goal are resolved from the outer fields when supplied"`
 	ActionContext *actionContextArgs    `json:"action_context,omitempty" jsonschema:"optional immediate command or project-relative paths for action-cue matching; never persisted or logged"`
-	Scope         string                `json:"scope,omitempty" jsonschema:"optional explicit scope: personal (no project, owner-only personal session) or project (requires project); global/combined cannot open a session; omitted keeps legacy project behavior"`
+	Scope         string                `json:"scope,omitempty" jsonschema:"optional explicit scope: personal (requires explicit trusted per-task no-project state; no project, owner-only personal session) or project (requires project); global/combined cannot open a session; omitted keeps legacy project behavior"`
 }
 
 func (s *Server) handleSessionStart(ctx context.Context, req *mcpsdk.CallToolRequest, a sessionStartArgs) (*mcpsdk.CallToolResult, any, error) {
@@ -684,9 +693,13 @@ func (s *Server) handleSessionStart(ctx context.Context, req *mcpsdk.CallToolReq
 		if err != nil {
 			return nil, nil, err
 		}
+		if err := requireNoProjectTask(ctx, subject); err != nil {
+			return nil, nil, err
+		}
 		if s.cfg.Memory == nil {
 			return nil, nil, fmt.Errorf("mcp: memory service unavailable")
 		}
+		ctx = access.WithTrustedSubject(ctx, subject)
 		ctx = access.WithPersonalScope(ctx, subject)
 		if s.cfg.Access != nil && !access.CapabilityAllowed(ctx, access.Inject) {
 			return nil, nil, fmt.Errorf("mcp: personal session start denied: %w", access.ErrDenied)
@@ -936,7 +949,7 @@ type sessionEndArgs struct {
 	Reflection    string   `json:"reflection,omitempty" jsonschema:"transferable lessons"`
 	Status        string   `json:"status,omitempty" jsonschema:"ok|failed|blocked|abandoned"`
 	OutcomeTags   []string `json:"outcome_tags,omitempty"`
-	Scope         string   `json:"scope,omitempty" jsonschema:"optional explicit scope: personal (owner-only personal session, no project) or project (requires project); omitted keeps legacy project behavior"`
+	Scope         string   `json:"scope,omitempty" jsonschema:"optional explicit scope: personal (requires trusted subject and explicit per-task no-project state; owner-only personal session, no project) or project (requires project); omitted keeps legacy project behavior"`
 }
 
 func (s *Server) handleSessionEnd(ctx context.Context, req *mcpsdk.CallToolRequest, a sessionEndArgs) (*mcpsdk.CallToolResult, any, error) {
@@ -962,9 +975,13 @@ func (s *Server) handleSessionEnd(ctx context.Context, req *mcpsdk.CallToolReque
 		if err != nil {
 			return nil, nil, err
 		}
+		if err := requireNoProjectTask(ctx, subject); err != nil {
+			return nil, nil, err
+		}
 		if s.cfg.Memory == nil {
 			return nil, nil, fmt.Errorf("mcp: memory service unavailable")
 		}
+		ctx = access.WithTrustedSubject(ctx, subject)
 		ctx = access.WithPersonalScope(ctx, subject)
 		if err := s.cfg.Memory.ClosePersonalSession(ctx, subject, a.SessionID, string(status), a.Summary, a.Reflection, a.OutcomeTags); err != nil {
 			return sessionNotOwnedResult(&session.NotOwnedError{SessionID: a.SessionID})
@@ -1372,21 +1389,25 @@ func (s *Server) handlePromote(ctx context.Context, req *mcpsdk.CallToolRequest,
 // ---- mnemos_correct ----------------------------------------------------
 
 type correctArgs struct {
-	Title          string   `json:"title"`
-	Tried          string   `json:"tried"`
-	WrongBecause   string   `json:"wrong_because"`
-	Fix            string   `json:"fix"`
-	TriggerContext string   `json:"trigger_context,omitempty"`
-	Tags           []string `json:"tags,omitempty"`
-	AgentID        string   `json:"agent_id,omitempty"`
-	Project        string   `json:"project,omitempty" jsonschema:"defaults to the project the server runs in; pass \"*\" for a memory that applies to every project"`
-	SessionID      string   `json:"session_id,omitempty"`
-	EventKey       string   `json:"event_key,omitempty" jsonschema:"stable retry key; retries of the same source event store once"`
-	Scope          string   `json:"scope,omitempty" jsonschema:"optional explicit scope: project (requires project) or personal (requires no project; trusted subject only); omitted keeps legacy project behavior"`
-	Importance     int      `json:"importance,omitempty" jsonschema:"defaults to 8 — corrections matter"`
-	Cues           []string `json:"cues,omitempty" jsonschema:"optional command/path action triggers"`
-	SourceKind     string   `json:"source_kind,omitempty" jsonschema:"user|tool|agent_inference|dream|import — omitted stays author-private; sharing requires both source_kind=user and trust_tier=curated explicit"`
-	TrustTier      string   `json:"trust_tier,omitempty" jsonschema:"raw|curated|skill — only explicit user+curated shares; explicit user with omitted trust_tier is quarantined to raw and non-shareable"`
+	Title             string   `json:"title"`
+	Tried             string   `json:"tried"`
+	WrongBecause      string   `json:"wrong_because"`
+	Fix               string   `json:"fix"`
+	TriggerContext    string   `json:"trigger_context,omitempty"`
+	Tags              []string `json:"tags,omitempty"`
+	AgentID           string   `json:"agent_id,omitempty"`
+	Project           string   `json:"project,omitempty" jsonschema:"defaults to the project the server runs in; wildcard \"*\" is rejected for direct writes and scope=global applies publication for an existing verified record"`
+	SessionID         string   `json:"session_id,omitempty"`
+	EventKey          string   `json:"event_key,omitempty" jsonschema:"stable retry key; retries of the same source event store once"`
+	Scope             string   `json:"scope,omitempty" jsonschema:"optional explicit scope: project (requires project) or personal (requires trusted subject and explicit per-task no-project state; no project); global only applies to publish an existing eligible project record; omitted keeps legacy project behavior"`
+	ObservationID     string   `json:"observation_id,omitempty" jsonschema:"for scope=global only: existing verified formal project observation to publish (never creates a new record)"`
+	AudienceSubject   string   `json:"audience_subject,omitempty" jsonschema:"for scope=global only: explicit audience subject allowed to read the approved grant"`
+	ApplicableProject *string  `json:"applicable_project,omitempty" jsonschema:"for scope=global only: explicit applicable project (empty string explicitly means no-project audience)"`
+	ValidUntil        string   `json:"valid_until,omitempty" jsonschema:"for scope=global only: RFC3339 publication grant expiry"`
+	Importance        int      `json:"importance,omitempty" jsonschema:"defaults to 8 — corrections matter"`
+	Cues              []string `json:"cues,omitempty" jsonschema:"optional command/path action triggers"`
+	SourceKind        string   `json:"source_kind,omitempty" jsonschema:"user|tool|agent_inference|dream|import — omitted stays author-private; sharing requires both source_kind=user and trust_tier=curated explicit"`
+	TrustTier         string   `json:"trust_tier,omitempty" jsonschema:"raw|curated|skill — only explicit user+curated shares; explicit user with omitted trust_tier is quarantined to raw and non-shareable"`
 }
 
 func (s *Server) handleCorrect(ctx context.Context, req *mcpsdk.CallToolRequest, a correctArgs) (*mcpsdk.CallToolResult, any, error) {
@@ -1400,6 +1421,12 @@ func (s *Server) handleCorrect(ctx context.Context, req *mcpsdk.CallToolRequest,
 	scope, err := toolScope(a.Scope)
 	if err != nil {
 		return s.rejectWrite(start, err)
+	}
+	if scope == memory.ScopeGlobal {
+		return s.toolGlobalPublication(ctx, start, a.Project, a.AgentID, a.ObservationID, a.AudienceSubject, a.ApplicableProject, a.ValidUntil, a.EventKey, a.TriggerContext)
+	}
+	if scope == "" && a.Project == GlobalProject {
+		return s.rejectWrite(start, fmt.Errorf("%w: project \"*\" cannot create a global memory directly; scope=global only applies to publish an existing verified project record", access.ErrDenied))
 	}
 	var project string
 	if scope == "" {
@@ -1448,18 +1475,22 @@ func (s *Server) handleCorrect(ctx context.Context, req *mcpsdk.CallToolRequest,
 // ---- mnemos_convention -------------------------------------------------
 
 type conventionArgs struct {
-	Title      string   `json:"title"`
-	Rule       string   `json:"rule"`
-	Rationale  string   `json:"rationale,omitempty" jsonschema:"the WHY — surfaced in pre-warm"`
-	Example    string   `json:"example,omitempty"`
-	Project    string   `json:"project,omitempty" jsonschema:"defaults to the project the server runs in; pass \"*\" for a memory that applies to every project"`
-	Tags       []string `json:"tags,omitempty"`
-	AgentID    string   `json:"agent_id,omitempty"`
-	EventKey   string   `json:"event_key,omitempty" jsonschema:"stable retry key; retries of the same source event store once"`
-	Scope      string   `json:"scope,omitempty" jsonschema:"optional explicit scope: project (requires project) or personal (requires no project; trusted subject only); omitted keeps legacy project behavior"`
-	Cues       []string `json:"cues,omitempty" jsonschema:"optional command/path action triggers"`
-	SourceKind string   `json:"source_kind,omitempty" jsonschema:"user|tool|agent_inference|dream|import — omitted stays author-private; sharing requires both source_kind=user and trust_tier=curated explicit"`
-	TrustTier  string   `json:"trust_tier,omitempty" jsonschema:"raw|curated|skill — only explicit user+curated shares; explicit user with omitted trust_tier is quarantined to raw and non-shareable"`
+	Title             string   `json:"title"`
+	Rule              string   `json:"rule"`
+	Rationale         string   `json:"rationale,omitempty" jsonschema:"the WHY — surfaced in pre-warm"`
+	Example           string   `json:"example,omitempty"`
+	Project           string   `json:"project,omitempty" jsonschema:"defaults to the project the server runs in; wildcard \"*\" is rejected for direct writes and scope=global applies publication for an existing verified record"`
+	Tags              []string `json:"tags,omitempty"`
+	AgentID           string   `json:"agent_id,omitempty"`
+	EventKey          string   `json:"event_key,omitempty" jsonschema:"stable retry key; retries of the same source event store once"`
+	Scope             string   `json:"scope,omitempty" jsonschema:"optional explicit scope: project (requires project) or personal (requires trusted subject and explicit per-task no-project state; no project); global only applies to publish an existing eligible project record; omitted keeps legacy project behavior"`
+	ObservationID     string   `json:"observation_id,omitempty" jsonschema:"for scope=global only: existing verified formal project observation to publish (never creates a new record)"`
+	AudienceSubject   string   `json:"audience_subject,omitempty" jsonschema:"for scope=global only: explicit audience subject allowed to read the approved grant"`
+	ApplicableProject *string  `json:"applicable_project,omitempty" jsonschema:"for scope=global only: explicit applicable project (empty string explicitly means no-project audience)"`
+	ValidUntil        string   `json:"valid_until,omitempty" jsonschema:"for scope=global only: RFC3339 publication grant expiry"`
+	Cues              []string `json:"cues,omitempty" jsonschema:"optional command/path action triggers"`
+	SourceKind        string   `json:"source_kind,omitempty" jsonschema:"user|tool|agent_inference|dream|import — omitted stays author-private; sharing requires both source_kind=user and trust_tier=curated explicit"`
+	TrustTier         string   `json:"trust_tier,omitempty" jsonschema:"raw|curated|skill — only explicit user+curated shares; explicit user with omitted trust_tier is quarantined to raw and non-shareable"`
 }
 
 func (s *Server) handleConvention(ctx context.Context, req *mcpsdk.CallToolRequest, a conventionArgs) (*mcpsdk.CallToolResult, any, error) {
@@ -1473,6 +1504,12 @@ func (s *Server) handleConvention(ctx context.Context, req *mcpsdk.CallToolReque
 	scope, err := toolScope(a.Scope)
 	if err != nil {
 		return s.rejectWrite(start, err)
+	}
+	if scope == memory.ScopeGlobal {
+		return s.toolGlobalPublication(ctx, start, a.Project, a.AgentID, a.ObservationID, a.AudienceSubject, a.ApplicableProject, a.ValidUntil, a.EventKey, a.Rationale)
+	}
+	if scope == "" && a.Project == GlobalProject {
+		return s.rejectWrite(start, fmt.Errorf("%w: project \"*\" cannot create a global memory directly; scope=global only applies to publish an existing verified project record", access.ErrDenied))
 	}
 	var project string
 	if scope == "" {
@@ -1556,9 +1593,22 @@ func (s *Server) saveResultJSON(res *memory.SaveResult, out map[string]any) (*mc
 	if len(res.ConflictHints) > 0 {
 		out["conflict_hints"] = res.ConflictHints
 	}
+	return s.finalizeWriteJSON(out)
+}
+
+// finalizeWriteJSON separates serialization from transport send and trusted
+// host confirmation. Serialization never counts as send/host success; when no
+// transport tracker is present the send outcome is unknown.
+func (s *Server) finalizeWriteJSON(out map[string]any) (*mcpsdk.CallToolResult, any, error) {
 	result, structured, err := jsonResult(out)
 	if s.cfg.Memory != nil {
-		s.cfg.Memory.RecordWriteResponse(err == nil)
+		s.cfg.Memory.RecordWriteSerialization(err == nil)
+		if err == nil {
+			// Tool handlers cannot observe transport delivery or a trusted host
+			// receipt; record both as unknown rather than reporting success.
+			s.cfg.Memory.RecordWriteSend(memory.WriteSendUnknown)
+			s.cfg.Memory.RecordWriteHostConfirmation(false)
+		}
 	}
 	return result, structured, err
 }

@@ -54,7 +54,7 @@ func loadDeps(ctx context.Context) (*deps, error) {
 	return &deps{
 		db:       db,
 		embedder: embedder,
-		mem:      memory.NewService(memoryServiceConfigWithVerification(cfg.Search, cfg.Verification, db.Observations(), embedder, injection.NewLogger(db.Injections(), nil))),
+		mem:      memory.NewService(memoryServiceConfigWithPolicies(cfg.Search, cfg.Verification, cfg.GlobalPublication, memory.ScopeCapabilities{}, db.Observations(), embedder, injection.NewLogger(db.Injections(), nil))),
 		sess:     session.NewService(session.Config{Store: db.Sessions()}),
 		skl:      skl,
 		rum:      newRumination(cfg, db, skl),
@@ -332,16 +332,11 @@ func runImport(ctx context.Context, args []string) error {
 		}
 		countAddSkip(added, &skillAdded, &skillSkipped)
 	}
-	var restoreErr error
-	obsAdded, restoreErr = d.mem.RestoreEvolutionSnapshot(ctx, snap.Observations, snap.Links)
+	obsAdded, eventsAdded, restoreErr := d.mem.RestoreEvolutionSnapshotWithVerifications(ctx, snap.Observations, snap.Links, snap.Verifications)
 	if restoreErr != nil {
-		return fmt.Errorf("import observations and metadata: %w", restoreErr)
+		return fmt.Errorf("import observations and verification events: %w", restoreErr)
 	}
 	obsSkipped = len(snap.Observations) - obsAdded
-	eventsAdded, err := d.mem.RestoreVerificationEvents(ctx, snap.Verifications)
-	if err != nil {
-		return fmt.Errorf("import verification events: %w", err)
-	}
 	fmt.Printf("imported from %s: observations %d added / %d skipped, sessions %d / %d, skills %d / %d\n",
 		args[0], obsAdded, obsSkipped, sessAdded, sessSkipped, skillAdded, skillSkipped)
 	if len(snap.Verifications) > 0 {

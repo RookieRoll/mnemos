@@ -134,7 +134,7 @@ func (s *obsStore) RecordVerification(ctx context.Context, in memory.Verificatio
 	if err := tx.QueryRowContext(ctx,
 		`SELECT agent_id, COALESCE(project,''), COALESCE(content_hash,''), title, content, obs_type,
 		        COALESCE(rationale,''), COALESCE(structured,'')
-		 FROM observations WHERE id=?`,
+		 FROM observations WHERE id=? AND scope='project'`,
 		in.ObservationID).Scan(&authorID, &project, &storedHash, &title, &content, &obsType, &rationale, &structured); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, false, memory.ErrNotFound
@@ -155,7 +155,7 @@ func (s *obsStore) RecordVerification(ctx context.Context, in memory.Verificatio
 		// and conflicts instead of blessing changed content.
 		res, err := tx.ExecContext(ctx,
 			`UPDATE observations SET content_hash=?
-			 WHERE id=? AND (content_hash IS NULL OR content_hash='')
+			 WHERE id=? AND scope='project' AND (content_hash IS NULL OR content_hash='')
 			   AND title=? AND content=? AND obs_type=?
 			   AND COALESCE(rationale,'')=? AND COALESCE(structured,'')=?`,
 			contentHash, in.ObservationID, title, content, obsType, rationale, structured)
@@ -282,6 +282,19 @@ func (s *obsStore) RestoreVerificationEvents(ctx context.Context, events []memor
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	inserted, err := restoreVerificationEventsTx(ctx, tx, s.db, events)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("storage: commit snapshot verification events: %w", err)
+	}
+	return inserted, nil
+}
+
+// restoreVerificationEventsTx validates and inserts snapshot verification
+// events into the caller's transaction, always forcing trusted=0.
+func restoreVerificationEventsTx(ctx context.Context, tx *sql.Tx, d *dbHandle, events []memory.VerificationEvent) (int, error) {
 	inserted := 0
 	for _, raw := range events {
 		ev := raw
@@ -290,7 +303,7 @@ func (s *obsStore) RestoreVerificationEvents(ctx context.Context, events []memor
 			ev.Revision <= 0 || ev.CreatedAt.IsZero() {
 			return 0, fmt.Errorf("%w: invalid snapshot verification event", memory.ErrVerificationInvalid)
 		}
-		ev.CreatedAt = s.db.normalizeTime(ev.CreatedAt.UTC())
+		ev.CreatedAt = d.normalizeTime(ev.CreatedAt.UTC())
 		if ev.Decision != memory.VerificationApprove && ev.Decision != memory.VerificationReject && ev.Decision != memory.VerificationRevoke {
 			return 0, fmt.Errorf("%w: invalid snapshot verification decision", memory.ErrVerificationInvalid)
 		}
@@ -341,9 +354,6 @@ func (s *obsStore) RestoreVerificationEvents(ctx context.Context, events []memor
 			return 0, fmt.Errorf("storage: insert snapshot verification event: %w", err)
 		}
 		inserted++
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("storage: commit snapshot verification events: %w", err)
 	}
 	return inserted, nil
 }

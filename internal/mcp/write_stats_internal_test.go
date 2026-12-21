@@ -96,16 +96,28 @@ func TestWriteStatsCommitUnknownAndResponseFailureAreSeparate(t *testing.T) {
 		t.Fatal("expected jsonResult failure for unsupported value")
 	}
 	ws = svc.WriteStats()
-	if ws.New != 1 || ws.CommitSucceeded != 1 || ws.ResponseFailed != 1 || ws.ResponseOK != 0 {
-		t.Fatalf("response failure changed commit counters: %+v", ws)
+	if ws.New != 1 || ws.CommitSucceeded != 1 || ws.ResponseSerializeFailed != 1 || ws.ResponseSerialized != 0 || ws.ResponseSendUnknown != 0 || ws.ResponseOK != 0 {
+		t.Fatalf("ser response failure changed commit counters: %+v", ws)
 	}
 	result, _, err := srv.saveResultJSON(res, map[string]any{"id": res.Observation.ID})
 	if err != nil || result == nil {
 		t.Fatalf("normal response assembly failed: %v", err)
 	}
 	ws = svc.WriteStats()
-	if ws.ResponseFailed != 1 || ws.ResponseOK != 1 || ws.New != 1 || ws.CommitSucceeded != 1 {
+	if ws.ResponseSerializeFailed != 1 || ws.ResponseSerialized != 1 || ws.ResponseSendUnknown != 1 ||
+		ws.ResponseSendOK != 0 || ws.ResponseOK != 0 || ws.ResponseHostUnknown != 1 || ws.ResponseHostConfirmed != 0 ||
+		ws.New != 1 || ws.CommitSucceeded != 1 {
 		t.Fatalf("response success stats=%+v", ws)
+	}
+	// Transport send and host confirmation are distinct from serialization.
+	svc.RecordWriteSend(memory.WriteSendFailed)
+	svc.RecordWriteSend(memory.WriteSendOK)
+	svc.RecordWriteSend(memory.WriteSendUnknown)
+	svc.RecordWriteHostConfirmation(false)
+	ws = svc.WriteStats()
+	if ws.ResponseSendOK != 1 || ws.ResponseSendFailed != 1 || ws.ResponseSendUnknown != 2 ||
+		ws.ResponseOK != 1 || ws.ResponseFailed != 2 || ws.ResponseHostConfirmed != 0 || ws.ResponseHostUnknown != 2 {
+		t.Fatalf("send/host outcome stats=%+v", ws)
 	}
 	raw, _ := json.Marshal(ws)
 	if strings.Contains(string(raw), "SECRET-COMMIT-UNKNOWN-BODY") || strings.Contains(string(raw), "evt-commit-unknown-secret") {

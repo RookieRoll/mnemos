@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -30,10 +31,25 @@ func (s *obsStore) ListTitleIndex(ctx context.Context, agentID, project string, 
 		}
 		project = scopeProject
 	}
+	loadPersonal := func() ([]memory.Observation, error) {
+		if hasScope && scope == memory.ScopeGlobal {
+			return nil, nil
+		}
+		rows, err := s.db.QueryContext(ctx, s.db.selectPersonalObsSQL()+` WHERE po.agent_id = ? AND po.trust_tier != 'raw' AND po.valid_from <= ? AND po.invalidated_at IS NULL AND (po.valid_until IS NULL OR po.valid_until > ?) AND (po.expires_at IS NULL OR po.expires_at > ?) ORDER BY po.pinned DESC, po.importance DESC, po.created_at DESC, po.id ASC LIMIT ?`,
+			agentID, now, now, now, limit)
+		if err != nil {
+			return nil, fmt.Errorf("storage: list personal title index: %w", err)
+		}
+		defer rows.Close()
+		return scanPersonalList(rows)
+	}
+	if hasScope && scope == memory.ScopePersonal {
+		return loadPersonal()
+	}
 	var sb strings.Builder
 	args := make([]any, 0, 32)
 	sb.WriteString(s.db.selectObsSQL())
-	if hasScope && (scope == memory.ScopePersonal || scope == memory.ScopeGlobal || scope == memory.ScopeCombined) {
+	if hasScope && (scope == memory.ScopeGlobal || scope == memory.ScopeCombined) {
 		sb.WriteString(` WHERE 1=1`)
 		args = appendSearchScopePredicate(&sb, args, "", ctx, memory.SearchInput{
 			AgentID: agentID, Project: project, Scope: scope,
@@ -73,5 +89,37 @@ func (s *obsStore) ListTitleIndex(ctx context.Context, agentID, project string, 
 		return nil, fmt.Errorf("storage: list title index: %w", err)
 	}
 	defer rows.Close()
-	return scanObsList(rows)
+	out, err := scanObsList(rows)
+	if err != nil {
+		return nil, err
+	}
+	if hasScope && scope == memory.ScopeCombined {
+		personalList, err := loadPersonal()
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, personalList...)
+		sort.SliceStable(out, func(i, j int) bool {
+			a, b := out[i], out[j]
+			if a.Pinned != b.Pinned {
+				return a.Pinned
+			}
+			aProject := a.Scope != memory.ScopePersonal && a.Project == project
+			bProject := b.Scope != memory.ScopePersonal && b.Project == project
+			if aProject != bProject {
+				return aProject
+			}
+			if a.Importance != b.Importance {
+				return a.Importance > b.Importance
+			}
+			if !a.CreatedAt.Equal(b.CreatedAt) {
+				return a.CreatedAt.After(b.CreatedAt)
+			}
+			return a.ID < b.ID
+		})
+		if len(out) > limit {
+			out = out[:limit]
+		}
+	}
+	return out, nil
 }

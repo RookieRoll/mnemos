@@ -133,19 +133,78 @@ func (d *dbHandle) boundedSummaryExpr(alias string) string {
 	return "substr(CAST(" + alias + ".summary AS BLOB),1,4099)"
 }
 
-func (d *dbHandle) evidenceProjection(alias string) string {
+func (d *dbHandle) evidenceProjectionFor(alias, table string) string {
 	if d.isPostgres() {
-		return "COALESCE((SELECT jsonb_agg(jsonb_build_object('key', e.evidence_key, 'locator', e.locator, 'relation', e.relation, 'revision', e.revision, 'selector', e.selector, 'fingerprint', e.fingerprint, 'status', e.status, 'checked_at', e.checked_at) ORDER BY e.evidence_key) FROM observation_evidence e WHERE e.observation_id = " + alias + ".id), '[]'::jsonb)::text"
+		return "COALESCE((SELECT jsonb_agg(jsonb_build_object('key', e.evidence_key, 'locator', e.locator, 'relation', e.relation, 'revision', e.revision, 'selector', e.selector, 'fingerprint', e.fingerprint, 'status', e.status, 'checked_at', e.checked_at) ORDER BY e.evidence_key) FROM " + table + " e WHERE e.observation_id = " + alias + ".id), '[]'::jsonb)::text"
 	}
-	return "COALESCE((SELECT json_group_array(json_object('key', e.evidence_key, 'locator', e.locator, 'relation', e.relation, 'revision', e.revision, 'selector', e.selector, 'fingerprint', e.fingerprint, 'status', e.status, 'checked_at', e.checked_at)) FROM (SELECT * FROM observation_evidence ORDER BY evidence_key) e WHERE e.observation_id = " + alias + ".id), '[]')"
+	return "COALESCE((SELECT json_group_array(json_object('key', e.evidence_key, 'locator', e.locator, 'relation', e.relation, 'revision', e.revision, 'selector', e.selector, 'fingerprint', e.fingerprint, 'status', e.status, 'checked_at', e.checked_at)) FROM (SELECT * FROM " + table + " ORDER BY evidence_key) e WHERE e.observation_id = " + alias + ".id), '[]')"
+}
+
+func (d *dbHandle) evidenceProjection(alias string) string {
+	return d.evidenceProjectionFor(alias, "observation_evidence")
+}
+
+func (d *dbHandle) personalEvidenceProjection(alias string) string {
+	return d.evidenceProjectionFor(alias, "personal_observation_evidence")
 }
 
 func (d *dbHandle) selectObsSQL() string {
-	return "SELECT " + obsColumns + ", " + d.evidenceProjection("observations") + ", " + d.verificationProjection("observations") + " FROM observations"
+	return "SELECT " + d.observationProjection("observations") + " FROM observations"
 }
 
+func (d *dbHandle) selectPersonalObsSQL() string {
+	return "SELECT " + d.personalObservationProjection("po") + " FROM personal_observations po"
+}
+
+// observationProjection projects the shared project observation row. Personal
+// observations never live in observations; dedicated reads use
+// personalObservationProjection.
 func (d *dbHandle) observationProjection(alias string) string {
-	return prefixed(alias, obsColumns) + ", " + d.evidenceProjection(alias) + ", " + d.verificationProjection(alias)
+	parts := strings.Split(obsColumns, ",")
+	cols := make([]string, 0, len(parts))
+	for _, raw := range parts {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			continue
+		}
+		if alias != "" {
+			cols = append(cols, alias+"."+name)
+		} else {
+			cols = append(cols, name)
+		}
+	}
+	return strings.Join(cols, ", ") + ", " + d.evidenceProjection(alias) + ", " + d.verificationProjection(alias)
+}
+
+// personalObservationProjection mirrors observationProjection's scan order
+// entirely from personal tables: no project/session/verification fields are
+// stored, and all sensitive text comes from personal_observations or
+// personal_observation_evidence.
+func (d *dbHandle) personalObservationProjection(alias string) string {
+	prefix := ""
+	if alias != "" {
+		prefix = alias + "."
+	}
+	parts := strings.Split(obsColumns, ",")
+	cols := make([]string, 0, len(parts))
+	for _, raw := range parts {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			continue
+		}
+		expr := prefix + name
+		if alias == "" {
+			expr = name
+		}
+		switch name {
+		case "session_id", "project":
+			expr = "''"
+		case "scope":
+			expr = "'personal'"
+		}
+		cols = append(cols, expr)
+	}
+	return strings.Join(cols, ", ") + ", " + d.personalEvidenceProjection(alias) + ", '' AS verification_projection, 0 AS verification_legacy"
 }
 
 // verificationProjection reads the latest append-only verification event and

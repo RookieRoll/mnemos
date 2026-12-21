@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"time"
 
+	"github.com/polyxmedia/mnemos/internal/access"
 	"github.com/polyxmedia/mnemos/internal/memory"
 )
 
@@ -30,10 +32,22 @@ func writeObservationTx(ctx context.Context, tx *sql.Tx, d *dbHandle, o *memory.
 	if err != nil {
 		return fmt.Errorf("storage: encode parents: %w", err)
 	}
+	// Personal observations live only in personal_observations and its private
+	// dependent tables; the shared observations table never carries them.
+	if o.Scope == memory.ScopePersonal {
+		return writePersonalObservationTx(ctx, tx, o)
+	}
 	// content_hash_normalized is the derived near-duplicate key. It is written
 	// exactly as the memory layer computed it and never inferred here: an empty
 	// value stays NULL, which is also what every pre-0012 row carries, so a
 	// NULL never matches a near-duplicate probe.
+	var personalCollision int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM personal_observations WHERE id = ?`, o.ID).Scan(&personalCollision); err != nil {
+		return fmt.Errorf("storage: check observation ID namespace: %w", err)
+	}
+	if personalCollision > 0 {
+		return fmt.Errorf("storage: observation ID collides with a personal record: %w", memory.ErrConflict)
+	}
 	scopeDB := memory.Scope(o.Scope).DBValue()
 	_, err = tx.ExecContext(ctx, `INSERT INTO observations (`+obsColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		o.ID, nullableStr(o.SessionID), o.AgentID, nullableStr(o.Project), o.Title, o.Content, string(o.Type), string(tags), o.Importance,
@@ -124,7 +138,7 @@ func (s *obsStore) restoreWithEvidence(ctx context.Context, input *memory.Observ
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	existing, err := scanObs(tx.QueryRowContext(ctx, s.db.selectObsSQL()+" WHERE id=?", o.ID))
+	existing, err := scanObs(tx.QueryRowContext(ctx, s.db.selectObsSQL()+" WHERE id=? AND scope='project'", o.ID))
 	inserted := false
 	if err == nil {
 		if !sameOwnerIdentity(*existing, o) {
@@ -214,6 +228,13 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 					result.ConflictHints = kept
 				}
 			}
+			if in.Event.Domain == "observation.personal.save" && result.Observation != nil && result.Observation.ID != "" {
+				stored, loadErr := getPersonalObservation(ctx, tx, s.db, result.Observation.ID, in.Event.SubjectID)
+				if loadErr != nil {
+					return nil, loadErr
+				}
+				result.Observation = stored
+			}
 			result.Replayed = true
 			return &result, nil
 		}
@@ -222,6 +243,9 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 		}
 	}
 	o := in.Observation
+	if o.Scope == memory.ScopePersonal {
+		return s.savePersonalEvolutionTx(ctx, tx, in, o)
+	}
 	if err := lockObservationDedupScope(ctx, tx, s.db, o.AgentID, o.Project, o.TopicKey); err != nil {
 		return nil, err
 	}
@@ -267,13 +291,13 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 			if count != 1 || hash == "" || hash != in.RequestHash {
 				return nil, fmt.Errorf("storage: competing replacement: %w", memory.ErrConflict)
 			}
-			existing, err := scanObs(tx.QueryRowContext(ctx, s.db.selectObsSQL()+" WHERE id=?", successor))
+			existing, err := scanObs(tx.QueryRowContext(ctx, s.db.selectObsSQL()+" WHERE id=? AND scope=? AND agent_id=? AND COALESCE(project,'')=?", successor, memory.Scope(o.Scope).DBValue(), o.AgentID, o.Project))
 			if err != nil {
 				return nil, fmt.Errorf("storage: read replay result: %w", err)
 			}
 			return commitEvolutionSave(ctx, tx, in, &memory.SaveResult{Observation: existing, Deduped: true})
 		}
-		old, err := scanObs(tx.QueryRowContext(ctx, s.db.selectObsSQL()+" WHERE id=?", in.ReplacesID))
+		old, err := scanObs(tx.QueryRowContext(ctx, s.db.selectObsSQL()+" WHERE id=? AND scope=?", in.ReplacesID, memory.Scope(o.Scope).DBValue()))
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("storage: replacement target unavailable: %w", memory.ErrConflict)
 		}
@@ -347,11 +371,112 @@ func (s *obsStore) SaveEvolution(ctx context.Context, in memory.EvolutionSave) (
 		return nil, err
 	}
 	if in.ReplacesID != "" {
-		if err := linkAndInvalidateTx(ctx, tx, o.ID, in.ReplacesID, in.Now, o.ValidFrom, in.RequestHash); err != nil {
+		if err := linkAndInvalidateTx(ctx, tx, o.ID, in.ReplacesID, in.Now, o.ValidFrom, in.RequestHash, false); err != nil {
 			return nil, err
 		}
 	}
 	return commitEvolutionSave(ctx, tx, in, &memory.SaveResult{Observation: o, NearDupHint: nearDupHint, ConflictHints: conflictHints})
+}
+
+// savePersonalEvolutionTx handles the private observation domain without
+// touching any shared observation/evidence/cue/link table. Near-duplicate
+// folding and conflict hints are intentionally disabled for personal rows.
+func (s *obsStore) savePersonalEvolutionTx(ctx context.Context, tx *sql.Tx, in memory.EvolutionSave, o *memory.Observation) (*memory.SaveResult, error) {
+	if o.Scope != memory.ScopePersonal || o.Project != "" || o.SessionID != "" {
+		return nil, fmt.Errorf("storage: personal save requires no project or session: %w", access.ErrDenied)
+	}
+	if err := lockObservationDedupScope(ctx, tx, s.db, o.AgentID, "", o.TopicKey); err != nil {
+		return nil, err
+	}
+	if in.ReplacesID != "" {
+		if err := lockReplacementTarget(ctx, tx, s.db, in.ReplacesID); err != nil {
+			return nil, err
+		}
+	}
+	if in.Clock != nil {
+		in.Now = in.Clock().UTC()
+	}
+	if in.ReplacesID != "" {
+		rows, err := tx.QueryContext(ctx, `SELECT source_id,COALESCE(replacement_hash,'') FROM personal_observation_links WHERE target_id=? AND link_type='supersedes'`, in.ReplacesID)
+		if err != nil {
+			return nil, fmt.Errorf("storage: read personal successor: %w", err)
+		}
+		var successor, hash string
+		count := 0
+		for rows.Next() {
+			if err := rows.Scan(&successor, &hash); err != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("storage: scan personal successor: %w", err)
+			}
+			count++
+		}
+		scanErr := rows.Err()
+		_ = rows.Close()
+		if scanErr != nil {
+			return nil, fmt.Errorf("storage: read personal successor: %w", scanErr)
+		}
+		if count > 0 {
+			if count != 1 || hash == "" || hash != in.RequestHash {
+				return nil, fmt.Errorf("storage: competing personal replacement: %w", memory.ErrConflict)
+			}
+			existing, err := getPersonalObservation(ctx, tx, s.db, successor, o.AgentID)
+			if err != nil {
+				return nil, fmt.Errorf("storage: read personal replay result: %w", err)
+			}
+			return commitEvolutionSave(ctx, tx, in, &memory.SaveResult{Observation: existing, Deduped: true})
+		}
+		old, err := getPersonalObservation(ctx, tx, s.db, in.ReplacesID, "")
+		if errors.Is(err, memory.ErrNotFound) {
+			return nil, fmt.Errorf("storage: personal replacement target unavailable: %w", memory.ErrConflict)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("storage: read personal replacement target: %w", err)
+		}
+		if old.AgentID != o.AgentID {
+			return nil, fmt.Errorf("storage: personal replacement ownership mismatch: %w", memory.ErrConflict)
+		}
+		if err := memory.ReplacementPolicy(o, old, in.Now, in.UnpinReplacement, in.TopicExplicit); err != nil {
+			return nil, err
+		}
+	} else {
+		rows, err := tx.QueryContext(ctx, s.db.selectPersonalObsSQL()+` WHERE po.agent_id=? AND po.content_hash=? AND COALESCE(po.topic_key,'')=? AND po.invalidated_at IS NULL AND (po.valid_until IS NULL OR po.valid_until>?) AND (po.expires_at IS NULL OR po.expires_at>?) ORDER BY po.created_at,po.id`,
+			o.AgentID, o.ContentHash, o.TopicKey, in.Now, in.Now)
+		if err != nil {
+			return nil, fmt.Errorf("storage: read personal dedup candidates: %w", err)
+		}
+		candidates, scanErr := scanPersonalList(rows)
+		_ = rows.Close()
+		if scanErr != nil {
+			return nil, fmt.Errorf("storage: scan personal dedup candidates: %w", scanErr)
+		}
+		for _, existing := range candidates {
+			from := (*time.Time)(nil)
+			if in.ValidFromExplicit || !o.ValidFrom.Equal(o.CreatedAt) {
+				from = &o.ValidFrom
+			}
+			if memory.SameSaveFactTime(existing, from, o.ValidUntil, in.Now) && sameEvidenceIdentity(existing.Evidence, o.Evidence) && existing.SourceKind == o.SourceKind && existing.TrustTier == o.TrustTier {
+				if _, err := tx.ExecContext(ctx, `UPDATE personal_observations SET access_count=access_count+1,last_accessed_at=? WHERE id=?`, in.Now, existing.ID); err != nil {
+					return nil, fmt.Errorf("storage: bump personal dedup access: %w", err)
+				}
+				if err := writePersonalCuesTx(ctx, tx, s.db, existing.ID, in.Cues, in.Now); err != nil {
+					return nil, err
+				}
+				return commitEvolutionSave(ctx, tx, in, &memory.SaveResult{Observation: &existing, Deduped: true})
+			}
+		}
+	}
+	if err := writePersonalObservationTx(ctx, tx, o); err != nil {
+		return nil, err
+	}
+	if err := writePersonalCuesTx(ctx, tx, s.db, o.ID, in.Cues, in.Now); err != nil {
+		return nil, err
+	}
+	if in.ReplacesID != "" {
+		if err := linkAndInvalidateTx(ctx, tx, o.ID, in.ReplacesID, in.Now, o.ValidFrom, in.RequestHash, true); err != nil {
+			return nil, err
+		}
+	}
+	return commitEvolutionSave(ctx, tx, in, &memory.SaveResult{Observation: o})
 }
 
 // lockReplacementTarget serializes concurrent explicit replacements of the
@@ -384,7 +509,19 @@ func lockObservationDedupScope(ctx context.Context, tx *sql.Tx, d *dbHandle, age
 
 func commitEvolutionSave(ctx context.Context, tx *sql.Tx, in memory.EvolutionSave, result *memory.SaveResult) (*memory.SaveResult, error) {
 	if in.Event != nil {
-		encoded, err := json.Marshal(result)
+		stored := result
+		if in.Event.Domain == "observation.personal.save" || (result.Observation != nil && result.Observation.Scope == memory.ScopePersonal) {
+			// Never duplicate private observation text into the shared event
+			// receipt table; replay loads the current private row by ID.
+			compact := *result
+			if result.Observation != nil {
+				compact.Observation = &memory.Observation{ID: result.Observation.ID, Scope: memory.ScopePersonal}
+			}
+			compact.ConflictHints = nil
+			compact.NearDupHint = ""
+			stored = &compact
+		}
+		encoded, err := json.Marshal(stored)
 		if err != nil {
 			return nil, fmt.Errorf("storage: encode observation save result: %w", err)
 		}
@@ -398,12 +535,18 @@ func commitEvolutionSave(ctx context.Context, tx *sql.Tx, in memory.EvolutionSav
 	return result, nil
 }
 
-func linkAndInvalidateTx(ctx context.Context, tx *sql.Tx, newID, oldID string, now, effective time.Time, hash string) error {
-	_, err := tx.ExecContext(ctx, "INSERT INTO observation_links(source_id,target_id,link_type,created_at,replacement_hash) VALUES(?,?,'supersedes',?,?)", newID, oldID, now, nullableStr(hash))
+func linkAndInvalidateTx(ctx context.Context, tx *sql.Tx, newID, oldID string, now, effective time.Time, hash string, personal bool) error {
+	linkTable, obsTable := "observation_links", "observations"
+	scopeClause := " AND scope='project'"
+	if personal {
+		linkTable, obsTable = "personal_observation_links", "personal_observations"
+		scopeClause = ""
+	}
+	_, err := tx.ExecContext(ctx, "INSERT INTO "+linkTable+"(source_id,target_id,link_type,created_at,replacement_hash) VALUES(?,?,'supersedes',?,?)", newID, oldID, now, nullableStr(hash))
 	if err != nil {
 		return fmt.Errorf("storage: write supersession: %w", err)
 	}
-	result, err := tx.ExecContext(ctx, "UPDATE observations SET invalidated_at=?,valid_until=? WHERE id=? AND invalidated_at IS NULL", now, effective, oldID)
+	result, err := tx.ExecContext(ctx, "UPDATE "+obsTable+" SET invalidated_at=?,valid_until=? WHERE id=? AND invalidated_at IS NULL"+scopeClause, now, effective, oldID)
 	if err != nil {
 		return fmt.Errorf("storage: invalidate superseded version: %w", err)
 	}
@@ -428,38 +571,70 @@ func (s *obsStore) SupersedeAtomic(ctx context.Context, newID, oldID string, at 
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	personal := false
+	subject := ""
+	if sub, ok := access.PersonalScopeFromContext(ctx); ok {
+		personal, subject = true, sub
+	} else if scope, sub, _, ok := memory.ReadScopeFromContext(ctx); ok && scope == memory.ScopePersonal && sub != "" {
+		personal, subject = true, sub
+	}
+	linkTable := "observation_links"
+	if personal {
+		linkTable = "personal_observation_links"
+	}
 	var count int
-	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM observation_links WHERE source_id=? AND target_id=? AND link_type='supersedes'", newID, oldID).Scan(&count); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM "+linkTable+" WHERE source_id=? AND target_id=? AND link_type='supersedes'", newID, oldID).Scan(&count); err != nil {
 		return fmt.Errorf("storage: read existing supersession: %w", err)
 	}
 	if count > 0 {
 		return tx.Commit()
 	}
-	if err := tx.QueryRowContext(ctx, `WITH RECURSIVE ancestors(id) AS (SELECT target_id FROM observation_links WHERE source_id=? AND link_type='supersedes' UNION SELECT l.target_id FROM observation_links l JOIN ancestors a ON l.source_id=a.id WHERE l.link_type='supersedes') SELECT count(*) FROM ancestors WHERE id=?`, oldID, newID).Scan(&count); err != nil {
+	if err := tx.QueryRowContext(ctx, `WITH RECURSIVE ancestors(id) AS (SELECT target_id FROM `+linkTable+` WHERE source_id=? AND link_type='supersedes' UNION SELECT l.target_id FROM `+linkTable+` l JOIN ancestors a ON l.source_id=a.id WHERE l.link_type='supersedes') SELECT count(*) FROM ancestors WHERE id=?`, oldID, newID).Scan(&count); err != nil {
 		return fmt.Errorf("storage: check supersession cycle: %w", err)
 	}
 	if count > 0 {
 		return fmt.Errorf("storage: supersession cycle: %w", memory.ErrConflict)
 	}
-	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM observation_links WHERE target_id=? AND link_type='supersedes'", oldID).Scan(&count); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM "+linkTable+" WHERE target_id=? AND link_type='supersedes'", oldID).Scan(&count); err != nil {
 		return fmt.Errorf("storage: check successor: %w", err)
 	}
 	if count > 0 {
 		return fmt.Errorf("storage: conflicting successor: %w", memory.ErrConflict)
 	}
-	next, err := scanObs(tx.QueryRowContext(ctx, s.db.selectObsSQL()+" WHERE id=?", newID))
-	if errors.Is(err, sql.ErrNoRows) {
-		return memory.ErrNotFound
-	}
-	if err != nil {
-		return fmt.Errorf("storage: read source version: %w", err)
-	}
-	old, err := scanObs(tx.QueryRowContext(ctx, s.db.selectObsSQL()+" WHERE id=?", oldID))
-	if errors.Is(err, sql.ErrNoRows) {
-		return memory.ErrNotFound
-	}
-	if err != nil {
-		return fmt.Errorf("storage: read target version: %w", err)
+	var next, old *memory.Observation
+	if personal {
+		if strings.TrimSpace(subject) == "" {
+			return fmt.Errorf("storage: personal supersession requires trusted subject: %w", access.ErrDenied)
+		}
+		next, err = getPersonalObservation(ctx, tx, s.db, newID, subject)
+		if errors.Is(err, memory.ErrNotFound) {
+			return memory.ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("storage: read source version: %w", err)
+		}
+		old, err = getPersonalObservation(ctx, tx, s.db, oldID, subject)
+		if errors.Is(err, memory.ErrNotFound) {
+			return memory.ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("storage: read target version: %w", err)
+		}
+	} else {
+		next, err = scanObs(tx.QueryRowContext(ctx, s.db.selectObsSQL()+" WHERE id=? AND scope='project'", newID))
+		if errors.Is(err, sql.ErrNoRows) {
+			return memory.ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("storage: read source version: %w", err)
+		}
+		old, err = scanObs(tx.QueryRowContext(ctx, s.db.selectObsSQL()+" WHERE id=? AND scope='project'", oldID))
+		if errors.Is(err, sql.ErrNoRows) {
+			return memory.ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("storage: read target version: %w", err)
+		}
 	}
 	if !next.Live(at) {
 		return fmt.Errorf("storage: superseding version is not live: %w", memory.ErrConflict)
@@ -467,10 +642,16 @@ func (s *obsStore) SupersedeAtomic(ctx context.Context, newID, oldID string, at 
 	if err := memory.ReplacementPolicy(next, old, at, false, next.TopicKey != ""); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, "UPDATE observations SET pinned=?,expires_at=?,topic_key=? WHERE id=?", pinnedInt(next.Pinned), nullableTime(next.ExpiresAt), nullableStr(next.TopicKey), next.ID); err != nil {
+	updateQuery := "UPDATE observations SET pinned=?,expires_at=?,topic_key=? WHERE id=? AND scope='project'"
+	if personal {
+		updateQuery = "UPDATE personal_observations SET pinned=?,expires_at=?,topic_key=? WHERE id=? AND agent_id=?"
+		if _, err := tx.ExecContext(ctx, updateQuery, pinnedInt(next.Pinned), nullableTime(next.ExpiresAt), nullableStr(next.TopicKey), next.ID, subject); err != nil {
+			return fmt.Errorf("storage: inherit replacement policy: %w", err)
+		}
+	} else if _, err := tx.ExecContext(ctx, updateQuery, pinnedInt(next.Pinned), nullableTime(next.ExpiresAt), nullableStr(next.TopicKey), next.ID); err != nil {
 		return fmt.Errorf("storage: inherit replacement policy: %w", err)
 	}
-	if err := linkAndInvalidateTx(ctx, tx, newID, oldID, at, at, ""); err != nil {
+	if err := linkAndInvalidateTx(ctx, tx, newID, oldID, at, at, "", personal); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -487,8 +668,32 @@ func (s *obsStore) CheckEvidenceState(ctx context.Context, in memory.EvidenceChe
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	personal, explicitPersonal, subject := false, false, ""
+	if sub, ok := access.PersonalScopeFromContext(ctx); ok {
+		personal, explicitPersonal, subject = true, true, sub
+	} else if scope, sub, _, ok := memory.ReadScopeFromContext(ctx); ok && scope == memory.ScopePersonal {
+		personal, explicitPersonal, subject = true, true, sub
+	} else if scope, sub, _, ok := memory.ReadScopeFromContext(ctx); ok && scope == memory.ScopeCombined && sub != "" {
+		personal, subject = true, sub
+	}
+	evidenceTable := "observation_evidence"
+	if personal {
+		var owned int
+		err := tx.QueryRowContext(ctx, `SELECT count(*) FROM personal_observations WHERE id=? AND agent_id=?`, in.ObservationID, subject).Scan(&owned)
+		if err != nil {
+			return nil, fmt.Errorf("storage: check personal evidence owner: %w", err)
+		}
+		if owned == 0 {
+			if explicitPersonal {
+				return nil, memory.ErrNotFound
+			}
+			personal, evidenceTable = false, "observation_evidence"
+		} else {
+			evidenceTable = "personal_observation_evidence"
+		}
+	}
 	ref := &memory.EvidenceReference{Key: in.EvidenceKey, Status: in.Status}
-	err = tx.QueryRowContext(ctx, "SELECT locator,relation,revision,selector,fingerprint FROM observation_evidence WHERE observation_id=? AND evidence_key=?", in.ObservationID, in.EvidenceKey).Scan(&ref.Locator, &ref.Relation, &ref.Revision, &ref.Selector, &ref.Fingerprint)
+	err = tx.QueryRowContext(ctx, "SELECT locator,relation,revision,selector,fingerprint FROM "+evidenceTable+" WHERE observation_id=? AND evidence_key=?", in.ObservationID, in.EvidenceKey).Scan(&ref.Locator, &ref.Relation, &ref.Revision, &ref.Selector, &ref.Fingerprint)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, memory.ErrNotFound
 	}
@@ -498,7 +703,7 @@ func (s *obsStore) CheckEvidenceState(ctx context.Context, in memory.EvidenceChe
 	if in.Status == "matched" && ref.Fingerprint == "" {
 		return nil, fmt.Errorf("storage: matched check needs fingerprint baseline: %w", memory.ErrInvalidEvolutionInput)
 	}
-	_, err = tx.ExecContext(ctx, "UPDATE observation_evidence SET status=?,checked_at=? WHERE observation_id=? AND evidence_key=?", in.Status, at.UTC().Format(time.RFC3339Nano), in.ObservationID, in.EvidenceKey)
+	_, err = tx.ExecContext(ctx, "UPDATE "+evidenceTable+" SET status=?,checked_at=? WHERE observation_id=? AND evidence_key=?", in.Status, at.UTC().Format(time.RFC3339Nano), in.ObservationID, in.EvidenceKey)
 	if err != nil {
 		return nil, fmt.Errorf("storage: update latest evidence marker: %w", err)
 	}

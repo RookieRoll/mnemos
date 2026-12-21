@@ -59,6 +59,14 @@ func TestEvolutionMigrationFromVersionSix(t *testing.T) {
 	if err := db.SQL().QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version); err != nil || version != 20 {
 		t.Fatalf("migration version=%d err=%v", version, err)
 	}
+	var scope string
+	var personalRows int
+	if err := db.SQL().QueryRow("SELECT scope FROM observations WHERE id='legacy'").Scan(&scope); err != nil || scope != "project" {
+		t.Fatalf("legacy row scope=%q err=%v want project", scope, err)
+	}
+	if err := db.SQL().QueryRow("SELECT COUNT(*) FROM personal_observations").Scan(&personalRows); err != nil || personalRows != 0 {
+		t.Fatalf("upgrade seeded personal rows=%d err=%v", personalRows, err)
+	}
 	for _, name := range []string{"topics", "observation_versions", "evidence_checks"} {
 		var n int
 		if err := db.SQL().QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?", name).Scan(&n); err != nil || n != 0 {
