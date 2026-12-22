@@ -27,10 +27,11 @@ const (
 )
 
 type rerankQuery struct {
-	normalized      string
-	normalizedBytes []byte
-	terms           []string
-	startMask       [256]uint8
+	normalized string
+	terms      [rerankMaxTerms]string
+	termCount  int
+	startMask  [256]uint8
+	asciiStart bool
 }
 
 type rerankScore struct {
@@ -49,18 +50,6 @@ type rerankPlanFunc func(query string, results []SearchResult, budget int) (rera
 
 type rerankCursor struct {
 	remaining int
-}
-
-func (c *rerankCursor) spend(n int) bool {
-	if n <= 0 {
-		return true
-	}
-	if c.remaining < n {
-		c.remaining = 0
-		return false
-	}
-	c.remaining -= n
-	return true
 }
 
 func rerankKeptInPlace(query string, kept []SearchResult) {
@@ -132,33 +121,60 @@ func prepareRerankQuery(raw string) (rerankQuery, bool) {
 	if normalized == "" {
 		return rerankQuery{}, false
 	}
-	fields := strings.Fields(normalized)
-	terms := make([]string, 0, min(len(fields), rerankMaxTerms))
-	for _, field := range fields {
-		token := strings.TrimFunc(field, trimRerankPunctuation)
-		if token == "" {
-			continue
+	// Scan Unicode fields directly into fixed storage instead of allocating
+	// strings.Fields/terms slices; whitespace and punctuation semantics match
+	// strings.Fields + strings.TrimFunc.
+	q := rerankQuery{normalized: normalized, asciiStart: true}
+	i := 0
+	for i < len(normalized) {
+		r, size := utf8.DecodeRuneInString(normalized[i:])
+		if !unicode.IsSpace(r) {
+			break
 		}
-		duplicate := false
-		for _, existing := range terms {
-			if existing == token {
-				duplicate = true
+		i += size
+	}
+	for i < len(normalized) {
+		start := i
+		for i < len(normalized) {
+			r, size := utf8.DecodeRuneInString(normalized[i:])
+			if unicode.IsSpace(r) {
 				break
 			}
+			i += size
 		}
-		if duplicate {
-			continue
+		token := strings.TrimFunc(normalized[start:i], trimRerankPunctuation)
+		if token != "" {
+			duplicate := false
+			for j := 0; j < q.termCount; j++ {
+				if q.terms[j] == token {
+					duplicate = true
+					break
+				}
+			}
+			if !duplicate {
+				if q.termCount == rerankMaxTerms {
+					return rerankQuery{}, false
+				}
+				q.terms[q.termCount] = token
+				q.termCount++
+			}
 		}
-		if len(terms) == rerankMaxTerms {
-			return rerankQuery{}, false
+		for i < len(normalized) {
+			r, size := utf8.DecodeRuneInString(normalized[i:])
+			if !unicode.IsSpace(r) {
+				break
+			}
+			i += size
 		}
-		terms = append(terms, token)
 	}
-	if len(terms) == 0 {
+	if q.termCount == 0 {
 		return rerankQuery{}, false
 	}
-	q := rerankQuery{normalized: normalized, normalizedBytes: []byte(normalized), terms: terms}
-	for i, term := range terms {
+	for i := 0; i < q.termCount; i++ {
+		term := q.terms[i]
+		if term[0] >= utf8.RuneSelf {
+			q.asciiStart = false
+		}
 		q.startMask[term[0]] |= 1 << uint(i)
 	}
 	return q, true
@@ -174,25 +190,69 @@ func trimRerankPunctuation(r rune) bool {
 }
 
 // normalizeRerankText applies the Unicode rune cap before normalization and
-// writes the lowercase form into dst without allocating. ASCII and common
-// caseless CJK/kana/Hangul blocks take fast paths; other runes use
-// unicode.ToLower, matching strings.ToLower's simple case mapping.
+// writes the lowercase form into dst (no allocation when dst has
+// maxRunes*utf8.UTFMax bytes). ASCII and common caseless CJK/kana/Hangul
+// blocks take fast paths; other runes use unicode.ToLower, matching
+// strings.ToLower's simple case mapping.
 func normalizeRerankText(raw string, maxRunes int, dst []byte) ([]byte, bool, bool) {
-	out := dst[:0]
+	if maxRunes == 0 {
+		return dst[:0], len(raw) > 0, true
+	}
+	if maxRunes < 0 {
+		maxRunes = len(raw) + 1
+	}
+	need := maxRunes * utf8.UTFMax
+	if len(dst) < need {
+		grown := make([]byte, need)
+		copy(grown, dst)
+		dst = grown
+	}
+	outLen := 0
 	count := 0
-	for i := 0; i < len(raw); {
-		if count == maxRunes {
-			return out, true, true
-		}
+	rawLen := len(raw)
+	i := 0
+	for i < rawLen && count < maxRunes {
 		b := raw[i]
 		if b < utf8.RuneSelf {
 			if b >= 'A' && b <= 'Z' {
 				b += 'a' - 'A'
 			}
-			out = append(out, b)
+			dst[outLen] = b
+			outLen++
 			i++
 			count++
 			continue
+		}
+		// Fast copy for the common 3-byte caseless CJK/kana/Hangul blocks,
+		// verifying continuation bytes so invalid UTF-8 still takes the exact
+		// slow path below. Boundary checks keep the accepted set inside the
+		// same blocks as the original range conditions.
+		if b >= 0xE3 && b <= 0xED && i+2 < rawLen {
+			b1, b2 := raw[i+1], raw[i+2]
+			if b1&0xC0 == 0x80 && b2&0xC0 == 0x80 {
+				fast := false
+				switch b {
+				case 0xE3:
+					fast = b1 >= 0x90 || (b1 >= 0x81 && b1 <= 0x83)
+				case 0xE4, 0xE5, 0xE6, 0xE7, 0xE8, 0xEB, 0xEC:
+					fast = true
+				case 0xE9:
+					fast = b1 <= 0xA7
+				case 0xEA:
+					fast = b1 >= 0xB0
+				case 0xED:
+					fast = b1 < 0x9E || (b1 == 0x9E && b2 <= 0xAF)
+				}
+				if fast {
+					dst[outLen] = b
+					dst[outLen+1] = b1
+					dst[outLen+2] = b2
+					outLen += 3
+					i += 3
+					count++
+					continue
+				}
+			}
 		}
 		r, size := utf8.DecodeRuneInString(raw[i:])
 		if size <= 0 {
@@ -200,25 +260,46 @@ func normalizeRerankText(raw string, maxRunes int, dst []byte) ([]byte, bool, bo
 		}
 		if (r >= 0x3400 && r <= 0x9FFF) || (r >= 0x20000 && r <= 0x2FA1F) ||
 			(r >= 0x3040 && r <= 0x30FF) || (r >= 0xAC00 && r <= 0xD7AF) {
-			out = append(out, raw[i:i+size]...)
+			switch size {
+			case 2:
+				dst[outLen] = raw[i]
+				dst[outLen+1] = raw[i+1]
+			case 3:
+				dst[outLen] = raw[i]
+				dst[outLen+1] = raw[i+1]
+				dst[outLen+2] = raw[i+2]
+			case 4:
+				dst[outLen] = raw[i]
+				dst[outLen+1] = raw[i+1]
+				dst[outLen+2] = raw[i+2]
+				dst[outLen+3] = raw[i+3]
+			default:
+				dst[outLen] = raw[i]
+			}
+			outLen += size
 		} else if lower := unicode.ToLower(r); lower != r {
 			var encoded [utf8.UTFMax]byte
 			n := utf8.EncodeRune(encoded[:], lower)
-			out = append(out, encoded[:n]...)
+			for k := 0; k < n; k++ {
+				dst[outLen+k] = encoded[k]
+			}
+			outLen += n
 		} else {
-			out = append(out, raw[i:i+size]...)
+			for k := 0; k < size; k++ {
+				dst[outLen+k] = raw[i+k]
+			}
+			outLen += size
 		}
 		i += size
 		count++
 	}
-	return out, false, true
+	return dst[:outLen], i < rawLen, true
 }
 
-func rerankBytesPrefix(text []byte, term string) bool {
-	if len(term) > len(text) {
-		return false
-	}
-	for i := 0; i < len(term); i++ {
+// rerankBytesSuffix checks the bytes after the first two already verified by
+// the first-byte mask and second-byte guard in scanRerankField.
+func rerankBytesSuffix(text []byte, term string) bool {
+	for i := 2; i < len(term); i++ {
 		if text[i] != term[i] {
 			return false
 		}
@@ -231,56 +312,72 @@ func rerankBytesPrefix(text []byte, term string) bool {
 // between distinct terms (rune positions) using last-seen positions, without
 // allocating.
 func scanRerankField(text []byte, query *rerankQuery, cursor *rerankCursor) (mask uint8, distance int, ok bool) {
+	n := query.termCount
 	var last [rerankMaxTerms]int
-	var pairBest [rerankMaxTerms][rerankMaxTerms]int
-	for i := 0; i < rerankMaxTerms; i++ {
+	var nearest [rerankMaxTerms]int
+	for i := 0; i < n; i++ {
 		last[i] = -1
-		for j := 0; j < rerankMaxTerms; j++ {
-			pairBest[i][j] = rerankNoDistance
-		}
+		nearest[i] = rerankNoDistance
 	}
+	remaining := cursor.remaining
 	pos := 0
 	for byteIdx := 0; byteIdx < len(text); {
-		if !cursor.spend(1) {
+		if remaining < 1 {
+			cursor.remaining = 0
 			return 0, 0, false
 		}
-		for candidates := query.startMask[text[byteIdx]]; candidates != 0; candidates &= candidates - 1 {
-			ti := bits.TrailingZeros8(candidates)
-			term := query.terms[ti]
-			if len(term) > len(text)-byteIdx {
-				continue
-			}
-			if !cursor.spend(1) {
-				return 0, 0, false
-			}
-			if len(term) > 1 && text[byteIdx+1] != term[1] {
-				continue
-			}
-			if len(term) > 2 && !cursor.spend(len(term)-2) {
-				return 0, 0, false
-			}
-			if len(term) > 1 && !rerankBytesPrefix(text[byteIdx:], term) {
-				continue
-			}
-			mask |= 1 << ti
-			for u := 0; u < len(query.terms); u++ {
-				if u == ti || last[u] < 0 {
+		remaining--
+		b := text[byteIdx]
+		if b < utf8.RuneSelf || !query.asciiStart {
+			for candidates := query.startMask[b]; candidates != 0; candidates &= candidates - 1 {
+				ti := bits.TrailingZeros8(candidates)
+				term := query.terms[ti]
+				if len(term) > len(text)-byteIdx {
 					continue
 				}
-				d := pos - last[u]
-				if d < pairBest[ti][u] {
-					pairBest[ti][u] = d
-					pairBest[u][ti] = d
+				if remaining < 1 {
+					cursor.remaining = 0
+					return 0, 0, false
 				}
+				remaining--
+				if len(term) > 1 && text[byteIdx+1] != term[1] {
+					continue
+				}
+				if len(term) > 2 {
+					need := len(term) - 2
+					if remaining < need {
+						cursor.remaining = 0
+						return 0, 0, false
+					}
+					remaining -= need
+					if !rerankBytesSuffix(text[byteIdx:], term) {
+						continue
+					}
+				}
+				mask |= 1 << uint(ti)
+				for u := 0; u < n; u++ {
+					if u == ti || last[u] < 0 {
+						continue
+					}
+					d := pos - last[u]
+					if d < nearest[ti] {
+						nearest[ti] = d
+					}
+					if d < nearest[u] {
+						nearest[u] = d
+					}
+				}
+				last[ti] = pos
 			}
-			last[ti] = pos
 		}
-		b := text[byteIdx]
-		size := 1
+		if b < utf8.RuneSelf {
+			byteIdx++
+			pos++
+			continue
+		}
+		size := 2
 		switch {
-		case b < 0x80:
 		case b < 0xE0:
-			size = 2
 		case b < 0xF0:
 			size = 3
 		default:
@@ -292,32 +389,24 @@ func scanRerankField(text []byte, query *rerankQuery, cursor *rerankCursor) (mas
 		byteIdx += size
 		pos++
 	}
+	cursor.remaining = remaining
 	if bits.OnesCount8(mask) <= 1 {
 		return mask, 0, true
 	}
-	for t := 0; t < len(query.terms); t++ {
+	for t := 0; t < n; t++ {
 		if mask&(1<<t) == 0 {
 			continue
 		}
-		nearest := rerankNoDistance
-		for u := 0; u < len(query.terms); u++ {
-			if u == t || mask&(1<<u) == 0 {
-				continue
-			}
-			if pairBest[t][u] < nearest {
-				nearest = pairBest[t][u]
-			}
-		}
-		if nearest == rerankNoDistance {
+		near := nearest[t]
+		if near == rerankNoDistance {
 			return mask, rerankNoDistance, true
 		}
-		if nearest > distance {
-			distance = nearest
+		if near > distance {
+			distance = near
 		}
 	}
 	return mask, distance, true
 }
-
 func rerankScoreBetter(a, b rerankScore) bool {
 	if a.exact != b.exact {
 		return a.exact
@@ -358,7 +447,7 @@ func computeRerankPlan(query string, results []SearchResult, budget int) (rerank
 			return rerankPlan{}, false
 		}
 		title = bytes.TrimSpace(title)
-		exact := !titleTruncated && bytes.Equal(title, prepared.normalizedBytes)
+		exact := !titleTruncated && string(title) == prepared.normalized
 		if exact {
 			scores[i] = rerankScore{exact: true}
 			continue
