@@ -1,6 +1,6 @@
 {
   "version": "2c-eval-v1",
-  "description": "Synthetic labelled rerank corpus for SQLite/PostgreSQL 2C switch comparison. Positive queries have an exact-title target whose body is long filler and a distractor with repeated query terms. No-answer query must stay empty. Prepared for later dual-backend acceptance; not production relevance data.",
+  "description": "Synthetic labelled rerank corpus for SQLite/PostgreSQL 2C switch comparison. Positive queries have an exact-title target whose body is long filler and a distractor with repeated query terms. No-answer query must stay empty. The hybrid latency evaluation additionally stores an explicitly synthetic fixed 4D vector [1,0,0,0] under model rerank-2c-synthetic-v1; all vectors and labels are test fixtures, not production relevance data.",
   "documents": [
     {
       "id": "doc-wal-target",
