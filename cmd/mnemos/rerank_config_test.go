@@ -36,16 +36,20 @@ func TestRerankConfigDefaultOffAndWired(t *testing.T) {
 }
 
 func TestRerankHookSecondaryScoreFloorUnchanged(t *testing.T) {
-	// 2C small-limit rerank may promote a low-base-score exact match into the
-	// hook's Limit=3 page; the prompt hook must still apply its existing floor
-	// rather than silently lowering or bypassing it.
+	// Hook recall uses SearchWithoutRerank, so an ordinary-search promotion
+	// cannot displace the third valid hit before the hook's existing floor.
+	// Assert both the unchanged constants and a full 3-hit passing page; one
+	// fewer hook result is a failure, not a pass.
 	if promptMemoryMinScore != 0.10 {
 		t.Fatalf("prompt hook score floor changed: %v want 0.10", promptMemoryMinScore)
 	}
+	if promptMemoryMaxHits != 3 {
+		t.Fatalf("prompt hook max hits changed: %d want 3", promptMemoryMaxHits)
+	}
 	hits := []memory.SearchResult{
-		{Observation: memory.Observation{ID: "promoted-low"}, Score: promptMemoryMinScore - 0.01},
 		{Observation: memory.Observation{ID: "pass-a"}, Score: promptMemoryMinScore + 0.2},
 		{Observation: memory.Observation{ID: "pass-b"}, Score: promptMemoryMinScore + 0.1},
+		{Observation: memory.Observation{ID: "pass-c"}, Score: promptMemoryMinScore + 0.05},
 	}
 	var kept []string
 	for _, hit := range hits {
@@ -54,7 +58,19 @@ func TestRerankHookSecondaryScoreFloorUnchanged(t *testing.T) {
 		}
 		kept = append(kept, hit.Observation.ID)
 	}
-	if len(kept) != 2 || kept[0] != "pass-a" || kept[1] != "pass-b" {
-		t.Fatalf("hook score floor behavior changed: %v", kept)
+	if len(kept) != 3 || kept[0] != "pass-a" || kept[1] != "pass-b" || kept[2] != "pass-c" {
+		t.Fatalf("hook kept fewer than the valid 3-hit page: %v", kept)
+	}
+	// A below-floor item still gets filtered out by the unchanged floor.
+	below := append([]memory.SearchResult{{Observation: memory.Observation{ID: "low"}, Score: promptMemoryMinScore - 0.01}}, hits...)
+	kept = kept[:0]
+	for _, hit := range below {
+		if hit.Score < promptMemoryMinScore {
+			continue
+		}
+		kept = append(kept, hit.Observation.ID)
+	}
+	if len(kept) != 3 || kept[0] != "pass-a" || kept[1] != "pass-b" || kept[2] != "pass-c" {
+		t.Fatalf("hook secondary floor behavior changed: %v", kept)
 	}
 }

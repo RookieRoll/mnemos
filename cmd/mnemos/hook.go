@@ -46,6 +46,45 @@ func legacyLifecycle(d *deps) *continuityflow.Service {
 	return continuityflow.New(continuityflow.Config{LegacySessions: d.sess})
 }
 
+func (d *deps) injectionStore() injection.Store {
+	if d == nil {
+		return nil
+	}
+	if d.injections != nil {
+		return d.injections
+	}
+	if d.db == nil {
+		return nil
+	}
+	return d.db.Injections()
+}
+
+func (d *deps) cueStore() memory.CueStore {
+	if d == nil {
+		return nil
+	}
+	if d.cues != nil {
+		return d.cues
+	}
+	if d.db == nil {
+		return nil
+	}
+	return d.db.Cues()
+}
+
+func (d *deps) deliveryStore() delivery.Store {
+	if d == nil {
+		return nil
+	}
+	if d.deliveries != nil {
+		return d.deliveries
+	}
+	if d.db == nil {
+		return nil
+	}
+	return d.db.Deliveries()
+}
+
 // resolveHookSession keeps the two payload ID contracts distinct. Claude sends
 // its host conversation ID; neutral consumers send the Mnemos ID prewarm returned.
 // An explicit neutral ID must never fall back to another terminal's session.
@@ -504,7 +543,9 @@ func collectPromptMemoryAt(ctx context.Context, d *deps, prompt, agentID, projec
 	// PreferProject, not Project: a hard filter would drop project-less
 	// global conventions. Soft affinity downranks other projects' memories
 	// so they only surface when strongly on-topic.
-	hits, err := d.mem.Search(ctx, memory.SearchInput{
+	// Hook recall must not let lexical rerank push a below-floor exact-title
+	// match into the small page and displace a valid memory before filtering.
+	hits, err := d.mem.SearchWithoutRerank(ctx, memory.SearchInput{
 		Query:         prompt,
 		PreferProject: project,
 		Limit:         promptMemoryMaxHits,
@@ -521,7 +562,7 @@ func collectPromptMemoryAt(ctx context.Context, d *deps, prompt, agentID, projec
 	// last window. Without this the same three memories ride along on every
 	// single prompt for as long as the topic holds — 6879 prompt_hook
 	// injections drew on 61 distinct memories before this existed.
-	injStore := d.db.Injections()
+	injStore := d.injectionStore()
 	suppressed := injection.Suppressed(ctx, injStore, injection.KindObservation, project, now)
 
 	kept := hits[:0]
@@ -936,6 +977,21 @@ func collectPreToolMemory(ctx context.Context, in hookInput, neutral ...bool) pr
 	if path == "" && command == "" {
 		return preToolMemory{}
 	}
+	d, err := loadDeps(ctx)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "mnemos hook pre-tool:", err)
+		return preToolMemory{}
+	}
+	defer d.close()
+	return collectPreToolMemoryWithDeps(ctx, d, in, neutral...)
+}
+
+func collectPreToolMemoryWithDeps(ctx context.Context, d *deps, in hookInput, neutral ...bool) preToolMemory {
+	path := filePathFromToolInput(in.ToolInput)
+	command, _ := in.ToolInput["command"].(string)
+	if path == "" && command == "" || d == nil {
+		return preToolMemory{}
+	}
 	root := in.CWD
 	if root == "" {
 		root, _ = os.Getwd()
@@ -944,13 +1000,6 @@ func collectPreToolMemory(ctx context.Context, in hookInput, neutral ...bool) pr
 	if query == "" {
 		query = strings.TrimSpace(command)
 	}
-
-	d, err := loadDeps(ctx)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "mnemos hook pre-tool:", err)
-		return preToolMemory{}
-	}
-	defer d.close()
 
 	managed := access.Bound(ctx)
 	if !managed {
@@ -1003,7 +1052,7 @@ func collectPreToolMemory(ctx context.Context, in hookInput, neutral ...bool) pr
 	var hits []memory.SearchResult
 	cueIDs := make(map[string]struct{})
 	cuePath := relativeCuePath(path, root)
-	matched, cueErr := memory.NewCueService(memory.CueConfig{Store: d.db.Cues()}).Match(ctx, memory.CueMatchInput{
+	matched, cueErr := memory.NewCueService(memory.CueConfig{Store: d.cueStore()}).Match(ctx, memory.CueMatchInput{
 		AgentID: agentID,
 		Project: proj,
 		Command: command,
@@ -1020,7 +1069,9 @@ func collectPreToolMemory(ctx context.Context, in hookInput, neutral ...bool) pr
 		}
 	}
 	if query != "" {
-		searched, err := d.mem.Search(ctx, memory.SearchInput{
+		// Same single-call rerank bypass as the prompt hook: keep the original
+		// recall page so a below-floor exact title cannot displace a valid hit.
+		searched, err := d.mem.SearchWithoutRerank(ctx, memory.SearchInput{
 			Query:   query,
 			Project: proj,
 			Limit:   preToolMemoryMaxHits * 2,
@@ -1033,7 +1084,7 @@ func collectPreToolMemory(ctx context.Context, in hookInput, neutral ...bool) pr
 		}
 	}
 
-	injStore := d.db.Injections()
+	injStore := d.injectionStore()
 	suppressed := injection.Suppressed(ctx, injStore, injection.KindObservation, proj, time.Now())
 	seenHits := make(map[string]struct{})
 	result := preToolMemory{Path: path, CandidateIDs: candidates}
@@ -1075,7 +1126,7 @@ func collectPreToolMemory(ctx context.Context, in hookInput, neutral ...bool) pr
 	if command != "" {
 		inputKind, inputText = "command", command
 	}
-	_ = delivery.NewRecorder(d.db.Deliveries(), nil).Record(ctx, delivery.Decision{
+	_ = delivery.NewRecorder(d.deliveryStore(), nil).Record(ctx, delivery.Decision{
 		Channel:      string(injection.ChannelPreTool),
 		SessionID:    sessID,
 		AgentID:      agentID,

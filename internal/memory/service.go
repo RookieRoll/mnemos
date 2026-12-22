@@ -823,6 +823,16 @@ func (s *Service) Search(ctx context.Context, in SearchInput) ([]SearchResult, e
 	return out.Results, err
 }
 
+// SearchWithoutRerank is the single-call internal hook path: it runs the same
+// recall, gating, graph/conflict, visibility and utility pipeline as Search,
+// but skips the optional 2C lexical rerank for this call only. It does not
+// mutate shared service state, change recall limits/query counts, or expose a
+// new external transport parameter.
+func (s *Service) SearchWithoutRerank(ctx context.Context, in SearchInput) ([]SearchResult, error) {
+	out, err := s.searchOutcome(ctx, in, false)
+	return out.Results, err
+}
+
 // SearchWithMode is Search plus the retrieval mode that actually ran for
 // this query. It keeps the legacy three-value surface while SearchOutcome
 // exposes the optional low-confidence abstention reason.
@@ -848,6 +858,10 @@ func (s *Service) SearchWithMode(ctx context.Context, in SearchInput) ([]SearchR
 // to ScoreCeiling; hits with zero relevance are dropped, keeping the bound
 // (0, ScoreCeiling] honest.
 func (s *Service) SearchOutcome(ctx context.Context, in SearchInput) (SearchOutcome, error) {
+	return s.searchOutcome(ctx, in, true)
+}
+
+func (s *Service) searchOutcome(ctx context.Context, in SearchInput, allowRerank bool) (SearchOutcome, error) {
 	ctx = WithVerificationPolicy(ctx, s.verification)
 	ctx = s.ReadContext(ctx)
 	scope, err := ParseScope(string(in.Scope))
@@ -1137,8 +1151,9 @@ func (s *Service) SearchOutcome(ctx context.Context, in SearchInput) (SearchOutc
 	}
 	// 2C lexical rerank: after the final visibility recheck and utility, before
 	// truncation. It reorders only the first min(10,len(kept)) entries in place,
-	// preserving every score/factor/ID set and never adding store reads.
-	if s.rerankEnabledFlag {
+	// preserving every score/factor/ID set and never adding store reads. The
+	// hook-only SearchWithoutRerank path passes allowRerank=false for this call.
+	if allowRerank && s.rerankEnabledFlag {
 		rerankKeptInPlace(in.Query, kept)
 	}
 	if len(kept) > limit {

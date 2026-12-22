@@ -1,11 +1,12 @@
 {
-  "version": "2c-eval-v1",
-  "description": "Synthetic labelled rerank corpus for SQLite/PostgreSQL 2C switch comparison. Positive queries have an exact-title target whose body is long filler and a distractor with repeated query terms. No-answer query must stay empty. The hybrid latency evaluation additionally stores an explicitly synthetic fixed 4D vector [1,0,0,0] under model rerank-2c-synthetic-v1; all vectors and labels are test fixtures, not production relevance data.",
+  "version": "2c-eval-v2",
+  "description": "Synthetic labelled rerank quality corpus for SQLite/PostgreSQL 2C switch comparison. Covers exact, non-exact, term-coverage, term-distance, long-content, negative/raw-quarantine, and hybrid-vector samples. The hybrid subset uses distinguishable fixed 4D synthetic vectors under model rerank-2c-synthetic-quality-v1; all vectors, labels, and documents are deterministic test fixtures only, not production relevance data. The separate latency evaluation overrides document vectors with an explicitly synthetic fixed vector.",
+  "embedding_model": "rerank-2c-synthetic-quality-v1",
   "documents": [
     {
       "id": "doc-wal-target",
       "title": "sqlite wal checkpoint",
-      "content": "背景资料记录数据库运行流程与排障步骤 背景资料记录数据库运行流程与排障步骤 背景资料记录数据库运行流程与排障步骤 背景资料记录数据库运行流程与排障步骤 背景资料记录数据库运行流程与排障步骤 背景资料记录数据库运行流程与排障步骤",
+      "content": "背景资料记录数据库运行流程与排障步骤 背景资料记录数据库运行流程与排障步骤 背景资料记录数据库运行流程与排障步骤 背景资料记录数据库运行流程与排障步骤 背景资料记录数据库运行流程与排障步骤 背景资料记录数据库运行流程与排障步骤 背景资料记录数据库运行流程与排障步骤",
       "type": "pattern",
       "importance": 8
     },
@@ -19,7 +20,7 @@
     {
       "id": "doc-pg-target",
       "title": "postgres index migration",
-      "content": "运行手册记录发布验证和回滚步骤 运行手册记录发布验证和回滚步骤 运行手册记录发布验证和回滚步骤 运行手册记录发布验证和回滚步骤 运行手册记录发布验证和回滚步骤 运行手册记录发布验证和回滚步骤",
+      "content": "运行手册记录发布验证和回滚步骤 运行手册记录发布验证和回滚步骤 运行手册记录发布验证和回滚步骤 运行手册记录发布验证和回滚步骤 运行手册记录发布验证和回滚步骤 运行手册记录发布验证和回滚步骤 运行手册记录发布验证和回滚步骤",
       "type": "pattern",
       "importance": 8
     },
@@ -57,13 +58,240 @@
       "content": "用户配置 api_key 用户配置 api_key 用户配置 api_key 用户配置 api_key 用户配置 api_key 用户配置 api_key 用户配置 api_key 用户配置 api_key 用户配置 api_key 用户配置 api_key 用户配置 api_key 用户配置 api_key",
       "type": "pattern",
       "importance": 8
+    },
+    {
+      "id": "doc-ne-target",
+      "title": "snapshot rollback procedure handbook",
+      "content": "release guide for restoring databases with snapshot rollback procedure",
+      "type": "pattern",
+      "importance": 1
+    },
+    {
+      "id": "doc-ne-distractor",
+      "title": "snapshot rollback handbook",
+      "content": "snapshot rollback snapshot rollback snapshot rollback snapshot rollback snapshot rollback snapshot rollback snapshot rollback snapshot rollback snapshot rollback snapshot rollback snapshot rollback snapshot rollback",
+      "type": "pattern",
+      "importance": 10
+    },
+    {
+      "id": "doc-cov-target",
+      "title": "cache invalidation runbook",
+      "content": "rollback restores cache immediately after invalidation",
+      "type": "pattern",
+      "importance": 1
+    },
+    {
+      "id": "doc-cov-distractor",
+      "title": "cache invalidation notes",
+      "content": "cache invalidation cache invalidation cache invalidation cache invalidation cache invalidation cache invalidation cache invalidation cache invalidation cache invalidation cache invalidation cache invalidation cache invalidation",
+      "type": "pattern",
+      "importance": 10
+    },
+    {
+      "id": "doc-dist-target",
+      "title": "alpha beta gamma guide",
+      "content": "filler body only",
+      "type": "pattern",
+      "importance": 1
+    },
+    {
+      "id": "doc-dist-distractor",
+      "title": "alpha one two three four five beta six seven eight nine gamma",
+      "content": "alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha",
+      "type": "pattern",
+      "importance": 10
+    },
+    {
+      "id": "doc-long-target",
+      "title": "long document performance 2c handbook",
+      "content": "long document performance 2c benchmark context background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan background filler text for bounded content scan",
+      "type": "pattern",
+      "importance": 1
+    },
+    {
+      "id": "doc-long-distractor",
+      "title": "long document performance notes",
+      "content": "long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance long document performance",
+      "type": "pattern",
+      "importance": 10
+    },
+    {
+      "id": "doc-hybrid-target-1",
+      "title": "vector wal target",
+      "content": "release summary for vector wal target",
+      "type": "pattern",
+      "importance": 1,
+      "embedding": [
+        1,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "id": "doc-hybrid-distractor-1",
+      "title": "vector wal target notes",
+      "content": "vector wal target vector wal target vector wal target vector wal target vector wal target vector wal target vector wal target vector wal target vector wal target vector wal target vector wal target vector wal target",
+      "type": "pattern",
+      "importance": 10,
+      "embedding": [
+        0,
+        1,
+        0,
+        0
+      ]
+    },
+    {
+      "id": "doc-hybrid-target-2",
+      "title": "semantic index plan",
+      "content": "release summary for semantic index plan",
+      "type": "pattern",
+      "importance": 1,
+      "embedding": [
+        0,
+        0,
+        1,
+        0
+      ]
+    },
+    {
+      "id": "doc-hybrid-distractor-2",
+      "title": "semantic index plan notes",
+      "content": "semantic index plan semantic index plan semantic index plan semantic index plan semantic index plan semantic index plan semantic index plan semantic index plan semantic index plan semantic index plan semantic index plan semantic index plan",
+      "type": "pattern",
+      "importance": 10,
+      "embedding": [
+        0,
+        0,
+        0,
+        1
+      ]
+    },
+    {
+      "id": "doc-neg-raw",
+      "title": "discarded raw exact title",
+      "content": "raw quarantine must stay hidden",
+      "type": "pattern",
+      "importance": 10,
+      "trust_tier": "raw"
     }
   ],
   "queries": [
-    {"id": "q-wal", "query": "sqlite wal checkpoint", "relevant": ["doc-wal-target"], "no_answer": false},
-    {"id": "q-pg", "query": "postgres index migration", "relevant": ["doc-pg-target"], "no_answer": false},
-    {"id": "q-mem", "query": "scope revocation check", "relevant": ["doc-mem-target"], "no_answer": false},
-    {"id": "q-zh", "query": "用户配置 api_key", "relevant": ["doc-zh-target"], "no_answer": false},
-    {"id": "q-none", "query": "qzxv_no_such_term_2c", "relevant": [], "no_answer": true}
+    {
+      "id": "q-wal",
+      "query": "sqlite wal checkpoint",
+      "relevant": [
+        "doc-wal-target"
+      ],
+      "no_answer": false,
+      "kind": "exact"
+    },
+    {
+      "id": "q-pg",
+      "query": "postgres index migration",
+      "relevant": [
+        "doc-pg-target"
+      ],
+      "no_answer": false,
+      "kind": "exact"
+    },
+    {
+      "id": "q-mem",
+      "query": "scope revocation check",
+      "relevant": [
+        "doc-mem-target"
+      ],
+      "no_answer": false,
+      "kind": "exact"
+    },
+    {
+      "id": "q-zh",
+      "query": "用户配置 api_key",
+      "relevant": [
+        "doc-zh-target"
+      ],
+      "no_answer": false,
+      "kind": "exact"
+    },
+    {
+      "id": "q-none",
+      "query": "qzxv_no_such_term_2c",
+      "relevant": [],
+      "no_answer": true,
+      "kind": "negative"
+    },
+    {
+      "id": "q-nonexact",
+      "query": "snapshot rollback procedure",
+      "relevant": [
+        "doc-ne-target"
+      ],
+      "no_answer": false,
+      "kind": "nonexact"
+    },
+    {
+      "id": "q-coverage",
+      "query": "cache invalidation rollback",
+      "relevant": [
+        "doc-cov-target"
+      ],
+      "no_answer": false,
+      "kind": "coverage"
+    },
+    {
+      "id": "q-distance",
+      "query": "alpha beta gamma",
+      "relevant": [
+        "doc-dist-target"
+      ],
+      "no_answer": false,
+      "kind": "distance"
+    },
+    {
+      "id": "q-long",
+      "query": "long document performance 2c",
+      "relevant": [
+        "doc-long-target"
+      ],
+      "no_answer": false,
+      "kind": "long"
+    },
+    {
+      "id": "q-hybrid-1",
+      "query": "vector wal target",
+      "relevant": [
+        "doc-hybrid-target-1"
+      ],
+      "no_answer": false,
+      "kind": "hybrid",
+      "embedding": [
+        0,
+        1,
+        0,
+        0
+      ]
+    },
+    {
+      "id": "q-hybrid-2",
+      "query": "semantic index plan",
+      "relevant": [
+        "doc-hybrid-target-2"
+      ],
+      "no_answer": false,
+      "kind": "hybrid",
+      "embedding": [
+        0,
+        0,
+        0,
+        1
+      ]
+    },
+    {
+      "id": "q-neg-raw",
+      "query": "discarded raw exact title",
+      "relevant": [],
+      "no_answer": true,
+      "kind": "negative"
+    }
   ]
 }

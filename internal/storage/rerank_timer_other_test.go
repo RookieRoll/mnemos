@@ -25,3 +25,7 @@ func newRerankTestClock(t *testing.T) rerankTestClock {
 		return int64(time.Since(start))
 	}}
 }
+
+func readRerankProcessCPU() (userNs, kernelNs int64, ok bool) {
+	return 0, 0, false
+}

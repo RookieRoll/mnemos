@@ -678,28 +678,104 @@ func TestRerank2CSmallLimitHookSecondaryScoreFilterRisk(t *testing.T) {
 		rrResult("h3", "other", "body", 18),
 		rrResult("low", query, "body", 0.5), // base score below the hook's 0.10 floor
 	}
-	off := rrSearchOutcome(t, rrService(newRerankFakeStore(results...), false), query, 3, "")
-	on := rrSearchOutcome(t, rrService(newRerankFakeStore(results...), true), query, 3, "")
+	offStore := newRerankFakeStore(results...)
+	onStore := newRerankFakeStore(results...)
+	offSvc := rrService(offStore, false)
+	onSvc := rrService(onStore, true)
+	off := rrSearchOutcome(t, offSvc, query, 3, "")
 	if got := rrIDs(off.Results); !reflect.DeepEqual(got, []string{"h1", "h2", "h3"}) {
 		t.Fatalf("off small page=%v", got)
 	}
-	if on.Results[0].Observation.ID != "low" {
-		t.Fatalf("small limit did not allow rerank promotion: %v", rrIDs(on.Results))
+
+	// Ordinary search still reranks on the final page (J1): the low-score exact
+	// item is promoted and h3 falls off the Limit=3 page.
+	ordinary, err := onSvc.Search(context.Background(), SearchInput{Query: query, AgentID: "bot-a", Project: "proj", Limit: 3})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if on.Results[0].Score >= hookPromptMemoryMinScore {
-		t.Fatalf("fixture expects promoted low base score, got %v", on.Results[0].Score)
+	if got := rrIDs(ordinary); !reflect.DeepEqual(got, []string{"low", "h1", "h2"}) {
+		t.Fatalf("ordinary small page=%v", got)
 	}
-	// The prompt hook still applies its existing score floor unchanged; the
-	// reranker does not lower or bypass it.
-	var hookKept []string
-	for _, r := range on.Results {
-		if r.Score < hookPromptMemoryMinScore {
-			continue
+	if ordinary[0].Score >= hookPromptMemoryMinScore {
+		t.Fatalf("fixture expects promoted low base score, got %v", ordinary[0].Score)
+	}
+
+	// The real hook path uses the single-call no-rerank entry: its page is
+	// identical to the disabled service and keeps all three valid hits after
+	// applying the unchanged hook floor. Returning one fewer is a failure.
+	hookOff, err := offSvc.SearchWithoutRerank(context.Background(), SearchInput{Query: query, AgentID: "bot-a", Project: "proj", Limit: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hookOn, err := onSvc.SearchWithoutRerank(context.Background(), SearchInput{Query: query, AgentID: "bot-a", Project: "proj", Limit: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rrIDs(hookOff); !reflect.DeepEqual(got, []string{"h1", "h2", "h3"}) {
+		t.Fatalf("hook off page=%v", got)
+	}
+	if got := rrIDs(hookOn); !reflect.DeepEqual(got, []string{"h1", "h2", "h3"}) {
+		t.Fatalf("hook on page=%v (one fewer is a failure)", got)
+	}
+	var hookKeptOff, hookKeptOn []string
+	for _, r := range hookOff {
+		if r.Score >= hookPromptMemoryMinScore {
+			hookKeptOff = append(hookKeptOff, r.Observation.ID)
 		}
-		hookKept = append(hookKept, r.Observation.ID)
 	}
-	if !reflect.DeepEqual(hookKept, []string{"h1", "h2"}) {
-		t.Fatalf("hook secondary floor behavior changed: kept=%v", hookKept)
+	for _, r := range hookOn {
+		if r.Score >= hookPromptMemoryMinScore {
+			hookKeptOn = append(hookKeptOn, r.Observation.ID)
+		}
+	}
+	if !reflect.DeepEqual(hookKeptOff, []string{"h1", "h2", "h3"}) || !reflect.DeepEqual(hookKeptOn, hookKeptOff) {
+		t.Fatalf("hook effective IDs not stable: off=%v on=%v", hookKeptOff, hookKeptOn)
+	}
+	if !reflect.DeepEqual(offStore.snapshotCounts(), onStore.snapshotCounts()) {
+		t.Fatalf("hook no-rerank call counts changed: off=%v on=%v", offStore.snapshotCounts(), onStore.snapshotCounts())
+	}
+	// Searching through the public ordinary path again still reranks: the
+	// hook override is per-call and leaves the shared service switch intact.
+	onceMore := rrSearchOutcome(t, onSvc, query, 3, "")
+	if got := rrIDs(onceMore.Results); !reflect.DeepEqual(got, []string{"low", "h1", "h2"}) {
+		t.Fatalf("service rerank state changed after hook call: %v", got)
+	}
+}
+
+func TestRerank2CSearchWithoutRerankIsSingleCallOverride(t *testing.T) {
+	query := "low exact title"
+	base := []SearchResult{
+		rrResult("a", "other", "body", 20),
+		rrResult("b", "other", "body", 19),
+		rrResult("low", query, "body", 0.5),
+	}
+	offStore := newRerankFakeStore(base...)
+	onStore := newRerankFakeStore(base...)
+	offSvc := rrService(offStore, false)
+	onSvc := rrService(onStore, true)
+	ctx := context.Background()
+	in := SearchInput{Query: query, AgentID: "bot-a", Project: "proj", Limit: 3}
+
+	noRerankOff, err := offSvc.SearchWithoutRerank(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noRerankOn, err := onSvc.SearchWithoutRerank(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(rrIDs(noRerankOff), []string{"a", "b", "low"}) || !reflect.DeepEqual(rrIDs(noRerankOn), rrIDs(noRerankOff)) {
+		t.Fatalf("no-rerank mismatch: off=%v on=%v", rrIDs(noRerankOff), rrIDs(noRerankOn))
+	}
+	if !reflect.DeepEqual(offStore.snapshotCounts(), onStore.snapshotCounts()) {
+		t.Fatalf("no-rerank added store calls: off=%v on=%v", offStore.snapshotCounts(), onStore.snapshotCounts())
+	}
+	normal, err := onSvc.Search(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rrIDs(normal); !reflect.DeepEqual(got, []string{"low", "a", "b"}) {
+		t.Fatalf("normal search after no-rerank=%v", got)
 	}
 }
 

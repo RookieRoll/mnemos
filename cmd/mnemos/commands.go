@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/polyxmedia/mnemos/internal/config"
+	"github.com/polyxmedia/mnemos/internal/delivery"
 	"github.com/polyxmedia/mnemos/internal/injection"
 	"github.com/polyxmedia/mnemos/internal/installer"
 	"github.com/polyxmedia/mnemos/internal/memory"
@@ -31,9 +32,17 @@ type deps struct {
 	rum      *rumination.Service
 	embedder memory.Embedder
 	cfg      config.Config
+	// Optional hook/test overrides; nil falls back to db.
+	injections injection.Store
+	cues       memory.CueStore
+	deliveries delivery.Store
 }
 
-func (d *deps) close() { _ = d.db.Close() }
+func (d *deps) close() {
+	if d != nil && d.db != nil {
+		_ = d.db.Close()
+	}
+}
 
 func loadDeps(ctx context.Context) (*deps, error) {
 	cfg, err := loadOperationConfig(ctx)
