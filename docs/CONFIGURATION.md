@@ -23,6 +23,7 @@ hybrid_alpha = 0.5
 near_dup_window = "24h"
 low_confidence_threshold = 0.0
 utility_enabled = false
+rerank_enabled = false
 
 [retrieval]
 mode = "push"
@@ -162,6 +163,7 @@ Omitting a field uses the default shown above. Boolean `false`, empty strings an
 | `search.near_dup_window` | `24h` | 近重复合并窗口，非负 Go duration；`0s` 关闭近重复合并，精确内容去重保留。所有 CLI、MCP 和 HTTP 保存路径使用同一配置。 |
 | `search.low_confidence_threshold` | `0` | 低置信度拒答门槛（composite score）；`0` 关闭并保持旧行为。启用后先在主命中/图扩展种子前过滤，再在图扩展与矛盾降分后的最终评分再次过滤；最终无命中达到门槛时 search 返回空 `results` 并附 `low_confidence_reason`（`below_threshold` 或 `no_results`）。 `hybrid_alpha=0` 表示纯向量模式（三路校准需显式构造参数）。 |
 | `search.utility_enabled` | `false` | 实验性有用度倍率开关；默认关闭并保持旧排序且不读取有用度数据。开启后仅对已通过低置信门槛的结果应用 `[0.95,1.05]` 的受限倍率并在结果中给出 `utility_factor`，仅作同等相关性微调；低于门槛的记录不会因倍率重新过线，首版仅当前调用者本人 `agent_id`+`project` 的反馈参与计算（数据库侧按作者/项目/候选 ID 过滤），共享记录恒为中性 `1.0`，共享读取不写回任何访问/统计。首阶段用离线校准报告评估，详见 `internal/memory/utility_calibration_test.go` 的复现夹具。 |
+| `search.rerank_enabled` | `false` | 2C 进程内词法精排开关；默认关闭且关闭路径无额外分配。开启后仅对 `SearchOutcome` 最终显式可见性复核与 utility 之后、最终截断之前的前 `min(10,len(kept))` 条稳定重排，第 11 条起不动，同分保序；冲突项固定在原位且不可跨越。只读取 `Observation.Title` 与 `Observation.Content`（不匹配 `Snippet` 或冲突警告），标题精确命中优先、其次词覆盖与词距；评分字段、模式、警告与截断前 ID 集合不变，小 `limit` 允许页成员随重排变化。查询超过 128 Unicode 码点或 8 个去重词则跳过；每条标题先限 128、正文先限 1024 码点再规范化，截断标题不判完整命中；异常、超预算或超限回退原序，不新增模型、依赖、SQL、表索引、读库次数或网络调用。需以双库开关对照的性能与质量结果决定是否启用；收益不稳定时保持关闭。 |
 | `server.http_addr` | `:8080` | HTTP 服务监听地址；仅 HTTP 模式使用。 |
 | `server.api_key` | 空 | HTTP API bearer key；为空时不启用 key 校验。按密钥管理，不要提交到仓库。 |
 | `mcp.profile` | `core` | 启动时固定工具面：`core` 只注册九个常用任务工具；`maintenance` 恢复完整既有 MCP 工具集合。未知值在启动前拒绝。默认值改变是 0.17.0 的 MCP 工具面破坏性变更；需要高级工具的宿主须显式设为 `maintenance` 并重启。 |

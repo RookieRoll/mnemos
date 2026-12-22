@@ -140,7 +140,7 @@ corpus to retune. Each result carries its breakdown (`Relevance`,
 `PolicyFactor`, raw `BM25`) so "why did this pass the gate" is answerable
 per hit.
 
-`Save` returns a `SaveResult` indicating fresh insert vs dedup. Search pulls `limit × 3` raw hits per source, re-ranks, truncates to `limit`. Default filters to live-now; `IncludeStale` and `AsOf` opt into historical queries.
+`Save` returns a `SaveResult` indicating fresh insert vs dedup. Search pulls `limit × 3` raw hits per source, re-ranks, truncates to `limit`. Default filters to live-now; `IncludeStale` and `AsOf` opt into historical queries. Optional 2C lexical reranking (`[search].rerank_enabled`, default false) is the last in-process ordering step inside `SearchOutcome`: after the explicit visibility recheck and utility pass, before final truncation, it stably reorders only the first `min(10,len(kept))` entries using `Observation.Title`/`Content` only (exact title, bounded term coverage and rune distance), keeps contradicted entries fixed as barriers, and preserves all score/factor fields, warnings, mode, and the pre-truncation ID set. Query (128 runes / 8 unique terms) and per-item text caps (title 128 / content 1024 runes before normalization) fail open to the original order on error or budget exhaustion; it performs no store reads or network/model calls.
 
 CLI and server paths share a small memory configuration factory: complete default
 rank/hybrid parameters are initialized, then configured decay and alpha override

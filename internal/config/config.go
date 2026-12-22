@@ -69,6 +69,10 @@ type SearchConfig struct {
 	// UtilityEnabled opts into the experimental bounded utility multiplier
 	// on same-relevance search hits. False keeps legacy ranking untouched.
 	UtilityEnabled bool `toml:"utility_enabled"`
+	// RerankEnabled opts into the in-process lexical reranker for the final
+	// authorized result window. False (default) keeps legacy ordering and
+	// adds no extra allocations to SearchOutcome.
+	RerankEnabled bool `toml:"rerank_enabled"`
 }
 
 // RetrievalConfig selects the automatic memory delivery mode.

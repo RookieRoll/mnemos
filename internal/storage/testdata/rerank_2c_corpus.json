@@ -1,0 +1,69 @@
+{
+  "version": "2c-eval-v1",
+  "description": "Synthetic labelled rerank corpus for SQLite/PostgreSQL 2C switch comparison. Positive queries have an exact-title target whose body is long filler and a distractor with repeated query terms. No-answer query must stay empty. Prepared for later dual-backend acceptance; not production relevance data.",
+  "documents": [
+    {
+      "id": "doc-wal-target",
+      "title": "sqlite wal checkpoint",
+      "content": "背景资料记录数据库运行流程与排障步骤 背景资料记录数据库运行流程与排障步骤 背景资料记录数据库运行流程与排障步骤 背景资料记录数据库运行流程与排障步骤 背景资料记录数据库运行流程与排障步骤 背景资料记录数据库运行流程与排障步骤",
+      "type": "pattern",
+      "importance": 8
+    },
+    {
+      "id": "doc-wal-distractor",
+      "title": "sqlite wal checkpoint notes",
+      "content": "sqlite wal checkpoint sqlite wal checkpoint sqlite wal checkpoint sqlite wal checkpoint sqlite wal checkpoint sqlite wal checkpoint sqlite wal checkpoint sqlite wal checkpoint sqlite wal checkpoint sqlite wal checkpoint sqlite wal checkpoint sqlite wal checkpoint",
+      "type": "pattern",
+      "importance": 8
+    },
+    {
+      "id": "doc-pg-target",
+      "title": "postgres index migration",
+      "content": "运行手册记录发布验证和回滚步骤 运行手册记录发布验证和回滚步骤 运行手册记录发布验证和回滚步骤 运行手册记录发布验证和回滚步骤 运行手册记录发布验证和回滚步骤 运行手册记录发布验证和回滚步骤",
+      "type": "pattern",
+      "importance": 8
+    },
+    {
+      "id": "doc-pg-distractor",
+      "title": "postgres index migration guide",
+      "content": "postgres index migration postgres index migration postgres index migration postgres index migration postgres index migration postgres index migration postgres index migration postgres index migration postgres index migration postgres index migration postgres index migration postgres index migration",
+      "type": "pattern",
+      "importance": 8
+    },
+    {
+      "id": "doc-mem-target",
+      "title": "scope revocation check",
+      "content": "项目记录列出设计边界和验收证据 项目记录列出设计边界和验收证据 项目记录列出设计边界和验收证据 项目记录列出设计边界和验收证据 项目记录列出设计边界和验收证据 项目记录列出设计边界和验收证据",
+      "type": "pattern",
+      "importance": 8
+    },
+    {
+      "id": "doc-mem-distractor",
+      "title": "scope revocation check notes",
+      "content": "scope revocation check scope revocation check scope revocation check scope revocation check scope revocation check scope revocation check scope revocation check scope revocation check scope revocation check scope revocation check scope revocation check scope revocation check",
+      "type": "pattern",
+      "importance": 8
+    },
+    {
+      "id": "doc-zh-target",
+      "title": "用户配置 api_key",
+      "content": "说明文档记录日常配置约定和操作步骤 说明文档记录日常配置约定和操作步骤 说明文档记录日常配置约定和操作步骤 说明文档记录日常配置约定和操作步骤 说明文档记录日常配置约定和操作步骤 说明文档记录日常配置约定和操作步骤",
+      "type": "pattern",
+      "importance": 8
+    },
+    {
+      "id": "doc-zh-distractor",
+      "title": "用户配置 api_key 说明",
+      "content": "用户配置 api_key 用户配置 api_key 用户配置 api_key 用户配置 api_key 用户配置 api_key 用户配置 api_key 用户配置 api_key 用户配置 api_key 用户配置 api_key 用户配置 api_key 用户配置 api_key 用户配置 api_key",
+      "type": "pattern",
+      "importance": 8
+    }
+  ],
+  "queries": [
+    {"id": "q-wal", "query": "sqlite wal checkpoint", "relevant": ["doc-wal-target"], "no_answer": false},
+    {"id": "q-pg", "query": "postgres index migration", "relevant": ["doc-pg-target"], "no_answer": false},
+    {"id": "q-mem", "query": "scope revocation check", "relevant": ["doc-mem-target"], "no_answer": false},
+    {"id": "q-zh", "query": "用户配置 api_key", "relevant": ["doc-zh-target"], "no_answer": false},
+    {"id": "q-none", "query": "qzxv_no_such_term_2c", "relevant": [], "no_answer": true}
+  ]
+}

@@ -202,3 +202,20 @@ func TestLoadResolvesRelativePathsFromConfigDirectory(t *testing.T) {
 		}
 	}
 }
+
+func TestRerankEnabledDefaultOffAndLoadsOverride(t *testing.T) {
+	if config.Default().Search.RerankEnabled {
+		t.Fatal("search.rerank_enabled must default to false")
+	}
+	path := filepath.Join(t.TempDir(), "rerank.toml")
+	if err := os.WriteFile(path, []byte("[search]\nrerank_enabled = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Search.RerankEnabled {
+		t.Fatal("search.rerank_enabled override was not loaded")
+	}
+}

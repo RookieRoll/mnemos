@@ -54,7 +54,8 @@ func memoryServiceConfigWithPolicies(search config.SearchConfig, verification co
 	return memory.Config{Store: store, Embedder: embedder, Injections: recorder, RankParams: rank, Hybrid: hybrid,
 		DefaultLimit: search.DefaultLimit, MaxContextTokens: search.MaxContextTokens, NearDupWindow: nearDupWindow,
 		LowConfidenceThreshold: search.LowConfidenceThreshold, UtilityEnabled: search.UtilityEnabled,
-		Verification: memoryVerificationConfig(verification), GlobalPublication: memoryPublicationConfig(publication),
+		RerankEnabled: search.RerankEnabled,
+		Verification:  memoryVerificationConfig(verification), GlobalPublication: memoryPublicationConfig(publication),
 		ScopeCapabilities: scopeCaps}
 }
 

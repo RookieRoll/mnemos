@@ -61,6 +61,9 @@ type Service struct {
 	// utilityEnabledFlag gates the experimental bounded utility multiplier.
 	// False (default) keeps legacy ranking untouched.
 	utilityEnabledFlag bool
+	// rerankEnabledFlag gates the bounded in-process lexical reranker on the
+	// final authorized result window. False (default) keeps legacy order.
+	rerankEnabledFlag bool
 	// verification holds the project reviewer allowlist and strict sharing gate.
 	verification VerificationConfig
 	// publication holds the independent global-publication approver policy.
@@ -101,6 +104,9 @@ type Config struct {
 	// UtilityEnabled turns on the experimental bounded utility multiplier.
 	// False (default) preserves legacy ranking and skips utility reads.
 	UtilityEnabled bool
+	// RerankEnabled turns on the bounded in-process lexical reranker for the
+	// final authorized result window. False (default) preserves legacy order.
+	RerankEnabled bool
 	// Verification configures independent cross-Bot verification and strict
 	// new-sharing gating. Zero value preserves legacy sharing compatibility.
 	Verification VerificationConfig
@@ -147,6 +153,7 @@ func NewService(cfg Config) *Service {
 		nearDupWindow:          resolveNearDupWindow(cfg.NearDupWindow),
 		lowConfidenceThreshold: cfg.LowConfidenceThreshold,
 		utilityEnabledFlag:     cfg.UtilityEnabled,
+		rerankEnabledFlag:      cfg.RerankEnabled,
 		verification:           cfg.Verification,
 		publication:            cfg.GlobalPublication,
 		scopeCaps:              cfg.ScopeCapabilities,
@@ -162,6 +169,10 @@ func (s *Service) HybridEnabled() bool {
 // UtilityEnabled reports whether the experimental bounded utility multiplier
 // is enabled for this service.
 func (s *Service) UtilityEnabled() bool { return s.utilityEnabled() }
+
+// RerankEnabled reports whether the bounded lexical reranker is enabled for
+// this service.
+func (s *Service) RerankEnabled() bool { return s.rerankEnabledFlag }
 
 // HybridAlpha reports the effective keyword weight used by this service
 // (0.0 pure semantic, 1.0 pure keyword, default 0.5).
@@ -1123,6 +1134,12 @@ func (s *Service) SearchOutcome(ctx context.Context, in SearchInput) (SearchOutc
 	// gate and before truncation; threshold decisions above used base scores.
 	if s.utilityEnabled() {
 		kept = s.applyUtility(ctx, in.AgentID, in.Project, kept)
+	}
+	// 2C lexical rerank: after the final visibility recheck and utility, before
+	// truncation. It reorders only the first min(10,len(kept)) entries in place,
+	// preserving every score/factor/ID set and never adding store reads.
+	if s.rerankEnabledFlag {
+		rerankKeptInPlace(in.Query, kept)
 	}
 	if len(kept) > limit {
 		kept = kept[:limit]
