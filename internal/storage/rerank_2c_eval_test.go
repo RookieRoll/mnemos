@@ -305,37 +305,40 @@ func TestRerank2CDualBackendSwitchEvaluation(t *testing.T) {
 }
 
 type rerank2CStoreCounts struct {
-	Search          int64
-	ListEmbeddings  int64
-	Neighbors       int64
-	Contradictors   int64
-	UtilityEvidence int64
+	Search            int64
+	ListEmbeddings    int64
+	Neighbors         int64
+	Contradictors     int64
+	UtilityEvidence   int64
+	VisibilityRecheck int64
 }
 
 func (c rerank2CStoreCounts) total() int64 {
-	return c.Search + c.ListEmbeddings + c.Neighbors + c.Contradictors + c.UtilityEvidence
+	return c.Search + c.ListEmbeddings + c.Neighbors + c.Contradictors + c.UtilityEvidence + c.VisibilityRecheck
 }
 
 func (c rerank2CStoreCounts) String() string {
-	return fmt.Sprintf("search=%d,list_embeddings=%d,neighbors=%d,contradictors=%d,utility=%d,total=%d",
-		c.Search, c.ListEmbeddings, c.Neighbors, c.Contradictors, c.UtilityEvidence, c.total())
+	return fmt.Sprintf("search=%d,list_embeddings=%d,neighbors=%d,contradictors=%d,utility=%d,visibility_recheck=%d,total=%d",
+		c.Search, c.ListEmbeddings, c.Neighbors, c.Contradictors, c.UtilityEvidence, c.VisibilityRecheck, c.total())
 }
 
 type rerank2CStoreCounters struct {
-	search          atomic.Int64
-	listEmbeddings  atomic.Int64
-	neighbors       atomic.Int64
-	contradictors   atomic.Int64
-	utilityEvidence atomic.Int64
+	search            atomic.Int64
+	listEmbeddings    atomic.Int64
+	neighbors         atomic.Int64
+	contradictors     atomic.Int64
+	utilityEvidence   atomic.Int64
+	visibilityRecheck atomic.Int64
 }
 
 func (c *rerank2CStoreCounters) snapshot() rerank2CStoreCounts {
 	return rerank2CStoreCounts{
-		Search:          c.search.Load(),
-		ListEmbeddings:  c.listEmbeddings.Load(),
-		Neighbors:       c.neighbors.Load(),
-		Contradictors:   c.contradictors.Load(),
-		UtilityEvidence: c.utilityEvidence.Load(),
+		Search:            c.search.Load(),
+		ListEmbeddings:    c.listEmbeddings.Load(),
+		Neighbors:         c.neighbors.Load(),
+		Contradictors:     c.contradictors.Load(),
+		UtilityEvidence:   c.utilityEvidence.Load(),
+		VisibilityRecheck: c.visibilityRecheck.Load(),
 	}
 }
 
@@ -345,7 +348,25 @@ func (c *rerank2CStoreCounters) reset() {
 	c.neighbors.Store(0)
 	c.contradictors.Store(0)
 	c.utilityEvidence.Store(0)
+	c.visibilityRecheck.Store(0)
 }
+
+// No raw SQL statement counter exists in storage.DB (it exposes *sql.DB but
+// no query hooks or statement metrics). Counting here is therefore at the
+// memory.Store interface boundary: one Search call may execute multiple SQL
+// statements. The wrapper preserves the real store's optional interfaces so
+// Service takes the same GraphSearchReader/UtilityReader/visibility paths it
+// takes with the unwrapped obsStore.
+var (
+	_ memory.GraphSearchReader         = (*rerank2CCountingStore)(nil)
+	_ memory.UtilityReader             = (*rerank2CCountingStore)(nil)
+	_ memory.ReadVisibilityRechecker   = (*rerank2CCountingStore)(nil)
+	_ memory.ReadVisibilityRecheckerAt = (*rerank2CCountingStore)(nil)
+	_ memory.GraphSearchReader         = (*obsStore)(nil)
+	_ memory.UtilityReader             = (*obsStore)(nil)
+	_ memory.ReadVisibilityRechecker   = (*obsStore)(nil)
+	_ memory.ReadVisibilityRecheckerAt = (*obsStore)(nil)
+)
 
 type rerank2CCountingStore struct {
 	memory.Store
@@ -372,8 +393,24 @@ func (s *rerank2CCountingStore) ListNeighborsFor(ctx context.Context, ids []stri
 	return s.Store.ListNeighborsFor(ctx, ids, perParent)
 }
 
+func (s *rerank2CCountingStore) ListNeighborsForSearch(ctx context.Context, ids []string, in memory.SearchInput, perParent int) ([]memory.Neighbour, error) {
+	s.counters.neighbors.Add(1)
+	if graphStore, ok := s.Store.(memory.GraphSearchReader); ok {
+		return graphStore.ListNeighborsForSearch(ctx, ids, in, perParent)
+	}
+	return s.Store.ListNeighborsFor(ctx, ids, perParent)
+}
+
 func (s *rerank2CCountingStore) ListContradictors(ctx context.Context, ids []string) ([]memory.Contradictor, error) {
 	s.counters.contradictors.Add(1)
+	return s.Store.ListContradictors(ctx, ids)
+}
+
+func (s *rerank2CCountingStore) ListContradictorsForSearch(ctx context.Context, ids []string, in memory.SearchInput) ([]memory.Contradictor, error) {
+	s.counters.contradictors.Add(1)
+	if graphStore, ok := s.Store.(memory.GraphSearchReader); ok {
+		return graphStore.ListContradictorsForSearch(ctx, ids, in)
+	}
 	return s.Store.ListContradictors(ctx, ids)
 }
 
@@ -383,6 +420,29 @@ func (s *rerank2CCountingStore) UtilityEvidence(ctx context.Context, agentID, pr
 		return reader.UtilityEvidence(ctx, agentID, project, ids)
 	}
 	return map[string]memory.UtilityEvidence{}, nil
+}
+
+func (s *rerank2CCountingStore) RecheckReadVisible(ctx context.Context, id string, scope memory.Scope, agentID, project string, includeRaw, includeStale bool, at time.Time) (bool, error) {
+	s.counters.visibilityRecheck.Add(1)
+	if checker, ok := s.Store.(memory.ReadVisibilityRechecker); ok {
+		return checker.RecheckReadVisible(ctx, id, scope, agentID, project, includeRaw, includeStale, at)
+	}
+	return false, fmt.Errorf("rerank eval counting store: visibility recheck unavailable")
+}
+
+func (s *rerank2CCountingStore) RecheckReadVisibleAt(ctx context.Context, id string, scope memory.Scope, agentID, project string, includeRaw, includeStale bool, asOf, now time.Time) (bool, error) {
+	s.counters.visibilityRecheck.Add(1)
+	if checker, ok := s.Store.(memory.ReadVisibilityRecheckerAt); ok {
+		return checker.RecheckReadVisibleAt(ctx, id, scope, agentID, project, includeRaw, includeStale, asOf, now)
+	}
+	if checker, ok := s.Store.(memory.ReadVisibilityRechecker); ok {
+		at := asOf
+		if at.IsZero() {
+			at = now
+		}
+		return checker.RecheckReadVisible(ctx, id, scope, agentID, project, includeRaw, includeStale, at)
+	}
+	return false, fmt.Errorf("rerank eval counting store: visibility recheck unavailable")
 }
 
 type rerank2CEvalMode struct {
@@ -460,6 +520,64 @@ type rerank2CEvalWorkerResult struct {
 	longCalls        int
 	warmupErrors     int
 	warmupFirstError string
+}
+
+type rerank2CResourceResult struct {
+	requests       int64
+	cpuUserNs      int64
+	cpuKernelNs    int64
+	cpuOK          bool
+	allocBytes     uint64
+	allocObjects   uint64
+	gcPauseNs      uint64
+	gcCount        uint32
+	wallNs         int64
+	errors         int
+	firstError     string
+	modeMismatches int
+	emptyResults   int
+	longCalls      int
+}
+
+func (a rerank2CResourceResult) merge(b rerank2CResourceResult) rerank2CResourceResult {
+	if a.requests == 0 {
+		return b
+	}
+	a.requests += b.requests
+	a.cpuUserNs += b.cpuUserNs
+	a.cpuKernelNs += b.cpuKernelNs
+	a.cpuOK = a.cpuOK && b.cpuOK
+	a.allocBytes += b.allocBytes
+	a.allocObjects += b.allocObjects
+	a.gcPauseNs += b.gcPauseNs
+	a.gcCount += b.gcCount
+	a.wallNs += b.wallNs
+	a.errors += b.errors
+	a.modeMismatches += b.modeMismatches
+	a.emptyResults += b.emptyResults
+	a.longCalls += b.longCalls
+	if a.firstError == "" {
+		a.firstError = b.firstError
+	}
+	return a
+}
+
+func rerank2CResourceFields(r rerank2CResourceResult) string {
+	requests := float64(r.requests)
+	if requests == 0 {
+		requests = 1
+	}
+	cpuUserMs := float64(r.cpuUserNs) / 1e6
+	cpuKernelMs := float64(r.cpuKernelNs) / 1e6
+	cpuTotalMs := cpuUserMs + cpuKernelMs
+	allocBytesPerRequest := float64(r.allocBytes) / requests
+	allocObjectsPerRequest := float64(r.allocObjects) / requests
+	gcPauseMs := float64(r.gcPauseNs) / 1e6
+	return fmt.Sprintf("requests=%d cpu_available=%t cpu_user_ms=%.4f cpu_kernel_ms=%.4f cpu_total_ms=%.4f cpu_ms_per_request=%.6f alloc_bytes=%d alloc_objects=%d alloc_bytes_per_request=%.3f alloc_objects_per_request=%.3f gc_pause_ms=%.4f gc_pause_ms_per_request=%.6f gc_count=%d wall_ms=%.4f errors=%d mode_mismatches=%d empty_results=%d long_text_calls=%d first_error=%q",
+		r.requests, r.cpuOK, cpuUserMs, cpuKernelMs, cpuTotalMs, cpuTotalMs/requests,
+		r.allocBytes, r.allocObjects, allocBytesPerRequest, allocObjectsPerRequest,
+		gcPauseMs, gcPauseMs/requests, r.gcCount, rerank2CEvalMs(r.wallNs),
+		r.errors, r.modeMismatches, r.emptyResults, r.longCalls, r.firstError)
 }
 
 // TestRerank2CDualBackendSwitchLatency is the opt-in end-to-end SQLite/PostgreSQL
@@ -550,7 +668,7 @@ func TestRerank2CDualBackendSwitchLatency(t *testing.T) {
 	}
 
 	tickNs := 1e9 / float64(clock.frequency)
-	t.Logf("RERANK_E2E_CONFIG backend=%s corpus_version=%s synthetic_vectors=true vector_model=%s vector_dim=%d vector=%v notice=synthetic_fixed_4d=[1,0,0,0] fixture_only=true timer=%s freq=%d tick_ns=%.4f rounds=%d pairs_per_round=%d warmup_pairs_per_worker=%d concurrency=1,4,16 limits=1,5,10,20 utility=off,on long_query=%q workload_queries=%d scenarios=%d",
+	t.Logf("RERANK_E2E_CONFIG backend=%s corpus_version=%s synthetic_vectors=true vector_model=%s vector_dim=%d vector=%v notice=synthetic_fixed_4d=[1,0,0,0] fixture_only=true timer=%s freq=%d tick_ns=%.4f rounds=%d pairs_per_round=%d warmup_pairs_per_worker=%d concurrency=1,4,16 limits=1,5,10,20 utility=off,on long_query=%q workload_queries=%d scenarios=%d store_call_counting=memory.Store_interface_methods_not_raw_SQL",
 		backend.name(), corpus.Version, rerank2CEvalLatencyModel, len(rerank2CLatencySyntheticVector()), rerank2CLatencySyntheticVector(),
 		clock.name, clock.frequency, tickNs, rounds, pairs, warmupPairs, longQuery, len(workloadQueries), len(scenarios))
 
@@ -635,9 +753,6 @@ func TestRerank2CDualBackendSwitchLatency(t *testing.T) {
 		offAll := make([]int64, 0, rounds*pairs)
 		onAll := make([]int64, 0, rounds*pairs)
 		measuredErrors, measuredFirstError, modeMismatches, ftsResults, hybridResults, emptyResults, longCalls := 0, "", 0, 0, 0, 0, 0
-		cpuUserBefore, cpuKernelBefore, cpuOKBefore := readRerankProcessCPU()
-		var memBefore runtime.MemStats
-		runtime.ReadMemStats(&memBefore)
 		wallStart := clock.nowFn()
 
 		for round := 0; round < rounds; round++ {
@@ -711,19 +826,7 @@ func TestRerank2CDualBackendSwitchLatency(t *testing.T) {
 		}
 
 		wallNs := clock.durationNs(clock.nowFn() - wallStart)
-		var memAfter runtime.MemStats
-		runtime.ReadMemStats(&memAfter)
-		cpuUserAfter, cpuKernelAfter, cpuOKAfter := readRerankProcessCPU()
-		cpuOK := cpuOKBefore && cpuOKAfter
-		var cpuUserNs, cpuKernelNs int64
-		if cpuOK {
-			cpuUserNs = cpuUserAfter - cpuUserBefore
-			cpuKernelNs = cpuKernelAfter - cpuKernelBefore
-		}
-		allocBytes := int64(memAfter.TotalAlloc - memBefore.TotalAlloc)
-		allocObjects := int64(memAfter.Mallocs - memBefore.Mallocs)
 		totalTimedCalls := rounds * pairs * 2
-		allocPerCall := float64(allocObjects) / float64(totalTimedCalls)
 
 		offCounts := offCounters.snapshot()
 		onCounts := onCounters.snapshot()
@@ -752,12 +855,7 @@ func TestRerank2CDualBackendSwitchLatency(t *testing.T) {
 		pairedP95 := rerank2CEvalPercentile(pairedSorted, 0.95)
 		pairedP99 := rerank2CEvalPercentile(pairedSorted, 0.99)
 
-		cpuLog := "available=false"
-		if cpuOK {
-			cpuLog = fmt.Sprintf("available=true user_ms=%.4f kernel_ms=%.4f total_ms=%.4f",
-				float64(cpuUserNs)/1e6, float64(cpuKernelNs)/1e6, float64(cpuUserNs+cpuKernelNs)/1e6)
-		}
-		t.Logf("RERANK_E2E backend=%s corpus_version=%s mode=%s expected_mode=%s scenario=%s concurrency=%d utility=%t limit=%d rounds=%d pairs_per_round=%d warmup_pairs_per_worker=%d timer=%s freq=%d tick_ns=%.4f total_timed_calls=%d total_pairs=%d off_n=%d on_n=%d off_p50_ms=%.4f off_p95_ms=%.4f off_p99_ms=%.4f off_max_ms=%.4f on_p50_ms=%.4f on_p95_ms=%.4f on_p99_ms=%.4f on_max_ms=%.4f delta_p95_ms=%.4f paired_delta_p50_ms=%.4f paired_delta_p95_ms=%.4f paired_delta_p99_ms=%.4f zero_samples=%d negative_samples=%d errors=%d mode_mismatches=%d fts_results=%d hybrid_results=%d empty_results=%d long_text_calls=%d long_query=%q first_error=%q store_calls_off={%s} store_calls_on={%s} wall_ms=%.4f %s alloc_bytes=%d alloc_objects=%d allocs_per_call=%.3f",
+		t.Logf("RERANK_E2E backend=%s corpus_version=%s mode=%s expected_mode=%s scenario=%s concurrency=%d utility=%t limit=%d rounds=%d pairs_per_round=%d warmup_pairs_per_worker=%d timer=%s freq=%d tick_ns=%.4f total_timed_calls=%d total_pairs=%d off_n=%d on_n=%d off_p50_ms=%.4f off_p95_ms=%.4f off_p99_ms=%.4f off_max_ms=%.4f on_p50_ms=%.4f on_p95_ms=%.4f on_p99_ms=%.4f on_max_ms=%.4f delta_p95_ms=%.4f paired_delta_p50_ms=%.4f paired_delta_p95_ms=%.4f paired_delta_p99_ms=%.4f zero_samples=%d negative_samples=%d errors=%d mode_mismatches=%d fts_results=%d hybrid_results=%d empty_results=%d long_text_calls=%d long_query=%q first_error=%q store_calls_off={%s} store_calls_on={%s} wall_ms=%.4f",
 			backend.name(), corpus.Version, sc.mode.name, sc.mode.expected, sc.name, sc.concurrency, sc.utilityOn, sc.limit, rounds, pairs, warmupPairs,
 			clock.name, clock.frequency, tickNs, totalTimedCalls, rounds*pairs,
 			len(offAll), len(onAll),
@@ -765,7 +863,7 @@ func TestRerank2CDualBackendSwitchLatency(t *testing.T) {
 			rerank2CEvalMs(onP50), rerank2CEvalMs(onP95), rerank2CEvalMs(onP99), rerank2CEvalMs(onSorted[len(onSorted)-1]),
 			rerank2CEvalMs(deltaP95), rerank2CEvalMs(pairedP50), rerank2CEvalMs(pairedP95), rerank2CEvalMs(pairedP99),
 			zeroSamples, negativeSamples, measuredErrors, modeMismatches, ftsResults, hybridResults, emptyResults, longCalls,
-			longQuery, measuredFirstError, offCounts.String(), onCounts.String(), rerank2CEvalMs(wallNs), cpuLog, allocBytes, allocObjects, allocPerCall)
+			longQuery, measuredFirstError, offCounts.String(), onCounts.String(), rerank2CEvalMs(wallNs))
 
 		if measuredErrors > 0 {
 			t.Errorf("backend=%s scenario=%s errors=%d first=%q", backend.name(), sc.name, measuredErrors, measuredFirstError)
@@ -790,9 +888,6 @@ func TestRerank2CDualBackendSwitchLatency(t *testing.T) {
 		if longCalls == 0 {
 			t.Errorf("backend=%s scenario=%s did not execute long-content query %q", backend.name(), sc.name, longQuery)
 		}
-		if !cpuOK {
-			t.Errorf("RERANK_E2E CPU_UNAVAILABLE backend=%s scenario=%s: process CPU times unavailable", backend.name(), sc.name)
-		}
 		if offCounts != onCounts {
 			t.Errorf("backend=%s scenario=%s store calls differ: off={%s} on={%s}", backend.name(), sc.name, offCounts, onCounts)
 		}
@@ -812,5 +907,277 @@ func TestRerank2CDualBackendSwitchLatency(t *testing.T) {
 		if deltaP95 > int64(5*time.Millisecond) {
 			t.Errorf("backend=%s scenario=%s P95 increment %.4fms exceeds 5ms", backend.name(), sc.name, rerank2CEvalMs(deltaP95))
 		}
+
+		// Resource phase: run the same workload in grouped off/on arms,
+		// rotating which arm goes first per round. Paired latency and long-tail
+		// samples above are untouched; this phase isolates process CPU,
+		// allocations/request and GC pause per arm.
+		runGroup := func(svc *memory.Service, round int) rerank2CResourceResult {
+			runtime.GC()
+			cpuUserBefore, cpuKernelBefore, cpuOKBefore := readRerankProcessCPU()
+			var memBefore runtime.MemStats
+			runtime.ReadMemStats(&memBefore)
+			start := clock.nowFn()
+			workerRes := make([]rerank2CEvalWorkerResult, sc.concurrency)
+			var groupWG sync.WaitGroup
+			for worker := 0; worker < sc.concurrency; worker++ {
+				groupWG.Add(1)
+				go func(worker int) {
+					defer groupWG.Done()
+					res := &workerRes[worker]
+					for p := worker; p < pairs; p += sc.concurrency {
+						query := workloadQueries[(round*pairs+p)%len(workloadQueries)]
+						callResult := call(svc, query)
+						if callResult.errText != "" {
+							res.errors++
+							if res.firstError == "" {
+								res.firstError = callResult.errText
+							}
+							continue
+						}
+						if callResult.mode != sc.mode.expected {
+							res.modeMismatches++
+						}
+						if callResult.empty {
+							res.emptyResults++
+						}
+						if callResult.longText {
+							res.longCalls++
+						}
+					}
+				}(worker)
+			}
+			groupWG.Wait()
+			wallNs := clock.durationNs(clock.nowFn() - start)
+			var memAfter runtime.MemStats
+			runtime.ReadMemStats(&memAfter)
+			cpuUserAfter, cpuKernelAfter, cpuOKAfter := readRerankProcessCPU()
+			result := rerank2CResourceResult{
+				requests: int64(pairs), cpuOK: cpuOKBefore && cpuOKAfter, wallNs: wallNs,
+				allocBytes:   memAfter.TotalAlloc - memBefore.TotalAlloc,
+				allocObjects: memAfter.Mallocs - memBefore.Mallocs,
+				gcPauseNs:    memAfter.PauseTotalNs - memBefore.PauseTotalNs,
+				gcCount:      memAfter.NumGC - memBefore.NumGC,
+			}
+			if result.cpuOK {
+				result.cpuUserNs = cpuUserAfter - cpuUserBefore
+				result.cpuKernelNs = cpuKernelAfter - cpuKernelBefore
+			}
+			for _, wr := range workerRes {
+				result.errors += wr.errors
+				result.modeMismatches += wr.modeMismatches
+				result.emptyResults += wr.emptyResults
+				result.longCalls += wr.longCalls
+				if result.firstError == "" {
+					result.firstError = wr.firstError
+				}
+			}
+			return result
+		}
+
+		offCounters.reset()
+		onCounters.reset()
+		var offResource, onResource rerank2CResourceResult
+		for round := 0; round < rounds; round++ {
+			var offGroup, onGroup rerank2CResourceResult
+			order := "off_then_on"
+			if round%2 == 0 {
+				offGroup = runGroup(offSvc, round)
+				onGroup = runGroup(onSvc, round)
+			} else {
+				order = "on_then_off"
+				onGroup = runGroup(onSvc, round)
+				offGroup = runGroup(offSvc, round)
+			}
+			offResource = offResource.merge(offGroup)
+			onResource = onResource.merge(onGroup)
+			t.Logf("RERANK_E2E_GROUP backend=%s corpus_version=%s mode=%s expected_mode=%s scenario=%s concurrency=%d utility=%t limit=%d round=%d order=%s off={%s} on={%s}",
+				backend.name(), corpus.Version, sc.mode.name, sc.mode.expected, sc.name, sc.concurrency, sc.utilityOn, sc.limit, round+1, order,
+				rerank2CResourceFields(offGroup), rerank2CResourceFields(onGroup))
+		}
+		t.Logf("RERANK_E2E_RESOURCE backend=%s corpus_version=%s mode=%s expected_mode=%s scenario=%s concurrency=%d utility=%t limit=%d rounds=%d pairs_per_round=%d warmup_pairs_per_worker=%d arm=off %s",
+			backend.name(), corpus.Version, sc.mode.name, sc.mode.expected, sc.name, sc.concurrency, sc.utilityOn, sc.limit, rounds, pairs, warmupPairs,
+			rerank2CResourceFields(offResource))
+		t.Logf("RERANK_E2E_RESOURCE backend=%s corpus_version=%s mode=%s expected_mode=%s scenario=%s concurrency=%d utility=%t limit=%d rounds=%d pairs_per_round=%d warmup_pairs_per_worker=%d arm=on %s",
+			backend.name(), corpus.Version, sc.mode.name, sc.mode.expected, sc.name, sc.concurrency, sc.utilityOn, sc.limit, rounds, pairs, warmupPairs,
+			rerank2CResourceFields(onResource))
+		groupedOffCounts := offCounters.snapshot()
+		groupedOnCounts := onCounters.snapshot()
+		t.Logf("RERANK_E2E_RESOURCE_STORE backend=%s scenario=%s concurrency=%d utility=%t limit=%d off={%s} on={%s}",
+			backend.name(), sc.name, sc.concurrency, sc.utilityOn, sc.limit, groupedOffCounts.String(), groupedOnCounts.String())
+		if groupedOffCounts != groupedOnCounts || groupedOffCounts != offCounts {
+			t.Errorf("backend=%s scenario=%s grouped store calls mismatch: paired_off={%s} grouped_off={%s} grouped_on={%s}",
+				backend.name(), sc.name, offCounts, groupedOffCounts, groupedOnCounts)
+		}
+		if groupedOffCounts.Search != int64(rounds*pairs) {
+			t.Errorf("backend=%s scenario=%s grouped search calls=%d want=%d", backend.name(), sc.name, groupedOffCounts.Search, rounds*pairs)
+		}
+		for arm, result := range map[string]rerank2CResourceResult{"off": offResource, "on": onResource} {
+			if !result.cpuOK {
+				t.Errorf("RERANK_E2E_RESOURCE CPU_UNAVAILABLE backend=%s scenario=%s arm=%s: process CPU times unavailable", backend.name(), sc.name, arm)
+			}
+			if result.errors > 0 {
+				t.Errorf("RERANK_E2E_RESOURCE errors backend=%s scenario=%s arm=%s errors=%d first=%q", backend.name(), sc.name, arm, result.errors, result.firstError)
+			}
+			if result.modeMismatches > 0 {
+				t.Errorf("RERANK_E2E_RESOURCE mode mismatches backend=%s scenario=%s arm=%s mismatches=%d", backend.name(), sc.name, arm, result.modeMismatches)
+			}
+			if result.emptyResults > 0 {
+				t.Errorf("RERANK_E2E_RESOURCE empty results backend=%s scenario=%s arm=%s count=%d", backend.name(), sc.name, arm, result.emptyResults)
+			}
+			if result.longCalls == 0 {
+				t.Errorf("RERANK_E2E_RESOURCE long query missing backend=%s scenario=%s arm=%s", backend.name(), sc.name, arm)
+			}
+			if result.requests != int64(rounds*pairs) {
+				t.Errorf("RERANK_E2E_RESOURCE request count backend=%s scenario=%s arm=%s requests=%d want=%d", backend.name(), sc.name, arm, result.requests, rounds*pairs)
+			}
+		}
 	}
+}
+
+type rerank2CGraphFakeStore struct {
+	memory.Store
+	searchCalls             int
+	neighborSearchCalls     int
+	contradictorSearchCalls int
+	fallbackNeighborCalls   int
+	fallbackContradictCalls int
+	utilityCalls            int
+	recheckCalls            int
+}
+
+func (f *rerank2CGraphFakeStore) Search(context.Context, memory.SearchInput) ([]memory.SearchResult, error) {
+	f.searchCalls++
+	return []memory.SearchResult{{
+		Observation: memory.Observation{
+			ID: "obs-1", AgentID: "bot-a", Project: "proj", Title: "graph fake", Content: "graph fake body",
+			Type: memory.TypePattern, Importance: 5, CreatedAt: rerank2CEvalNow(), ValidFrom: rerank2CEvalNow(),
+			SourceKind: memory.SourceUser, TrustTier: memory.TrustCurated,
+		},
+		BM25: 100,
+	}}, nil
+}
+func (f *rerank2CGraphFakeStore) ListNeighborsForSearch(context.Context, []string, memory.SearchInput, int) ([]memory.Neighbour, error) {
+	f.neighborSearchCalls++
+	return nil, nil
+}
+func (f *rerank2CGraphFakeStore) ListContradictorsForSearch(context.Context, []string, memory.SearchInput) ([]memory.Contradictor, error) {
+	f.contradictorSearchCalls++
+	return nil, nil
+}
+func (f *rerank2CGraphFakeStore) ListNeighborsFor(context.Context, []string, int) ([]memory.Neighbour, error) {
+	f.fallbackNeighborCalls++
+	return nil, fmt.Errorf("unexpected fallback ListNeighborsFor")
+}
+func (f *rerank2CGraphFakeStore) ListContradictors(context.Context, []string) ([]memory.Contradictor, error) {
+	f.fallbackContradictCalls++
+	return nil, fmt.Errorf("unexpected fallback ListContradictors")
+}
+func (f *rerank2CGraphFakeStore) ListEmbeddings(context.Context, memory.SearchInput) ([]memory.Observation, error) {
+	return nil, nil
+}
+func (f *rerank2CGraphFakeStore) UtilityEvidence(context.Context, string, string, []string) (map[string]memory.UtilityEvidence, error) {
+	f.utilityCalls++
+	return map[string]memory.UtilityEvidence{"obs-1": {Exposures: 3, Selections: 1}}, nil
+}
+func (f *rerank2CGraphFakeStore) RecheckReadVisible(context.Context, string, memory.Scope, string, string, bool, bool, time.Time) (bool, error) {
+	f.recheckCalls++
+	return true, nil
+}
+func (f *rerank2CGraphFakeStore) RecheckReadVisibleAt(context.Context, string, memory.Scope, string, string, bool, bool, time.Time, time.Time) (bool, error) {
+	f.recheckCalls++
+	return true, nil
+}
+
+func rerank2CEvalNow() time.Time {
+	return time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+}
+
+type rerank2CPlainFakeStore struct {
+	memory.Store
+	neighborCalls     int
+	contradictorCalls int
+}
+
+func (f *rerank2CPlainFakeStore) ListNeighborsFor(context.Context, []string, int) ([]memory.Neighbour, error) {
+	f.neighborCalls++
+	return nil, nil
+}
+func (f *rerank2CPlainFakeStore) ListContradictors(context.Context, []string) ([]memory.Contradictor, error) {
+	f.contradictorCalls++
+	return nil, nil
+}
+
+// TestRerank2CCountingStoreForwardsOptionalInterfaces is a pure fake test (no
+// database opened): it proves the counting wrapper preserves the actual
+// optional interfaces and takes the same GraphSearchReader path as obsStore.
+func TestRerank2CCountingStoreForwardsOptionalInterfaces(t *testing.T) {
+	ctx := context.Background()
+	inner := &rerank2CGraphFakeStore{}
+	wrapped, counters := newRerank2CCountingStore(inner)
+	if _, ok := any(wrapped).(memory.GraphSearchReader); !ok {
+		t.Fatal("counting store does not satisfy GraphSearchReader")
+	}
+	if _, ok := any(wrapped).(memory.UtilityReader); !ok {
+		t.Fatal("counting store does not satisfy UtilityReader")
+	}
+	if _, ok := any(wrapped).(memory.ReadVisibilityRechecker); !ok {
+		t.Fatal("counting store does not satisfy ReadVisibilityRechecker")
+	}
+	if _, ok := any(wrapped).(memory.ReadVisibilityRecheckerAt); !ok {
+		t.Fatal("counting store does not satisfy ReadVisibilityRecheckerAt")
+	}
+
+	if _, err := wrapped.ListNeighborsForSearch(ctx, []string{"obs-1"}, memory.SearchInput{AgentID: "bot-a", Project: "proj"}, 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wrapped.ListContradictorsForSearch(ctx, []string{"obs-1"}, memory.SearchInput{AgentID: "bot-a", Project: "proj"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wrapped.UtilityEvidence(ctx, "bot-a", "proj", []string{"obs-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wrapped.RecheckReadVisible(ctx, "obs-1", "", "bot-a", "proj", false, false, rerank2CEvalNow()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wrapped.RecheckReadVisibleAt(ctx, "obs-1", "", "bot-a", "proj", false, false, rerank2CEvalNow(), rerank2CEvalNow()); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := memory.NewService(memory.Config{Store: wrapped, Clock: rerank2CEvalNow})
+	if _, err := svc.SearchOutcome(ctx, memory.SearchInput{Query: "graph fake", AgentID: "bot-a", Project: "proj", Limit: 3}); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := counters.snapshot()
+	if snapshot.Search != 1 || snapshot.Neighbors != 2 || snapshot.Contradictors != 2 || snapshot.UtilityEvidence != 1 || snapshot.VisibilityRecheck != 2 {
+		t.Fatalf("wrapper counters=%+v want search=1 neighbors=2 contradictors=2 utility=1 visibility=2", snapshot)
+	}
+	if inner.searchCalls != 1 || inner.neighborSearchCalls != 2 || inner.contradictorSearchCalls != 2 || inner.utilityCalls != 1 || inner.recheckCalls != 2 {
+		t.Fatalf("inner forwarded calls search=%d neighborSearch=%d contradictorSearch=%d utility=%d recheck=%d",
+			inner.searchCalls, inner.neighborSearchCalls, inner.contradictorSearchCalls, inner.utilityCalls, inner.recheckCalls)
+	}
+	if inner.fallbackNeighborCalls != 0 || inner.fallbackContradictCalls != 0 {
+		t.Fatalf("wrapper fell back instead of forwarding GraphSearchReader: neighbor=%d contradictor=%d", inner.fallbackNeighborCalls, inner.fallbackContradictCalls)
+	}
+
+	plain := &rerank2CPlainFakeStore{}
+	plainWrapped, plainCounters := newRerank2CCountingStore(plain)
+	if _, err := plainWrapped.ListNeighborsForSearch(ctx, []string{"x"}, memory.SearchInput{}, 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plainWrapped.ListContradictorsForSearch(ctx, []string{"x"}, memory.SearchInput{}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := plainWrapped.UtilityEvidence(ctx, "bot-a", "proj", []string{"x"}); err != nil || len(got) != 0 {
+		t.Fatalf("plain utility fallback got=%v err=%v", got, err)
+	}
+	if _, err := plainWrapped.RecheckReadVisible(ctx, "x", "", "bot-a", "proj", false, false, rerank2CEvalNow()); err == nil {
+		t.Fatal("plain visibility fallback must fail closed without underlying checker")
+	}
+	plainSnapshot := plainCounters.snapshot()
+	if plain.neighborCalls != 1 || plain.contradictorCalls != 1 || plainSnapshot.Neighbors != 1 || plainSnapshot.Contradictors != 1 || plainSnapshot.UtilityEvidence != 1 || plainSnapshot.VisibilityRecheck != 1 {
+		t.Fatalf("plain fallback calls neighbor=%d contradictor=%d snapshot=%+v", plain.neighborCalls, plain.contradictorCalls, plainSnapshot)
+	}
+	t.Logf("RERANK_COUNTING_FAKE forwarded=true graph_neighbors=%d graph_contradictors=%d utility=%d visibility=%d fallback_neighbors=%d fallback_contradictors=%d sql_counting=store_interface_calls_not_raw_sql",
+		inner.neighborSearchCalls, inner.contradictorSearchCalls, inner.utilityCalls, inner.recheckCalls, plain.neighborCalls, plain.contradictorCalls)
 }
