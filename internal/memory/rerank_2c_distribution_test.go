@@ -120,6 +120,15 @@ func loadRerankDistWindows(tb testing.TB) []rerankDistWindow {
 	return buildRerankDistWindows(tb, loadRerankDistCorpus(tb))
 }
 
+// rerankDistWindowForTask selects the sample window solely by logical task
+// number. Worker identity and completion order never influence selection.
+func rerankDistWindowForTask(taskIndex, windowCount int) int {
+	if windowCount <= 0 {
+		return 0
+	}
+	return taskIndex % windowCount
+}
+
 // TestRerank2CCorpusDistributionFixtureShape documents and checks the offline
 // benchmark input without opening any database or changing the acceptance
 // corpus/workload.
@@ -178,7 +187,7 @@ func BenchmarkRerank2CCorpusDistributionSerial(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		w := &windows[i%len(windows)]
+		w := &windows[rerankDistWindowForTask(i, len(windows))]
 		copy(results, w.results)
 		if !applyRerankWindow(w.query, results, computeRerankPlan, rerankWorkBudget) {
 			failures++
@@ -199,8 +208,8 @@ func BenchmarkRerank2CCorpusDistributionParallel16(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	wg.Add(workers)
-	for worker := 0; worker < workers; worker++ {
-		go func(worker int) {
+	for range workers {
+		go func() {
 			defer wg.Done()
 			results := make([]SearchResult, rerankMaxWindow)
 			for {
@@ -208,13 +217,13 @@ func BenchmarkRerank2CCorpusDistributionParallel16(b *testing.B) {
 				if idx >= b.N {
 					return
 				}
-				w := &windows[(worker+idx)%len(windows)]
+				w := &windows[rerankDistWindowForTask(idx, len(windows))]
 				copy(results, w.results)
 				if !applyRerankWindow(w.query, results, computeRerankPlan, rerankWorkBudget) {
 					failures.Add(1)
 				}
 			}
-		}(worker)
+		}()
 	}
 	wg.Wait()
 	b.StopTimer()
@@ -242,8 +251,8 @@ func TestRerank2CCorpusDistributionSerialVsConc16(t *testing.T) {
 		var warmWG sync.WaitGroup
 		var warmNext atomic.Int64
 		warmWG.Add(concurrency)
-		for w := 0; w < concurrency; w++ {
-			go func(w int) {
+		for range concurrency {
+			go func() {
 				defer warmWG.Done()
 				results := make([]SearchResult, rerankMaxWindow)
 				for {
@@ -251,11 +260,11 @@ func TestRerank2CCorpusDistributionSerialVsConc16(t *testing.T) {
 					if i >= warmupEach {
 						return
 					}
-					win := &windows[(w+i)%len(windows)]
+					win := &windows[rerankDistWindowForTask(i, len(windows))]
 					copy(results, win.results)
 					applyRerankWindow(win.query, results, computeRerankPlan, rerankWorkBudget)
 				}
-			}(w)
+			}()
 		}
 		warmWG.Wait()
 
@@ -270,8 +279,8 @@ func TestRerank2CCorpusDistributionSerialVsConc16(t *testing.T) {
 			var callWG sync.WaitGroup
 			ready.Add(concurrency)
 			callWG.Add(concurrency)
-			for worker := 0; worker < concurrency; worker++ {
-				go func(worker int) {
+			for range concurrency {
+				go func() {
 					defer callWG.Done()
 					results := make([]SearchResult, rerankMaxWindow)
 					ready.Done()
@@ -281,7 +290,7 @@ func TestRerank2CCorpusDistributionSerialVsConc16(t *testing.T) {
 						if idx >= perRound {
 							return
 						}
-						win := &windows[(worker*perRound+idx)%len(windows)]
+						win := &windows[rerankDistWindowForTask(idx, len(windows))]
 						copy(results, win.results)
 						start := clock.nowFn()
 						ok := applyRerankWindow(win.query, results, computeRerankPlan, rerankWorkBudget)
@@ -291,7 +300,7 @@ func TestRerank2CCorpusDistributionSerialVsConc16(t *testing.T) {
 							roundFailures.Add(1)
 						}
 					}
-				}(worker)
+				}()
 			}
 			ready.Wait()
 			close(startBarrier)
@@ -348,4 +357,35 @@ func TestRerank2CCorpusDistributionSerialVsConc16(t *testing.T) {
 	// the helper moves; an explicit sort reference keeps this file standalone.
 	_ = sort.Ints
 	_ = atomic.Int64{}
+}
+
+// TestRerank2CDistributionSampleSelectionByTask verifies the pure-memory
+// benchmark's concurrent sample selection depends only on logical task number,
+// not worker id or completion interleaving.
+func TestRerank2CDistributionSampleSelectionByTask(t *testing.T) {
+	const sampleCount = 100
+	windowCount := 13
+	direct := make([]int, sampleCount)
+	for task := 0; task < sampleCount; task++ {
+		direct[task] = rerankDistWindowForTask(task, windowCount)
+		if direct[task] != task%windowCount {
+			t.Fatalf("task=%d window=%d want=%d", task, direct[task], task%windowCount)
+		}
+	}
+	for _, concurrency := range []int{1, 4, 16} {
+		seen := make([]bool, sampleCount)
+		workerMapped := make([]int, sampleCount)
+		for worker := 0; worker < concurrency; worker++ {
+			for task := worker; task < sampleCount; task += concurrency {
+				workerMapped[task] = rerankDistWindowForTask(task, windowCount)
+				seen[task] = true
+			}
+		}
+		for task := 0; task < sampleCount; task++ {
+			if !seen[task] || workerMapped[task] != direct[task] {
+				t.Fatalf("concurrency=%d task=%d mapped=%d direct=%d seen=%v", concurrency, task, workerMapped[task], direct[task], seen[task])
+			}
+		}
+	}
+	t.Logf("RERANK_DIST_SELECTION task_number_only=true deterministic=true window_count=%d", windowCount)
 }

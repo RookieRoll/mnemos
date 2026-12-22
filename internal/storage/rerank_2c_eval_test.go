@@ -580,10 +580,195 @@ func rerank2CResourceFields(r rerank2CResourceResult) string {
 		r.errors, r.modeMismatches, r.emptyResults, r.longCalls, r.firstError)
 }
 
+func rerank2CEvalWorkloadQueries(corpus rerank2CCorpus) ([]string, string) {
+	var positiveQueries []string
+	longQuery := ""
+	for _, q := range corpus.Queries {
+		if !q.NoAnswer && len(q.Relevant) > 0 {
+			positiveQueries = append(positiveQueries, q.Query)
+			if q.Kind == "long" {
+				longQuery = q.Query
+			}
+		}
+	}
+	if len(positiveQueries) == 0 || longQuery == "" {
+		return nil, ""
+	}
+	workloadQueries := []string{longQuery}
+	for _, q := range positiveQueries {
+		if q != longQuery {
+			workloadQueries = append(workloadQueries, q)
+		}
+	}
+	return workloadQueries, longQuery
+}
+
+func rerank2CEvalBuildService(sc rerank2CEvalScenario, store memory.Store, now time.Time, rerank bool) *memory.Service {
+	cfg := memory.Config{
+		Store: store, Clock: func() time.Time { return now }, DefaultLimit: 5,
+		UtilityEnabled: sc.utilityOn, RerankEnabled: rerank,
+	}
+	if sc.mode.hybrid {
+		cfg.Embedder = rerank2CLatencyEmbedder{vec: rerank2CLatencySyntheticVector()}
+		cfg.Hybrid = memory.DefaultHybridParams()
+	}
+	return memory.NewService(cfg)
+}
+
+func rerank2CEvalMakeCall(ctx context.Context, sc rerank2CEvalScenario, longQuery string, clock rerankTestClock) func(*memory.Service, string) rerank2CEvalCall {
+	return func(svc *memory.Service, query string) rerank2CEvalCall {
+		start := clock.nowFn()
+		out, err := svc.SearchOutcome(ctx, memory.SearchInput{
+			Query: query, AgentID: rerank2CEvalAgentID, Project: rerank2CEvalProject, Limit: sc.limit,
+		})
+		end := clock.nowFn()
+		result := rerank2CEvalCall{durationNs: clock.durationNs(end - start), longText: query == longQuery}
+		if err != nil {
+			result.errText = err.Error()
+			return result
+		}
+		result.mode = out.Mode
+		result.empty = len(out.Results) == 0
+		return result
+	}
+}
+
+func rerank2CEvalWarmup(sc rerank2CEvalScenario, workloadQueries []string, warmupPairs int, firstSvc, secondSvc *memory.Service, call func(*memory.Service, string) rerank2CEvalCall) (int, string) {
+	if warmupPairs <= 0 {
+		return 0, ""
+	}
+	warmupRes := make([]rerank2CEvalWorkerResult, sc.concurrency)
+	var warmupWG sync.WaitGroup
+	for worker := 0; worker < sc.concurrency; worker++ {
+		warmupWG.Add(1)
+		go func(worker int) {
+			defer warmupWG.Done()
+			res := &warmupRes[worker]
+			observeWarmup := func(callResult rerank2CEvalCall) {
+				if callResult.errText != "" {
+					res.warmupErrors++
+					if res.warmupFirstError == "" {
+						res.warmupFirstError = callResult.errText
+					}
+				}
+			}
+			for p := 0; p < warmupPairs; p++ {
+				query := workloadQueries[(worker*warmupPairs+p)%len(workloadQueries)]
+				if (worker+p)%2 == 0 {
+					observeWarmup(call(firstSvc, query))
+					observeWarmup(call(secondSvc, query))
+				} else {
+					observeWarmup(call(secondSvc, query))
+					observeWarmup(call(firstSvc, query))
+				}
+			}
+		}(worker)
+	}
+	warmupWG.Wait()
+	warmupErrors := 0
+	warmupFirstError := ""
+	for _, res := range warmupRes {
+		warmupErrors += res.warmupErrors
+		if warmupFirstError == "" {
+			warmupFirstError = res.warmupFirstError
+		}
+	}
+	return warmupErrors, warmupFirstError
+}
+
+type rerank2CEvalPairRoundResult struct {
+	firstTimes     []int64
+	secondTimes    []int64
+	firstCounts    []int
+	secondCounts   []int
+	errors         int
+	firstError     string
+	modeMismatches int
+	ftsResults     int
+	hybridResults  int
+	emptyResults   int
+	longCalls      int
+}
+
+// rerank2CEvalRunPairedRound executes one timed round using the shared pair
+// measurement path. Task q/p selection and arm order come solely from the
+// logical task number (round*pairs+p) via rerank2CEvalPairTaskAt; workers only
+// choose which unclaimed task number to execute next.
+func rerank2CEvalRunPairedRound(sc rerank2CEvalScenario, workloadQueries []string, round, pairs int, longQuery string, firstSvc, secondSvc *memory.Service, call func(*memory.Service, string) rerank2CEvalCall) rerank2CEvalPairRoundResult {
+	out := rerank2CEvalPairRoundResult{
+		firstTimes:  make([]int64, pairs),
+		secondTimes: make([]int64, pairs),
+	}
+	out.firstCounts, out.secondCounts = rerank2CEvalPairOrderCounts(round*pairs, pairs, len(workloadQueries))
+	measuredRes := make([]rerank2CEvalWorkerResult, sc.concurrency)
+	var measuredWG sync.WaitGroup
+	for worker := 0; worker < sc.concurrency; worker++ {
+		measuredWG.Add(1)
+		go func(worker int) {
+			defer measuredWG.Done()
+			res := &measuredRes[worker]
+			observe := func(callResult rerank2CEvalCall) {
+				if callResult.errText != "" {
+					res.errors++
+					if res.firstError == "" {
+						res.firstError = callResult.errText
+					}
+					return
+				}
+				if callResult.mode == memory.RetrievalFTS {
+					res.ftsResults++
+				} else if callResult.mode == memory.RetrievalHybrid {
+					res.hybridResults++
+				}
+				if callResult.mode != sc.mode.expected {
+					res.modeMismatches++
+				}
+				if callResult.empty {
+					res.emptyResults++
+				}
+				if callResult.longText {
+					res.longCalls++
+				}
+			}
+			for p := worker; p < pairs; p += sc.concurrency {
+				task := rerank2CEvalPairTaskAt(round*pairs+p, len(workloadQueries))
+				query := workloadQueries[task.QueryIndex]
+				var firstCall, secondCall rerank2CEvalCall
+				if task.FirstBeforeSecond {
+					firstCall = call(firstSvc, query)
+					secondCall = call(secondSvc, query)
+				} else {
+					secondCall = call(secondSvc, query)
+					firstCall = call(firstSvc, query)
+				}
+				out.firstTimes[p] = firstCall.durationNs
+				out.secondTimes[p] = secondCall.durationNs
+				observe(firstCall)
+				observe(secondCall)
+			}
+		}(worker)
+	}
+	measuredWG.Wait()
+	for _, res := range measuredRes {
+		out.errors += res.errors
+		out.modeMismatches += res.modeMismatches
+		out.ftsResults += res.ftsResults
+		out.hybridResults += res.hybridResults
+		out.emptyResults += res.emptyResults
+		out.longCalls += res.longCalls
+		if out.firstError == "" {
+			out.firstError = res.firstError
+		}
+	}
+	return out
+}
+
 // TestRerank2CDualBackendSwitchLatency is the opt-in end-to-end SQLite/PostgreSQL
 // paired switch-latency load evaluation for later dedicated acceptance. It
 // uses the same labelled corpus and workload for off/on services, alternates
-// order per pair, warms both services at each concurrency (1/4/16), and records
+// order per query occurrence using the fixed logical task number
+// (per_query_occurrence_parity_v1), warms both services at each concurrency
+// (1/4/16), and records
 // every error, mode verification, store call count, raw latency, process CPU,
 // allocations, and P95 delta with a test-only QPC clock. A skip is not a pass.
 //
@@ -609,26 +794,11 @@ func TestRerank2CDualBackendSwitchLatency(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
 
-	var positiveQueries []string
-	longQuery := ""
-	for _, q := range corpus.Queries {
-		if !q.NoAnswer && len(q.Relevant) > 0 {
-			positiveQueries = append(positiveQueries, q.Query)
-			if q.Kind == "long" {
-				longQuery = q.Query
-			}
-		}
-	}
-	if len(positiveQueries) == 0 || longQuery == "" {
-		t.Fatal("corpus needs positive queries including a long-content query")
-	}
 	// Keep the long-content query first and include every positive query once;
 	// the cyclic workload then exercises it at every concurrency and limit.
-	workloadQueries := []string{longQuery}
-	for _, q := range positiveQueries {
-		if q != longQuery {
-			workloadQueries = append(workloadQueries, q)
-		}
+	workloadQueries, longQuery := rerank2CEvalWorkloadQueries(corpus)
+	if len(workloadQueries) == 0 || longQuery == "" {
+		t.Fatal("corpus needs positive queries including a long-content query")
 	}
 
 	keywordMode := rerank2CEvalMode{name: "keyword_fts", expected: memory.RetrievalFTS}
@@ -668,81 +838,19 @@ func TestRerank2CDualBackendSwitchLatency(t *testing.T) {
 	}
 
 	tickNs := 1e9 / float64(clock.frequency)
-	t.Logf("RERANK_E2E_CONFIG backend=%s corpus_version=%s synthetic_vectors=true vector_model=%s vector_dim=%d vector=%v notice=synthetic_fixed_4d=[1,0,0,0] fixture_only=true timer=%s freq=%d tick_ns=%.4f rounds=%d pairs_per_round=%d warmup_pairs_per_worker=%d concurrency=1,4,16 limits=1,5,10,20 utility=off,on long_query=%q workload_queries=%d scenarios=%d store_call_counting=memory.Store_interface_methods_not_raw_SQL",
+	t.Logf("RERANK_E2E_CONFIG backend=%s corpus_version=%s synthetic_vectors=true vector_model=%s vector_dim=%d vector=%v notice=synthetic_fixed_4d=[1,0,0,0] fixture_only=true timer=%s freq=%d tick_ns=%.4f rounds=%d pairs_per_round=%d warmup_pairs_per_worker=%d concurrency=1,4,16 limits=1,5,10,20 utility=off,on long_query=%q workload_queries=%d scenarios=%d pair_order_method=%s store_call_counting=memory.Store_interface_methods_not_raw_SQL",
 		backend.name(), corpus.Version, rerank2CEvalLatencyModel, len(rerank2CLatencySyntheticVector()), rerank2CLatencySyntheticVector(),
-		clock.name, clock.frequency, tickNs, rounds, pairs, warmupPairs, longQuery, len(workloadQueries), len(scenarios))
-
-	buildService := func(sc rerank2CEvalScenario, store memory.Store, rerank bool) *memory.Service {
-		cfg := memory.Config{
-			Store: store, Clock: func() time.Time { return now }, DefaultLimit: 5,
-			UtilityEnabled: sc.utilityOn, RerankEnabled: rerank,
-		}
-		if sc.mode.hybrid {
-			cfg.Embedder = rerank2CLatencyEmbedder{vec: rerank2CLatencySyntheticVector()}
-			cfg.Hybrid = memory.DefaultHybridParams()
-		}
-		return memory.NewService(cfg)
-	}
+		clock.name, clock.frequency, tickNs, rounds, pairs, warmupPairs, longQuery, len(workloadQueries), len(scenarios), rerank2CEvalPairOrderMethod)
 
 	for _, sc := range scenarios {
 		offStore, offCounters := newRerank2CCountingStore(db.Observations())
 		onStore, onCounters := newRerank2CCountingStore(db.Observations())
-		offSvc := buildService(sc, offStore, false)
-		onSvc := buildService(sc, onStore, true)
-
-		call := func(svc *memory.Service, query string) rerank2CEvalCall {
-			start := clock.nowFn()
-			out, err := svc.SearchOutcome(ctx, memory.SearchInput{
-				Query: query, AgentID: rerank2CEvalAgentID, Project: rerank2CEvalProject, Limit: sc.limit,
-			})
-			end := clock.nowFn()
-			result := rerank2CEvalCall{durationNs: clock.durationNs(end - start), longText: query == longQuery}
-			if err != nil {
-				result.errText = err.Error()
-				return result
-			}
-			result.mode = out.Mode
-			result.empty = len(out.Results) == 0
-			return result
-		}
+		offSvc := rerank2CEvalBuildService(sc, offStore, now, false)
+		onSvc := rerank2CEvalBuildService(sc, onStore, now, true)
+		call := rerank2CEvalMakeCall(ctx, sc, longQuery, clock)
 
 		if warmupPairs > 0 {
-			warmupRes := make([]rerank2CEvalWorkerResult, sc.concurrency)
-			var warmupWG sync.WaitGroup
-			for worker := 0; worker < sc.concurrency; worker++ {
-				warmupWG.Add(1)
-				go func(worker int) {
-					defer warmupWG.Done()
-					res := &warmupRes[worker]
-					observeWarmup := func(callResult rerank2CEvalCall) {
-						if callResult.errText != "" {
-							res.warmupErrors++
-							if res.warmupFirstError == "" {
-								res.warmupFirstError = callResult.errText
-							}
-						}
-					}
-					for p := 0; p < warmupPairs; p++ {
-						query := workloadQueries[(worker*warmupPairs+p)%len(workloadQueries)]
-						if (worker+p)%2 == 0 {
-							observeWarmup(call(offSvc, query))
-							observeWarmup(call(onSvc, query))
-						} else {
-							observeWarmup(call(onSvc, query))
-							observeWarmup(call(offSvc, query))
-						}
-					}
-				}(worker)
-			}
-			warmupWG.Wait()
-			warmupErrors := 0
-			warmupFirstError := ""
-			for _, res := range warmupRes {
-				warmupErrors += res.warmupErrors
-				if warmupFirstError == "" {
-					warmupFirstError = res.warmupFirstError
-				}
-			}
+			warmupErrors, warmupFirstError := rerank2CEvalWarmup(sc, workloadQueries, warmupPairs, offSvc, onSvc, call)
 			if warmupErrors > 0 {
 				t.Errorf("backend=%s scenario=%s warmup errors=%d first=%q", backend.name(), sc.name, warmupErrors, warmupFirstError)
 			}
@@ -756,75 +864,38 @@ func TestRerank2CDualBackendSwitchLatency(t *testing.T) {
 		wallStart := clock.nowFn()
 
 		for round := 0; round < rounds; round++ {
-			offRound := make([]int64, pairs)
-			onRound := make([]int64, pairs)
-			measuredRes := make([]rerank2CEvalWorkerResult, sc.concurrency)
-			var measuredWG sync.WaitGroup
-			for worker := 0; worker < sc.concurrency; worker++ {
-				measuredWG.Add(1)
-				go func(worker int) {
-					defer measuredWG.Done()
-					res := &measuredRes[worker]
-					observe := func(callResult rerank2CEvalCall) {
-						if callResult.errText != "" {
-							res.errors++
-							if res.firstError == "" {
-								res.firstError = callResult.errText
-							}
-							return
-						}
-						if callResult.mode == memory.RetrievalFTS {
-							res.ftsResults++
-						} else if callResult.mode == memory.RetrievalHybrid {
-							res.hybridResults++
-						}
-						if callResult.mode != sc.mode.expected {
-							res.modeMismatches++
-						}
-						if callResult.empty {
-							res.emptyResults++
-						}
-						if callResult.longText {
-							res.longCalls++
-						}
-					}
-					for p := worker; p < pairs; p += sc.concurrency {
-						query := workloadQueries[(round*pairs+p)%len(workloadQueries)]
-						var offCall, onCall rerank2CEvalCall
-						if p%2 == 0 {
-							offCall = call(offSvc, query)
-							onCall = call(onSvc, query)
-						} else {
-							onCall = call(onSvc, query)
-							offCall = call(offSvc, query)
-						}
-						offRound[p] = offCall.durationNs
-						onRound[p] = onCall.durationNs
-						observe(offCall)
-						observe(onCall)
-					}
-				}(worker)
+			roundRes := rerank2CEvalRunPairedRound(sc, workloadQueries, round, pairs, longQuery, offSvc, onSvc, call)
+			offRound := roundRes.firstTimes
+			onRound := roundRes.secondTimes
+			measuredErrors += roundRes.errors
+			modeMismatches += roundRes.modeMismatches
+			ftsResults += roundRes.ftsResults
+			hybridResults += roundRes.hybridResults
+			emptyResults += roundRes.emptyResults
+			longCalls += roundRes.longCalls
+			if measuredFirstError == "" {
+				measuredFirstError = roundRes.firstError
 			}
-			measuredWG.Wait()
-			for _, res := range measuredRes {
-				measuredErrors += res.errors
-				modeMismatches += res.modeMismatches
-				ftsResults += res.ftsResults
-				hybridResults += res.hybridResults
-				emptyResults += res.emptyResults
-				longCalls += res.longCalls
-				if measuredFirstError == "" {
-					measuredFirstError = res.firstError
+			for q := range roundRes.firstCounts {
+				diff := roundRes.firstCounts[q] - roundRes.secondCounts[q]
+				if diff < 0 {
+					diff = -diff
+				}
+				if diff > 1 {
+					t.Errorf("backend=%s scenario=%s round=%d query=%d order counts unbalanced first=%d second=%d method=%s",
+						backend.name(), sc.name, round+1, q, roundRes.firstCounts[q], roundRes.secondCounts[q], rerank2CEvalPairOrderMethod)
 				}
 			}
 			offAll = append(offAll, offRound...)
 			onAll = append(onAll, onRound...)
+			t.Logf("RERANK_PAIR_ORDER backend=%s mode=%s scenario=%s concurrency=%d utility=%t limit=%d round=%d method=%s off_then_on_counts=%v on_then_off_counts=%v",
+				backend.name(), sc.mode.name, sc.name, sc.concurrency, sc.utilityOn, sc.limit, round+1, rerank2CEvalPairOrderMethod,
+				roundRes.firstCounts, roundRes.secondCounts)
 			t.Logf("RERANK_E2E_RAW backend=%s mode=%s scenario=%s concurrency=%d utility=%t limit=%d round=%d arm=off samples=%d raw_ns=%s",
 				backend.name(), sc.mode.name, sc.name, sc.concurrency, sc.utilityOn, sc.limit, round+1, len(offRound), rerank2CEvalJoinInt64(offRound))
 			t.Logf("RERANK_E2E_RAW backend=%s mode=%s scenario=%s concurrency=%d utility=%t limit=%d round=%d arm=on samples=%d raw_ns=%s",
 				backend.name(), sc.mode.name, sc.name, sc.concurrency, sc.utilityOn, sc.limit, round+1, len(onRound), rerank2CEvalJoinInt64(onRound))
 		}
-
 		wallNs := clock.durationNs(clock.nowFn() - wallStart)
 		totalTimedCalls := rounds * pairs * 2
 
@@ -855,7 +926,7 @@ func TestRerank2CDualBackendSwitchLatency(t *testing.T) {
 		pairedP95 := rerank2CEvalPercentile(pairedSorted, 0.95)
 		pairedP99 := rerank2CEvalPercentile(pairedSorted, 0.99)
 
-		t.Logf("RERANK_E2E backend=%s corpus_version=%s mode=%s expected_mode=%s scenario=%s concurrency=%d utility=%t limit=%d rounds=%d pairs_per_round=%d warmup_pairs_per_worker=%d timer=%s freq=%d tick_ns=%.4f total_timed_calls=%d total_pairs=%d off_n=%d on_n=%d off_p50_ms=%.4f off_p95_ms=%.4f off_p99_ms=%.4f off_max_ms=%.4f on_p50_ms=%.4f on_p95_ms=%.4f on_p99_ms=%.4f on_max_ms=%.4f delta_p95_ms=%.4f paired_delta_p50_ms=%.4f paired_delta_p95_ms=%.4f paired_delta_p99_ms=%.4f zero_samples=%d negative_samples=%d errors=%d mode_mismatches=%d fts_results=%d hybrid_results=%d empty_results=%d long_text_calls=%d long_query=%q first_error=%q store_calls_off={%s} store_calls_on={%s} wall_ms=%.4f",
+		t.Logf("RERANK_E2E backend=%s corpus_version=%s mode=%s expected_mode=%s scenario=%s concurrency=%d utility=%t limit=%d rounds=%d pairs_per_round=%d warmup_pairs_per_worker=%d timer=%s freq=%d tick_ns=%.4f total_timed_calls=%d total_pairs=%d off_n=%d on_n=%d off_p50_ms=%.4f off_p95_ms=%.4f off_p99_ms=%.4f off_max_ms=%.4f on_p50_ms=%.4f on_p95_ms=%.4f on_p99_ms=%.4f on_max_ms=%.4f delta_p95_ms=%.4f paired_delta_p50_ms=%.4f paired_delta_p95_ms=%.4f paired_delta_p99_ms=%.4f zero_samples=%d negative_samples=%d errors=%d mode_mismatches=%d fts_results=%d hybrid_results=%d empty_results=%d long_text_calls=%d long_query=%q first_error=%q store_calls_off={%s} store_calls_on={%s} wall_ms=%.4f pair_order_method=%s",
 			backend.name(), corpus.Version, sc.mode.name, sc.mode.expected, sc.name, sc.concurrency, sc.utilityOn, sc.limit, rounds, pairs, warmupPairs,
 			clock.name, clock.frequency, tickNs, totalTimedCalls, rounds*pairs,
 			len(offAll), len(onAll),
@@ -863,7 +934,7 @@ func TestRerank2CDualBackendSwitchLatency(t *testing.T) {
 			rerank2CEvalMs(onP50), rerank2CEvalMs(onP95), rerank2CEvalMs(onP99), rerank2CEvalMs(onSorted[len(onSorted)-1]),
 			rerank2CEvalMs(deltaP95), rerank2CEvalMs(pairedP50), rerank2CEvalMs(pairedP95), rerank2CEvalMs(pairedP99),
 			zeroSamples, negativeSamples, measuredErrors, modeMismatches, ftsResults, hybridResults, emptyResults, longCalls,
-			longQuery, measuredFirstError, offCounts.String(), onCounts.String(), rerank2CEvalMs(wallNs))
+			longQuery, measuredFirstError, offCounts.String(), onCounts.String(), rerank2CEvalMs(wallNs), rerank2CEvalPairOrderMethod)
 
 		if measuredErrors > 0 {
 			t.Errorf("backend=%s scenario=%s errors=%d first=%q", backend.name(), sc.name, measuredErrors, measuredFirstError)
